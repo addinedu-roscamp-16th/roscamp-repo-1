@@ -8,20 +8,21 @@ import { BellIcon, CheckIcon, ProgressBar, RobotPanel } from './parts'
 
 /* K1 인원 선택 (SR-001) */
 export function K1PartySize(props: {
+  availableTables: number | null
   selected: PartySize | null
   busy: boolean
   error: string | null
   onSelect: (n: PartySize) => void
   onSubmit: () => void
 }) {
-  const { selected, busy, error, onSelect, onSubmit } = props
+  const { availableTables, selected, busy, error, onSelect, onSubmit } = props
   return (
     <>
       <div className={s.main}>
         <div className={s.col} style={{ gap: 28 }}>
           <div className={s.col} style={{ gap: 10 }}>
             <h1 className={s.title40} style={{ margin: 0 }}>몇 분이 오셨나요?</h1>
-            <div className={s.sub}>인원에 맞는 자리를 바로 찾아 드릴게요</div>
+            <div className={s.sub}>{availableTables == null ? '인원에 맞는 자리를 바로 찾아 드릴게요' : '현재 이용 가능한 테이블 ' + availableTables + '개'}</div>
           </div>
           <div className={s.partyGrid}>
             {PARTY_SIZES.map((n) => (
