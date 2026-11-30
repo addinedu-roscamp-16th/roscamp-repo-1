@@ -163,6 +163,12 @@ class Robot:
     home_retry: float = 0.0         # 이 시각 전에는 다시 시도하지 않음
     # [수정 2026-11-20] T-45: 임무 뒤 홈 복귀를 이 시각 전에는 다시 시도 안 함
     return_retry: float = 0.0
+    # [수정 2026-11-27] T-67: 배터리 낮음(하한 미만에서 켜지고 해제 기준
+    # battery_resume 이상에서 꺼짐). 켜져 있는 동안은 하한 미만과 같게 다룸
+    batt_low: bool = False
+    # [수정 2026-11-27] T-66: 배터리 위험(critical_battery) 알람 이력을 남겼음.
+    # 해제 기준(battery_resume) 이상으로 충전되면 끔(다시 내려가면 또 남김)
+    crit_alarmed: bool = False
     # [수정 2026-11-20] T-49: 위치를 모를 때 로봇이 보고한 상태('' = 아님)
     localizing: str = ''
     home_note: str = ''             # 마지막으로 기록한 보류 이유
@@ -252,6 +258,10 @@ class FleetCore:
         rng_seed: 관제 난수 씨앗(None 이면 매번 다름).
         serving_robots: 서빙 팔을 올린 로봇(비면 모든 로봇).
         pos_block_dist: 서 있는 로봇 보고 위치의 점유 거리(m).
+        critical_battery: 이보다 낮으면(%) 관리자 알람 CRITICAL_BATTERY
+            (0 이하면 끔, T-66. 임무·주행은 바꾸지 않음).
+        battery_resume: 배터리 낮음을 푸는 기준(%). min_battery 보다 작으면
+            min_battery 와 같게 봄(T-67).
     """
 
     def __init__(self, io: FleetIO, robot_ids=('pinky1', 'pinky2', 'pinky3'), scheduler=DEFAULT_SCHEDULER,
@@ -262,7 +272,8 @@ class FleetCore:
                  off_node_dist=0.06, rejoin_max_dist=1.0, pv_base=None,
                  auto_home=False, auto_home_settle=3.0, offline_hold=10.0,
                  plan_overhead=0.0, rng_seed=None, serving_robots=(),
-                 pos_block_dist=0.12):
+                 pos_block_dist=0.12, critical_battery=5.0,
+                 battery_resume=30.0):
         self.io = io  # 출력: 경로·허가·팔 작업·로그
         # [수정 2026-11-20] T-52: 서 있는 다른 로봇의 보고 위치에서 이 거리(m)
         # 안의 노드는 허가·계획하지 않음. SAFE_DIST 0.155 에서 서 있을 때의
@@ -270,6 +281,10 @@ class FleetCore:
         # W1-B1 15.7 cm 처럼 가까운 노드도 노드 위 +-3 cm 흔들림(12.7 cm)은
         # 막지 않고, 09 의 5.9 cm 벗어남(B1 까지 9.9 cm)은 막음
         self.pos_block_dist = pos_block_dist
+        # [수정 2026-11-27] T-66: 배터리 위험 알람 기준(%). 알람만 냄
+        self.critical_battery = critical_battery
+        # [수정 2026-11-27] T-67: 배터리 낮음 해제 기준(경계 출렁임 처리)
+        self.battery_resume = battery_resume
         # [수정 2026-11-20] T-47: 서빙 팔을 올린 로봇. 비면 모든 로봇이
         # SERVE·COLLECT 를 받음(예전 동작, 시뮬·벤치)
         self.serving_robots = set(serving_robots)
@@ -518,8 +533,10 @@ class FleetCore:
             if not self.graph.map_id and r.online and r.task is None and not r.route and not r.pending_goal and not r.estop and not r.heading:
                 # [수정 2026-11-27] T-65: 하한(min_battery)이 대기 기준
                 # (standby_min_battery)보다 높게 설정돼도 하한 미만이면 홈으로
-                if r.node != r.home and r.battery < max(
-                        self.standby_min_battery, self.min_battery):
+                # [수정 2026-11-27] T-67: 하한은 배터리 낮음 상태로 봄
+                if r.node != r.home and (
+                        r.battery < self.standby_min_battery
+                        or self._battery_low(r)):
                     self._go_home(r, force_home=True)          # standby robot running low: go and charge
                 elif r.node != r.park and not r.arm_busy:
                     self._go_home(r)                           # left somewhere (e.g. after stepping aside): go and park
@@ -531,7 +548,7 @@ class FleetCore:
                     and not r.heading and not r.arm_busy
                     and not r.returning and r.reported_state == 'IDLE'
                     and r.node != r.home
-                    and r.battery < self.min_battery):
+                    and self._battery_low(r)):  # [수정 2026-11-27] T-67
                 self._return_home(
                     r, reason=f'low_battery={r.battery:.1f}%')
             # [수정 2026-11-20] T-45: 실측 지도 홈 복귀가 막혔으면 다시 시도
@@ -552,8 +569,41 @@ class FleetCore:
     # 주지 않음(전에는 DRIVE_ERROR 가 있어도 안내·서빙을 배정했음)
     def _available(self, r):
         """새 임무를 자동 배정할 수 있는 로봇인지."""
-        return (r.online and not r.estop and r.task is None and not r.arm_busy and r.battery >= self.min_battery
+        # [수정 2026-11-27] T-67: 하한 대신 배터리 낮음 상태(해제 기준까지 유지)
+        return (r.online and not r.estop and r.task is None and not r.arm_busy
+                and not self._battery_low(r)
                 and not self._fault(r))
+
+    # [수정 2026-11-27] T-67: 신규. 배터리 낮음 상태(히스테리시스)
+    def _battery_low(self, r: Robot) -> bool:
+        """배터리 낮음 상태를 지금 보고값으로 갱신해 돌려준다.
+
+        min_battery 미만이면 켜고, battery_resume(min_battery 보다 작으면
+        min_battery) 이상이면 끈다. 그 사이 값에서는 이전 상태를 유지한다.
+
+        Args:
+            r: 로봇.
+
+        Returns:
+            배터리 낮음이면 True.
+        """
+        if r.battery < self.min_battery:
+            r.batt_low = True
+        elif r.battery >= max(self.battery_resume, self.min_battery):
+            r.batt_low = False
+        return r.batt_low
+
+    # [수정 2026-11-27] T-67: 신규. 배터리 낮음 거절 문구
+    def _battery_text(self, r: Robot) -> str:
+        """'배터리 24% < 25% (30% 이상에서 해제)' 형식의 문구."""
+        resume = max(self.battery_resume, self.min_battery)
+        text = f'배터리 {r.battery:.0f}% < {self.min_battery:.0f}%'
+        if r.battery >= self.min_battery:
+            text = (f'배터리 {r.battery:.0f}%(낮음 상태, '
+                    f'{self.min_battery:.0f}% 미만이었음)')
+        if resume > self.min_battery:
+            text += f' ({resume:.0f}% 이상에서 해제)'
+        return text
 
     # [수정 2026-11-17] 신규 (G2)
     def _fault(self, r: Robot) -> str:
@@ -586,7 +636,8 @@ class FleetCore:
         arm = self.arm_reports.get(r.id)
         return (r.online and not r.estop and r.task is None
                 and not r.arm_busy
-                and (r.battery >= self.min_battery or dest == r.home)
+                and (not self._battery_low(r)  # [수정 2026-11-27] T-67
+                     or dest == r.home)
                 and r.error in ('', 'DRIVE_ERROR')
                 and not (arm and arm['error']))
 
@@ -610,8 +661,9 @@ class FleetCore:
             (r.task is not None,
              f'임무 {r.task.id if r.task else ""} 수행 중'),
             (bool(r.arm_busy), f'팔 작업 {r.arm_busy} 중'),
-            (r.battery < self.min_battery and dest != r.home,
-             f'배터리 {r.battery:.0f}% < {self.min_battery:.0f}%'
+            # [수정 2026-11-27] T-67: 배터리 낮음 상태와 해제 기준을 적음
+            (self._battery_low(r) and dest != r.home,
+             f'{self._battery_text(r)}'
              f'(홈 {r.home} 복귀 GO_HOME 은 가능)'),
             (r.error not in ('', 'DRIVE_ERROR'), f'로봇 오류 {r.error}'),
             (bool(arm and arm['error']),
@@ -882,6 +934,9 @@ class FleetCore:
                         result='WAIT', reason=message)
 
     # [수정 2026-11-20] T-45: 신규
+    # [수정 2026-11-27] T-66(5 % 위험 하한) 철회: 임무 보류(LOW_BATTERY)·홈
+    # 복귀(crit_home)·팔 작업 뒤 처리·RETRY_TASK 거절·유지 시간을 지움(사용자
+    # 결정, 25 % 하한에 여유가 있음). 5 % 는 알람만 냄(_note_faults)
     # [수정 2026-11-27] T-65: reason 인자(배터리 하한 자동 복귀 기록)
     def _return_home(self, r: Robot, task_id: str = '',
                      reason: str = '') -> None:
@@ -1863,6 +1918,8 @@ class FleetCore:
         if r.online:
             r.dist += math.hypot(x - r.x, y - r.y)
         r.x, r.y, r.yaw, r.battery, r.charging, r.reported_state, r.online = x, y, yaw, battery, charging, state, True
+        # [수정 2026-11-27] T-67: 보고마다 배터리 낮음 상태 갱신
+        self._battery_low(r)
         # 실측 지도의 한가한 로봇: 보고 위치에서 가장 가까운 노드가 비었으면
         # 그 노드에 서 있다고 보고 락을 잡음
         if self.graph.map_id and state == 'IDLE' and not (r.route or r.pending_goal or r.task):
@@ -2069,6 +2126,10 @@ class FleetCore:
             'PAUSED': r.paused,
             'ERROR': bool(r.error) and not r.estop,
             'LOW_BATTERY': r.online and r.battery < 20 and not r.charging,
+            # [수정 2026-11-27] T-66: 배터리 위험 알람(20 % 알람과 같은 조건)
+            'CRITICAL_BATTERY': (self.critical_battery > 0 and r.online
+                                 and not r.charging
+                                 and r.battery < self.critical_battery),
             'OFF_NODE': self._off_node(r),
             'ARM_ERROR': bool(arm and arm['error']),
         }
@@ -2077,6 +2138,18 @@ class FleetCore:
                 r.fault_since.setdefault(kind, self.now)
             else:
                 r.fault_since.pop(kind, None)
+        # [수정 2026-11-27] T-66: 위험 알람 이력은 내려갈 때 한 번만. 기준
+        # 근처에서 오르내려도 다시 남기지 않고, 해제 기준(battery_resume,
+        # 30 %) 이상으로 충전된 뒤 다시 내려가면 또 남김
+        if active['CRITICAL_BATTERY'] and not r.crit_alarmed:
+            r.crit_alarmed = True
+            self.io.log('ALERT', robot_id=r.id,
+                        task_id=r.task.id if r.task else '',
+                        result='ADMIN_NOTIFIED',
+                        reason=f'CRITICAL_BATTERY battery={r.battery:.1f}% '
+                               f'< {self.critical_battery:.0f}%')
+        elif r.battery >= max(self.battery_resume, self.min_battery):
+            r.crit_alarmed = False
 
     def _unavailable_reason(self, r: Robot) -> str:
         """새 임무를 줄 수 없는 이유 ('' = 줄 수 있음). _available 과 같은
@@ -2094,7 +2167,7 @@ class FleetCore:
             return 'ON_TASK'
         if r.arm_busy:
             return 'ARM_BUSY'
-        if r.battery < self.min_battery:
+        if self._battery_low(r):  # [수정 2026-11-27] T-67
             return 'LOW_BATTERY'
         return ''
 
@@ -2643,6 +2716,8 @@ class FleetCore:
             # available, unavailable_reason, arm 추가. 일시 중단 중에는 로봇이
             # 보고하는 EMERGENCY_STOP(정지 목록에 든 결과)을 오류로 보이지 않음
             'min_battery': self.min_battery,
+            # [수정 2026-11-27] T-67: 해제 기준 battery_resume 키를 뺌(읽는 곳
+            # 없음, I/F v0.3 목록에 없음). 내부 기준은 self.battery_resume
             'robots': [{'id': r.id, 'state': self.robot_state(r), 'node': r.node, 'heading': r.heading,
                         'device': device_state.mobile_state(self.robot_state(r), r.online,
                                                             error='' if r.paused else r.error),
@@ -2652,6 +2727,8 @@ class FleetCore:
                         'available': self._available(r),
                         'unavailable_reason': self._unavailable_reason(r),
                         'arm': self._serving_arm(r), 'off_node': self._off_node(r), 'yield_to': r.yield_to or r.yield_note,
+                        # [수정 2026-11-27] T-67: battery_low 키를 뺌(읽는 곳
+                        # 없음, I/F v0.3 목록에 없음). 내부 상태는 r.batt_low
                         'x': r.x, 'y': r.y, 'yaw': r.yaw, 'battery': round(r.battery, 1), 'charging': r.charging,
                         'task': r.task.id if r.task else '', 'task_type': r.task.type if r.task else '',
                         'carrying': bool(r.task and r.task.carrying), 'plan_version': r.plan_version,

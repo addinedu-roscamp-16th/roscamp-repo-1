@@ -3,8 +3,10 @@
 `frybot/` 폴더의 패키지를 받아서 빌드하고 실행하는 명령입니다. 전체 구조와 인터페이스는 [frybot/README.md](frybot/README.md)를 참고합니다.
 
 - 작성: 2026-11-19
+- 갱신: 2026-11-30 — 개인 작업 공간의 2026-11-30 코드로 `frybot/`을 다시 덮어씀. 1 cm 지도 `test_map_v06b`, AMCL `sigma_hit: 0.05`(T-61), 배터리 낮음 해제 기준(30 %)과 5 % 알람(T-65~67)을 반영했습니다.
 - 갱신: 2026-11-27 — 개인 작업 공간의 2026-11-27 코드로 `frybot/`을 덮어쓴 것에 맞춤. 관리자 API 경로(`/api/admin/operations`), `auto_home` 기본 `false`와 자동 위치 추정, 지도 `test_map_v05`·`test_map_v06`(후진 도킹), 로봇별 바퀴 치수, `cmd_vel_timeout`, 서빙 팔, 손님 추적(`frybot_ai`), 천장 카메라를 반영했습니다.
 - 환경: Ubuntu 24.04, ROS 2 Jazzy, Gazebo Harmonic, Nav2 Jazzy
+- 확인(2026-11-30): 이 저장소의 `frybot/`만으로 새 작업 공간에서 빌드(9개 패키지), pytest, `fleet_bench --scenario rush --check`(기본 조합)를 다시 확인했습니다. 시뮬·실기기 런치는 다시 실행하지 않았습니다.
 - 확인(2026-11-27): 이 저장소의 `frybot/`만으로 새 작업 공간에서 빌드(9개 패키지), pytest, `fleet_bench --scenario rush --check`(기본 조합)를 확인했습니다. 시뮬·실기기 런치는 이 문서를 쓰면서 다시 실행하지 않았습니다.
 - `<run_id>`, `<방향>`처럼 꺾쇠로 적은 부분은 실제 값으로 바꿉니다.
 - 원본 작업 공간의 `docs/`와 `scripts/`(전체 종료 스크립트, 카메라 녹화, 실행 기록 등)는 이 저장소에 없습니다. `frybot/README.md`의 `docs/...`, `scripts/...`, `runs/...`, `archive/...` 링크와 경로는 열리지 않습니다.
@@ -56,11 +58,11 @@ ros2 run frybot_sim scenario --scenario demo
 ros2 launch frybot_bringup sim.launch.py map_id:=test_map_v04
 ```
 
-- 지도: `test_map_v001`, `test_map_v002`, `test_map_v03`, `test_map_v04`, `test_map_v05`, `test_map_v06` (설명은 `frybot/README.md`의 "지도" 표)
+- 지도: `test_map_v001`, `test_map_v002`, `test_map_v03`, `test_map_v04`, `test_map_v05`, `test_map_v06`, `test_map_v06b` (설명은 `frybot/README.md`의 "지도" 표)
 - 매장·손님·조리 팔·AI 서버와 8090 화면은 뜨지 않습니다. 이동 명령은 4장을 봅니다.
 - 자세를 직접 움직이는 방식이라 Nav2·라이다·AMCL을 거치지 않고, 소요 시간이 실기기와 다릅니다.
 
-### 실측 지도 서빙 시험 (`test_map_v04`·`v05`·`v06`)
+### 실측 지도 서빙 시험 (`test_map_v04`·`v05`·`v06`·`v06b`)
 
 이 지도들은 `roadmap.json`에 `stations`와 `docks`가 있어 서빙 임무(`SERVE`)를 받습니다.
 
@@ -73,6 +75,7 @@ grep -E "TASK_|ARM_" runs/<run_id>/events.csv
 ```
 
 - `test_map_v06`: 조리대 도크 `D1_STOP`, 충전소 `H1`~`H3`(홈·대기), 테이블 1 정지 노드 `B2`. 도크는 모두 후진 도킹(`"dock_backwards": true`). 실기기 확인 전 초안입니다.
+- `test_map_v06b`(2026-11-28): `test_map_v06`을 1 cm 칸으로 쪼갠 지도입니다. 노드·좌표·도크·`stations`는 v06과 같고, 위 명령의 `map_id`만 바꿔 씁니다.
 - `serving_robots`를 주면 SERVE·COLLECT를 그 로봇에만 맡깁니다(비우면 모든 로봇).
 - 서빙 팔 전달까지 보려면 `serving_arm:=real`을 붙이고 `/pinky1/serving_arm/arm_job` 액션 서버(실물 `serving_arm_driver` 또는 가짜 서버)를 띄웁니다. 서버가 없으면 주행 전 팔 접기가 `ARM_OFFLINE`으로 실패해 출발하지 않고 임무가 `SUSPENDED`가 됩니다.
 
@@ -143,6 +146,7 @@ ros2 launch frybot_bringup fleet_rviz.launch.py robots:=pinky1,pinky2,pinky3
 
 - `map_id`는 필수이고 실측 지도여야 합니다. PC와 Pinky가 같은 `map_id`를 써야 합니다.
 - `poses`는 로봇이 실제로 서 있는 자리에 맞춥니다. 0도는 +x, 180도는 -x입니다. 생략하면 `auto_localize`가 스캔으로 자세를 찾고(로그 `auto localisation OK`·`OK_SAVED`·`OK_HOME`·`OK_CAMERA`), 실패하면(`AMBIGUOUS`·`NO_MATCH`) RViz의 **2D Pose Estimate**로 정합니다.
+- 실측 지도 6번은 1 cm 판 `map_id:=test_map_v06b`를 권장합니다(2026-11-28, T-61). Nav2 AMCL 설정 `sigma_hit: 0.05`(`frybot_mobile/config/nav2_store.yaml`, 이전 Nav2 기본 0.2)와 함께 쓰며, 실기기 두 대 30분 왕복에서 주행 중 위치 치우침이 4~9 cm에서 약 2 cm로 줄었습니다. 이 설정은 로봇 쪽 파일이라 3장의 배포 명령으로 로봇에도 반영해야 합니다. 예전으로 되돌리려면 `map_id:=test_map_v06`으로 띄우고 `sigma_hit` 줄을 지운 뒤 다시 배포합니다. 지도에 없는 물체에 더 민감해지는지는 실기기 확인 필요입니다.
 - `auto_home` 기본은 `false`입니다(2026-11-20부터). 연결된 로봇은 지금 자리에서 대기합니다. `auto_home:=true`면 위치가 잡힌 로봇이 출발 노드로 한 번 움직입니다.
 - 관제 PC의 천장 카메라 노드(`ceiling_locator`)가 기본으로 뜹니다. 카메라가 없으면 `ceiling_camera:=false`를 붙입니다(로봇도 카메라 판정을 기다리지 않음).
 - 종료는 런치 터미널에서 Ctrl-C입니다. 로봇 쪽도 함께 멈춥니다. 로봇에 프로그램이 남았으면 `robot_remote --all --stop`을 씁니다.
@@ -232,6 +236,12 @@ curl -s http://localhost:8080/api/events
 
 실기기에서 관리자 명령은 기본으로 관제 PC에서만 받습니다. 다른 기기에서 보내려면 런치에 `admin_token:=<값>`을 주고 요청에 `X-Admin-Token` 헤더를 붙입니다.
 
+배터리 기준(2026-11-27, T-65~67, 관제 코드 기본값이며 런치 인자는 없음, 실기기 확인 필요):
+
+- 25 % 미만이면 "배터리 낮음"이 되어 새 임무를 받지 않고, 30 % 이상으로 보고될 때까지 유지됩니다. 진행 중 임무는 끝까지 하고 홈으로 돌아가며, 임무 없이 홈 밖에 서 있으면 스스로 홈으로 갑니다. 이 동안 `GO_HOME`은 받고, 홈이 아닌 노드로 가는 `MOVE_TO_VERTEX`는 거절합니다.
+- 20 % 미만이면 관리자 화면에 경고 `LOW_BATTERY`, 5 % 미만이면 오류 `CRITICAL_BATTERY` 알람이 뜹니다. 5 % 알람은 임무·주행을 바꾸지 않습니다.
+- 자세한 표는 `frybot/README.md`의 "연결" 절에 있습니다.
+
 ## 5. 결과 확인
 
 실행 기록은 런치를 띄운 폴더의 `runs/<run_id>/events.csv`에 쌓입니다.
@@ -266,7 +276,7 @@ curl -s http://localhost:8080/api/events
 | 지도를 고친 뒤 PC에 반영 | `colcon build --symlink-install --packages-select frybot_control frybot_web` |
 | 지도를 로봇에 반영 | 3장의 배포 명령 |
 
-- 지도 폴더는 `frybot/frybot_control/frybot_control/maps/<map_id>/`입니다(`proto`, `test_map_v001`, `test_map_v002`, `test_map_v03`, `test_map_v04`, `test_map_v05`, `test_map_v06`).
+- 지도 폴더는 `frybot/frybot_control/frybot_control/maps/<map_id>/`입니다(`proto`, `test_map_v001`, `test_map_v002`, `test_map_v03`, `test_map_v04`, `test_map_v05`, `test_map_v06`, `test_map_v06b`).
 - `roadmap.json`의 `"dock_backwards"`: 그 지도의 도크에 뒤로 들어갈지. 키가 없으면 실측 지도는 `true`, `test_map_v04`·`test_map_v05`는 `false`(전진). 바꾼 뒤에는 PC 빌드와 로봇 배포가 필요합니다.
 
 ## 8. 하지 말 것

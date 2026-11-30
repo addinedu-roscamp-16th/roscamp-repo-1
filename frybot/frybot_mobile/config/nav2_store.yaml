@@ -399,6 +399,10 @@ amcl:
     # 라이다 측정 모델(likelihood field)
     laser_model_type: "likelihood_field"
     laser_likelihood_max_dist: 0.5      # the whole map is 2 m x 1 m
+    # [수정 2026-11-28] T-61: 라이다 끝점 거리 오차의 표준편차(m). 이전: 항목 없음
+    # (Nav2 기본 0.2). 0.2 는 32 cm 통로에서 몇 cm 차이를 가리지 못해 AMCL 이
+    # 주행 중 -x 로 4~9 cm 처졌음(오프라인 재현, archive/diag_T61_2026-11-28)
+    sigma_hit: 0.05
     # 쓸 라이다 최대 거리(m)
     laser_max_range: 3.0
     # 쓸 라이다 최소 거리(m)

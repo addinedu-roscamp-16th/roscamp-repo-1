@@ -1,0 +1,10 @@
+# [수정 2026-11-28] T-61: test_map_v06 을 모양·좌표 그대로 1 cm 칸으로 쪼갠 지도.
+# Nav2 AMCL 은 칸 번호를 반올림(MAP_GXWX)해 지도를 반 칸 어긋나게 읽음
+# (5 cm 칸 → 2.5 cm, 1 cm 칸 → 0.5 cm). 근거: archive/diag_T61_2026-11-28/report.md
+image: test_map_v06b.pgm
+mode: trinary
+resolution: 0.01
+origin: [-0.2010, -0.3610, 0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196

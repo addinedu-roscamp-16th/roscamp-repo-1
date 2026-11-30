@@ -390,6 +390,8 @@ function buildAlarms(S) {
     else if (r.error) add('ERROR', 'err', 'error', r.error, '로봇 오류 보고: ' + r.error);
     if (r.online && r.off_node) add('OFF_NODE', 'on', 'warn', 'OFF_NODE', '주행 노드에서 벗어나 있음 — 다음 이동 때 가까운 노드로 복귀');
     if (r.online && r.battery < 20 && !r.charging) add('LOW_BATTERY', 'bat', 'warn', 'LOW_BATTERY', '배터리 ' + r.battery + '%');
+    // [수정 2026-11-27] T-66: 배터리 위험 알람(관제가 fault_since 에 남긴 때만)
+    if (r.online && since.CRITICAL_BATTERY) add('CRITICAL_BATTERY', 'cbat', 'error', 'CRITICAL_BATTERY', '배터리 ' + r.battery + '% — 위험, 충전 필요');
     // [수정 2026-11-17] UR-17, 19: 부착 로봇팔이 보고한 오류
     if (r.arm && r.arm.error) add('ARM_ERROR', 'sarm', 'error', r.arm.error, '부착 로봇팔 오류 보고: ' + r.arm.error);
   });
