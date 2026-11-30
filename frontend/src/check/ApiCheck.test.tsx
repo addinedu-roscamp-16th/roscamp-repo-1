@@ -17,16 +17,6 @@ describe('백엔드 연결 점검', () => {
         return json(404, {})
       }),
     )
-    vi.stubGlobal(
-      'WebSocket',
-      class {
-        onerror: (() => void) | null = null
-        constructor() {
-          setTimeout(() => this.onerror?.(), 0)
-        }
-        close() {}
-      },
-    )
     render(<ApiCheck />)
     const step = (name: string) => screen.getByRole('listitem', { name })
     expect(await within(step('1단계 서버 켜짐')).findByText('됨 · 모양 맞음')).toBeInTheDocument()

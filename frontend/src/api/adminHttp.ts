@@ -7,17 +7,19 @@ import type {
   ReplayFrame,
 } from './adminContract'
 import { ApiError, type ApiErrorCode } from './contract'
+import { poll } from './poll'
 
 /**
  * 관리자 화면 ↔ 실제 Web Service. VITE_API_MODE=http 일 때 씁니다.
  * WEB-07/08/09 는 I/F 목록 경로 그대로, 이력·Replay 는 [제안] 경로입니다.
  */
 export function createHttpAdminApi(base = '/api'): AdminApi {
-  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     let res: Response
     try {
       res = await fetch(base + path, {
         method,
+        signal,
         headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
       })
@@ -47,48 +49,16 @@ export function createHttpAdminApi(base = '/api'): AdminApi {
     getReplay: (q) => call<ReplayFrame[]>('GET', `/admin/replay?${range(q)}`),
 
     subscribeOverview(onData, onConnection) {
-      let ws: WebSocket | null = null
-      let closed = false
-      let retry = 0
-      let timer: ReturnType<typeof setTimeout> | null = null
-      let last = -1
-      const deliver = (o: AdminOverview) => {
-        if (o.version <= last) return
-        last = o.version
-        onData(o)
-      }
-      const open = () => {
-        if (closed) return
-        const url = new URL(`${base}/ws`, window.location.href)
-        url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-        ws = new WebSocket(url)
-        ws.onopen = () => {
-          retry = 0
+      return poll(async (active, signal) => {
+        try {
+          const overview = await call<AdminOverview>('GET', '/admin/overview', undefined, signal)
+          if (!active()) return
+          onData(overview)
           onConnection?.(true)
-          ws?.send(JSON.stringify({ type: 'subscribe', topics: [{ admin: true }] }))
-          // 연결·재연결 때 스냅샷으로 누락 복원
-          call<AdminOverview>('GET', '/admin/overview').then(deliver, () => {})
+        } catch {
+          if (active()) onConnection?.(false)
         }
-        ws.onmessage = (ev) => {
-          try {
-            const m = JSON.parse(ev.data as string) as { type: string; version: number; data: AdminOverview }
-            if (m.type === 'admin') deliver({ ...m.data, version: m.version })
-          } catch {
-            /* 형식이 다른 메시지는 무시 */
-          }
-        }
-        ws.onclose = () => {
-          if (closed) return
-          onConnection?.(false)
-          timer = setTimeout(open, Math.min(10_000, 500 * 2 ** retry++))
-        }
-      }
-      open()
-      return () => {
-        closed = true
-        if (timer) clearTimeout(timer)
-        ws?.close()
-      }
+      })
     },
   }
 }

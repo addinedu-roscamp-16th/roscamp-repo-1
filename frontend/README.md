@@ -80,7 +80,7 @@ src/
 4. 백엔드가 계약을 지키는지: 개발 서버의 **`/check`** 화면, 또는 아래 "백엔드 개발자용"
 5. 보기 좋은 문서로 보기: `npm run docs:api` → http://localhost:8090
 
-`/mock` 이 없는 주소의 화면은 `/api/*` 요청과 WebSocket(`/api/ws`)을 백엔드로 넘깁니다.
+`/mock` 이 없는 주소의 화면은 `/api/*` 요청을 백엔드로 넘깁니다. 방문·관리자·테이블 상태는 v0.3의 02·06·10을 2초 간격으로 조회합니다.
 백엔드 주소는 `frontend/.env` 의 `BACKEND_URL` 한 줄 (`.env.example` 을 복사해서 만들기, 없으면 `http://localhost:8000`).
 주소를 바꾼 뒤에는 `npm run dev` 를 껐다 켜야 합니다.
 목업(`/mock`)과 `/check` 는 개발 서버에서만 있고, 배포 파일(`npm run build`)에는 들어가지 않습니다.

@@ -14,9 +14,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /**
  * 관리자 PC (A1 통합 관제 · A2 테이블·주문 · A3 알람·이력).
- * 현황은 WEB-07 + 상태 변경 구독으로 받고, 조작은 WEB-08로 보낸 뒤 WEB-09로 결과를 확인합니다.
+ * 현황은 I/F 06으로 조회하고, 조작은 07로 보낸 뒤 08로 결과를 확인합니다.
  */
-export function AdminApp({ api: injected, pollMs = 300 }: { api?: AdminApi; pollMs?: number }) {
+export function AdminApp({ api: injected, pollMs = 1000 }: { api?: AdminApi; pollMs?: number }) {
   const api = useMemo(() => injected ?? getAdminApi(), [injected])
   const [ov, setOv] = useState<AdminOverview | null>(null)
   const [connected, setConnected] = useState(true)
@@ -64,12 +64,11 @@ export function AdminApp({ api: injected, pollMs = 300 }: { api?: AdminApi; poll
       try {
         const acc = await api.requestOperation({ ...req, request_key: key })
         if (acc.result === 'CONFLICT') return finish(false, acc.reason ?? '다른 상태와 겹쳐 처리하지 못했어요')
-        for (let i = 0; i < 20; i++) {
+        for (let i = 0; i < 10; i++) {
           await sleep(pollMs)
           const st = await api.getOperation(acc.operation_id)
           if (st.status === 'SUCCEEDED') return finish(true, doneText)
           if (st.status === 'FAILED') return finish(false, st.message ?? '처리하지 못했어요')
-          if (st.status === 'UNKNOWN') break
         }
         return finish(false, '결과를 확인하지 못했어요. 다시 누르면 같은 요청으로 확인해요', true)
       } catch {
