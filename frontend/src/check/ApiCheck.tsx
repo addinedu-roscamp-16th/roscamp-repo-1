@@ -65,6 +65,32 @@ const objectOf = (schema: string) => (body: unknown): Result => {
   return errs.length ? { kind: 'shape', text: `openapi.yaml ${schema} 와 다름: ${errs.join(' · ')}` } : { kind: 'ok', text: '됨 · 모양 맞음' }
 }
 
+function checkWebSocket(): Promise<Result> {
+  return new Promise((done) => {
+    const url = new URL(`${API}/ws`, window.location.href)
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+    let ws: WebSocket
+    try {
+      ws = new WebSocket(url)
+    } catch {
+      return done({ kind: 'down', text: '연결을 만들지 못했어요' })
+    }
+    const t = setTimeout(() => {
+      ws.close()
+      done({ kind: 'missing', text: '3초 안에 연결되지 않았어요' })
+    }, 3000)
+    ws.onopen = () => {
+      clearTimeout(t)
+      ws.close()
+      done({ kind: 'ok', text: '됨 · 연결 열림' })
+    }
+    ws.onerror = () => {
+      clearTimeout(t)
+      done({ kind: 'missing', text: '연결이 거절됐어요 (/api/ws 가 아직 없을 수 있어요)' })
+    }
+  })
+}
+
 const STEPS: Step[] = [
   {
     no: 1,
@@ -113,10 +139,11 @@ const STEPS: Step[] = [
   },
   {
     no: 6,
-    title: '상태 갱신',
-    iface: 'I/F 13 · 02·06·10 주기 조회',
+    title: '실시간 알림',
+    iface: 'WebSocket /ws (상태 변경 구독)',
     screen: { label: '모든 화면', path: '/kiosk' },
-    how: '화면을 열어 둔 상태에서 방문·테이블·관리자 현황이 갱신되는지 확인하세요.',
+    auto: () => checkWebSocket(),
+    how: '없으면 화면이 처음 한 번만 받고 그 뒤로 바뀌지 않아요 (K2 → K4로 안 넘어감).',
   },
   {
     no: 7,

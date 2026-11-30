@@ -70,12 +70,12 @@ export interface FrybotApi {
   /** WEB-06 POST /visits/{visit_id}/end */
   endVisit(visitId: string, requestKey: string): Promise<EndVisitResponse>
   /** GET /tables */
-  getTables(signal?: AbortSignal): Promise<DiningTable[]>
+  getTables(): Promise<DiningTable[]>
   /**
-   * 상태 변경 구독. 서버 모드에서는 최신 스냅샷을 주기적으로 조회합니다.
+   * 상태 변경 구독. 연결·재연결 때는 스냅샷을 먼저 한 번 보내 줍니다(누락 복원).
    * 반환 함수를 부르면 구독을 끊습니다.
    */
-  subscribe(topics: Topic[], onEvent: (e: ServerEvent) => void, onVisitMissing?: (visitId: string) => void): () => void
+  subscribe(topics: Topic[], onEvent: (e: ServerEvent) => void): () => void
   /**
    * 직원 호출. I/F 목록에 아직 없음 → POST /staff-calls [제안]
    */
