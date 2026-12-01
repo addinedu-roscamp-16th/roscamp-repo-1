@@ -380,11 +380,11 @@ def do_play_traj(c):
     call("focus_all_servos")
     time.sleep(0.3)
     if not limits_ok(angs[0]):
-        return
+        raise Abort("시작 자세가 관절 범위를 벗어났습니다.")
     print("시작 자세로 이동 (속도 20)")
     call("send_angles", angs[0], 20)
     if wait_done(angs[0]) == "stopped":
-        return
+        raise Abort("재생을 정지했습니다.")
 
     want_mode = 0 if mode == "queue" else 1
     prev_mode = call("get_fresh_mode")
@@ -405,6 +405,7 @@ def do_play_traj(c):
         else:
             show(f"# 이후 {STREAM_HZ:g}Hz로 mc.send_angles(보간한 각도" + (f"(+{LEAD:g}초 앞)" if LEAD else "")
                  + f", {speed}) 연속 전송, {dur / rate:.1f}초 × {repeat}회 (_async=True)")
+        emit(type="play_phase", phase="playing")
         print(f"  재생 방식: {PLAY_MODES.get(mode, mode)}")
         for rep in range(repeat):
             print(f"▶ {rep + 1}회차 재생")
@@ -460,7 +461,9 @@ def do_play_traj(c):
             call("set_fresh_mode", prev_mode)
     if mode == "drag":
         send_fast(angs[-1], 20)               # 엔코더 반올림 차이 정리
-    wait_done(angs[-1])
+    result = wait_done(angs[-1])
+    if result != "reached":
+        raise Abort("재생을 정지했습니다." if result == "stopped" else "마지막 자세 도달을 확인하지 못했습니다.")
     print("재생 완료")
     if MEAS_HZ > 0:
         print(f"실제 각도 {len(meas)}개 기록")
