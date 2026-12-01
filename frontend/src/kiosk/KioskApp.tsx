@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, getApi, newRequestKey, type FrybotApi, type GuideProgress } from '../api'
+import { poll } from '../api/poll'
 import { tableSpec } from '../api/storeLayout'
 import c from '../components/customer.module.css'
 import { Stage } from '../components/Stage'
@@ -20,13 +21,14 @@ type Phase =
 /**
  * 입구 키오스크. 흐름: K1 → K2 → K4, 안내 로봇이 없으면 K2 → K3 → K4.
  *  - 접수: WEB-01 POST /visits  (ASSIGNED면 배정, WAITING이면 빈 테이블 없음)
- *  - 안내 진행: 상태 변경 구독(WebSocket)의 visit.guide
+ *  - 안내 진행: I/F 02 방문 상태의 visit.guide
  * K4에서 10초가 지나거나 "처음으로"를 누르면 K1로 돌아갑니다.
  */
 export function KioskApp({ api: injected }: { api?: FrybotApi }) {
   const api = useMemo(() => injected ?? getApi(), [injected])
   const [phase, setPhase] = useState<Phase>({ screen: 'K1' })
   const [selected, setSelected] = useState<PartySize | null>(null)
+  const [availableTables, setAvailableTables] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [toast, setToast] = useState<string | null>(null)
@@ -50,11 +52,23 @@ export function KioskApp({ api: injected }: { api?: FrybotApi }) {
 
   useEffect(() => stopWatching, [])
 
+  const selecting = phase.screen === 'K1'
+  useEffect(() => {
+    if (!selecting) return
+    return poll(async (active, signal) => {
+      try {
+        const tables = await api.getTables(signal)
+        if (active()) setAvailableTables(tables.filter((table) => table.status === 'AVAILABLE').length)
+      } catch {
+        if (active()) setAvailableTables(null)
+      }
+    })
+  }, [api, selecting])
+
   const onGuide = useCallback((seat: Seat, visitId: string, guide: GuideProgress | null) => {
     setPhase((prev) => {
       if (prev.screen === 'K1' || prev.screen === 'K4') return prev
       if (guide && (guide.state === 'GUIDING' || guide.state === 'ARRIVED')) {
-        stopWatching()
         return { screen: 'K4', seat, secondsLeft: RETURN_SECONDS }
       }
       // 한 번 대기(K3)로 갔으면 로봇이 출발해도 K3에 머물다 도착하면 K4로
@@ -85,7 +99,16 @@ export function KioskApp({ api: injected }: { api?: FrybotApi }) {
       }
       setPhase({ screen: 'K2', seat, visitId: res.visit_id, guide: null })
       unsubscribe.current = api.subscribe([{ visit_id: res.visit_id }], (e) => {
-        if (e.type === 'visit') onGuide(seat, res.visit_id, e.data.guide)
+        if (e.type !== 'visit') return
+        if (e.data.status === 'END_OF_USE') {
+          reset()
+          return
+        }
+        onGuide(seat, res.visit_id, e.data.guide)
+        if (e.data.guide?.state === 'ARRIVED') stopWatching()
+      }, () => {
+        reset()
+        setError('방문 정보를 찾지 못했어요. 접수 내역을 확인해 주세요')
       })
     } catch (e) {
       const code = e instanceof ApiError ? e.code : 'UNKNOWN'
@@ -140,6 +163,7 @@ export function KioskApp({ api: injected }: { api?: FrybotApi }) {
         <TopBar step={step} onCallStaff={callStaff} />
         {phase.screen === 'K1' && (
           <K1PartySize
+            availableTables={availableTables}
             selected={selected}
             busy={busy}
             error={error}
