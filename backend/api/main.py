@@ -1,10 +1,14 @@
 # FryBot API: the only door between ROS (laptop) and MySQL. ROS never touches the DB directly.
 import json
 import os
+import time
 from contextlib import contextmanager
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import pymysql
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 app = FastAPI(title='FryBot API')
@@ -61,6 +65,115 @@ def order(order_id: int):
                     (order_id,))
         row['items'] = cur.fetchall()
         return row
+
+
+
+def web_table(row):
+    return {
+        'table_id': row['table_id'], 'code': row['table_code'],
+        'seats': row['seats'], 'status': row['table_status'],
+        'visit_id': str(row['visit_id']) if row['visit_id'] is not None else None,
+    }
+
+
+def web_time(value):
+    if value is None:
+        return None
+    zone = ZoneInfo(os.environ.get('DB_TIME_ZONE', 'Asia/Seoul'))
+    return value.replace(tzinfo=zone).isoformat()
+
+
+def web_orders(cur, condition, args=()):
+    # Conditions are fixed SQL fragments from the two read routes.
+    cur.execute(
+        'SELECT o.order_id, o.visit_id, o.table_id, o.status, o.created_at, '
+        'i.order_item_id, i.menu_id, i.qty, i.ready_at, m.name '
+        'FROM orders o LEFT JOIN order_item i USING (order_id) '
+        'LEFT JOIN menu m USING (menu_id) WHERE ' + condition +
+        ' ORDER BY o.created_at, o.order_id, i.order_item_id', args,
+    )
+    orders = {}
+    for row in cur.fetchall():
+        order_id = str(row['order_id'])
+        order = orders.setdefault(order_id, {
+            'order_id': order_id, 'visit_id': str(row['visit_id']),
+            'table_id': row['table_id'], 'status': row['status'],
+            'created_at': web_time(row['created_at']), 'eta_at': None,
+            'delivery_step': None, 'items': [],
+        })
+        if row['order_item_id'] is not None:
+            order['items'].append({
+                'order_item_id': str(row['order_item_id']), 'menu_id': row['menu_id'],
+                'name': row['name'], 'qty': row['qty'], 'ready_at': web_time(row['ready_at']),
+            })
+    return list(orders.values())
+
+
+@app.get('/api/tables')
+def web_tables():
+    return [web_table(row) for row in tables()]
+
+
+@app.get('/api/menu')
+def web_menu(table_id: int | None = None):
+    # The DB shares one menu across all dining tables.
+    with db() as c, c.cursor() as cur:
+        cur.execute('SELECT menu_id, name, is_available FROM menu ORDER BY menu_id')
+        return [
+            {**row, 'is_available': bool(row['is_available']), 'price': None}
+            for row in cur.fetchall()
+        ]
+
+
+@app.get('/api/visits/{visit_id}/status')
+def web_visit_status(visit_id: int, order_id: str | None = None):
+    with db() as c, c.cursor() as cur:
+        cur.execute(
+            'SELECT visit_id, status, party_size, table_id, queue_no FROM visit WHERE visit_id=%s',
+            (visit_id,),
+        )
+        visit = cur.fetchone()
+        if visit is None:
+            return JSONResponse(status_code=404, content={'error': {'code': 'NOT_FOUND'}})
+        orders = web_orders(cur, 'o.visit_id=%s', (visit_id,))
+        can_end = visit['status'] == 'IN_USE' and all(
+            order['status'] in ('COMPLETED', 'CANCELED') for order in orders
+        )
+        for item in orders:
+            del item['visit_id']
+        if order_id is not None:
+            orders = [item for item in orders if item['order_id'] == order_id]
+        return {
+            **visit, 'visit_id': str(visit_id), 'guide': None, 'can_end': can_end,
+            'orders': orders, 'version': time.time_ns() // 1000,
+        }
+
+
+@app.get('/api/admin/overview')
+def web_admin_overview():
+    with db() as c, c.cursor() as cur:
+        cur.execute(
+            'SELECT t.*, v.created_at FROM v_table_board t '
+            'LEFT JOIN visit v USING (visit_id) ORDER BY t.table_id'
+        )
+        table_rows = []
+        for row in cur.fetchall():
+            table = web_table(row)
+            table['visit'] = {
+                'visit_id': table['visit_id'], 'party_size': row['party_size'],
+                'status': row['visit_status'], 'checked_in_at': web_time(row['created_at']),
+                'seated_at': None, 'ended_at': None,
+            } if table['visit_id'] is not None else None
+            table_rows.append(table)
+        orders = web_orders(
+            cur, "o.status NOT IN ('COMPLETED', 'CANCELED') OR "
+                 "COALESCE(o.completed_at, o.created_at) >= NOW() - INTERVAL 30 MINUTE",
+        )
+        return {
+            'server_time': datetime.now(UTC).isoformat(), 'ros_connected': False,
+            'tables': table_rows, 'orders': orders, 'robots': [], 'tasks': [],
+            'alarms': [], 'version': time.time_ns() // 1000,
+        }
 
 
 def log(cur, entity, entity_id, to_state, message, detail):
