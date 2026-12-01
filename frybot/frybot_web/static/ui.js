@@ -110,7 +110,8 @@ const PALETTE = {
           arm: '#E9ECF1', armBusy: '#2DD4BF', armLine: '#0F8276'}};
 
 // 기존 매장 도면(200x100 cm)을 그린다. opt: theme('dark'|'light'), selected(로봇 id),
-// showRoute, showNodes, highlightTable(테이블 id), minimal(로봇·손님 생략)
+// showRoute, showNodes, highlightTable(테이블 id)
+// [수정 2026-12-01] 작업 지시 24 web A-1 삭제: opt.minimal(넘기는 곳 0건)
 function drawStore(cv, L, S, opt) {
   if (!L) return;
   opt = opt || {};
@@ -217,8 +218,7 @@ function drawStore(cv, L, S, opt) {
       text(label, p[0], p[1] - 0.012, 10, P.text);
       text(device ? device.ko : '', p[0], p[1] - 0.115, 9, P.muted);
     });
-  // 아래부터 로봇·손님(minimal 이면 생략)
-  if (opt.minimal) return;
+  // 아래부터 로봇·손님
   // 로봇: 남은 경로(점선), 선택 표시, 몸체·방향, 실은 음식, 이름 → 테이블
   for (const r of (fleet.robots || [])) {
     const cat = CAT[robotCat(r)], x = X(r.x), y = Y(r.y), radius = 0.058 * k;

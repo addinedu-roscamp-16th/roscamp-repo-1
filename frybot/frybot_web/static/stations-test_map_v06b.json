@@ -1,5 +1,5 @@
 [
- { "node": "D1_STOP", "role": "pickup", "label": "음식 픽업 (도킹, 조리대)"},
+ { "node": "D1_STOP", "role": "pickup", "label": "음식 픽업·퇴식구 (도킹, 조리대)"},
  { "node": "D1_IN", "role": "dock", "label": "도킹 접근"},
  { "node": "B5", "role": "entrance", "label": "손님 안내 시작 (입구)"},
  { "node": "B2", "role": "table", "label": "T1·T3 정지"},

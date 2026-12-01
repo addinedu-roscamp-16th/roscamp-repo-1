@@ -5,8 +5,9 @@
   <!-- [수정 2026-11-17] SW 아키텍처 v016 의 Frybot Cooking Package 를
        frybot_sim 에서 떼어 별도 패키지로 만듦 -->
   <description>Frybot Cooking Package (조리 팔 A 치킨 / B 웍): FrybotArm Master Controller,
-    FrybotArm Controller, Camera Streamer. 팔 구동 방식은 아직 정해지지 않아 FrybotArm Controller 는
-    시간 기반 대역(관절 애니메이션)입니다.</description>
+    FrybotArm Controller, Camera Streamer. FrybotArm Controller 는 시간 기반 대역(arm_controller,
+    관절 애니메이션)과 실물 구동부(cook_arm_driver, pymycobot) 두 가지입니다.</description>
+  <!-- [수정 2026-12-01] 작업 지시 24 C: 주석 정정: 실물 구동부 cook_arm_driver 가 있음 -->
   <maintainer email="oneteam@example.com">OneTeam</maintainer>
   <license>Apache-2.0</license>
   <!-- 실행 의존: 노드(rclpy, 메시지·액션)와 런치(launch, launch_ros) -->
@@ -16,5 +17,18 @@
   <exec_depend>frybot_interfaces</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <!-- [수정 2026-12-01] 양팔 조리 셀: 기구학(numpy, yaml), JetCobot URDF,
+       모델·장면 표시 -->
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>frybot_description</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>rviz2</exec_depend>
+  <test_depend>python3-pytest</test_depend>
   <export><build_type>ament_python</build_type></export>
 </package>

@@ -19,6 +19,8 @@ real.launch.py runs one "up" process per robot, so one launch on the central PC 
 더하고 robot.launch.py 에 serving_arm:=real 을 넘김. 팔 Pi 의 구동부는 원격으로
 띄우지 않음(실물 모터를 켜는 일이라 현장에서 직접): --arm-command 가 팔 Pi
 에서 칠 명령 한 줄을 만들어 보여 줌.
+[수정 2026-12-01] serving_arm:=real 을 넘기지 않는 로봇은 robot.launch.py 가
+서빙 팔 대역(serving_arm_sim)을 함께 띄움(팔 작업을 받는 쪽을 런치가 고름).
 The password never appears on a command line: ssh asks a helper script for it, which reads it from the environment.
 """
 import argparse
@@ -46,6 +48,10 @@ STACK = ['[r]obot.launch.py', 'lib/[f]rybot_mobile', 'lib/[p]inky_bringup', '[s]
 # [수정 2026-11-17] 로봇 모델(frybot_description)도 로봇에 배포: robot.launch.py 가
 # pinky_pro 대신 이 사본으로 robot_state_publisher 를 띄움
 DEPLOY = ['frybot_interfaces', 'frybot_control', 'frybot_description', 'frybot_mobile']
+# [수정 2026-12-01] 작업 지시 20: 팔 Pi 에 배포하는 패키지(등록부 arms 의
+# role 별). 서빙 팔은 serving_arm_driver, 조리 팔은 cook_arm_driver 만 돎
+DEPLOY_ARM = {'serving': ['frybot_interfaces', 'frybot_mobile'],
+              'cooking': ['frybot_interfaces', 'frybot_arm']}
 # [수정 2026-11-18] T-30: 등록부가 없을 때 안내할 예시 파일 이름
 EXAMPLE_NAME = 'robots.example.yaml'
 
@@ -548,13 +554,17 @@ def stop(rid, cfg, a):
         ssh.close()
 
 
-def deploy(rid, cfg, a):
+# [수정 2026-12-01] 작업 지시 20: packages 인자(팔 Pi 배포). 비우면 예전처럼
+# DEPLOY 를 복사해 frybot_mobile 까지 빌드, 주면 그 패키지만 복사·빌드
+def deploy(rid, cfg, a, packages=None):
     """Copy the robot-side packages of this PC's source tree to the robot and build them there."""
     ssh = Ssh(rid, cfg)
     src = os.path.expanduser(a.source)
     ws = cfg.get('workspace', '~/frybot_robot_ws')
+    pkgs_list = list(packages or DEPLOY)
+    marker = pkgs_list[-1]           # 이미 패키지가 있는 폴더를 찾는 기준
     # 이 PC 소스에 배포할 패키지가 모두 있는지
-    missing = [p for p in DEPLOY if not os.path.isdir(os.path.join(src, p))]
+    missing = [p for p in pkgs_list if not os.path.isdir(os.path.join(src, p))]
     if missing:
         print(f'[{rid}] {src} has no {missing}: pass --source <path of src/frybot>')
         ssh.close()
@@ -564,7 +574,8 @@ def deploy(rid, cfg, a):
     # copy into the folder that already holds the packages on this robot (a second copy elsewhere in the workspace
     # would make colcon refuse to build), else into src/frybot
     try:
-        found = ssh.run(f'mkdir -p {ws}/src ; d=$(find {ws}/src -maxdepth 3 -type d -name frybot_mobile | head -n 1) ; '
+        found = ssh.run(f'mkdir -p {ws}/src ; d=$(find {ws}/src -maxdepth 3 '
+                        f'-type d -name {marker} | head -n 1) ; '
                         f'[ -n "$d" ] && echo "FRYBOT_SRC=$(dirname "$d")" || echo "FRYBOT_SRC={ws}/src/frybot"', timeout=30)
     except subprocess.TimeoutExpired:
         found = None
@@ -577,8 +588,8 @@ def deploy(rid, cfg, a):
     dest = f'{ssh.target}:{folder[2:] if folder.startswith("~/") else folder}/'
     # --delete: 복사하는 패키지 폴더 안에서 로봇 쪽에만 있는 파일은 지움
     cmd = ['rsync', '-az', '--delete', '--exclude', '__pycache__', '--exclude', '*.pyc', '-e', rsh] + \
-        [os.path.join(src, p) for p in DEPLOY] + [dest]
-    print(f'[{rid}] copying {", ".join(DEPLOY)} to {dest}', flush=True)
+        [os.path.join(src, p) for p in pkgs_list] + [dest]
+    print(f'[{rid}] copying {", ".join(pkgs_list)} to {dest}', flush=True)
     if a.dry_run:
         print(f'[{rid}] ' + ' '.join(cmd))
         ssh.close()
@@ -591,12 +602,15 @@ def deploy(rid, cfg, a):
             print(f'[{rid}] building on the robot (the interfaces take a few minutes on a Pinky) ...', flush=True)
             # A workspace built earlier without --symlink-install cannot be rebuilt with it ("failed to create
             # symbolic link ... Is a directory"): the first deploy clears the build results of these packages.
-            pkgs = ' '.join(DEPLOY)
+            pkgs = ' '.join(pkgs_list)
+            # [수정 2026-12-01] 팔 Pi 는 복사한 패키지만 빌드(--packages-select)
+            what = (f'--packages-select {pkgs}' if packages
+                    else '--packages-up-to frybot_mobile')
             build = ' ; '.join([
                 'set -o pipefail', f"source {cfg.get('ros_setup', '/opt/ros/jazzy/setup.bash')}", f'cd {ws}',
                 f'if [ ! -f build/.frybot_symlink_install ]; then for p in {pkgs}; do rm -rf build/$p install/$p; done; '
                 'echo "cleared old build results"; fi',
-                'colcon build --symlink-install --packages-up-to frybot_mobile 2>&1 | tail -n 15 '
+                f'colcon build --symlink-install {what} 2>&1 | tail -n 15 '
                 '&& touch build/.frybot_symlink_install'])
             out = ssh.run(build, timeout=1800)
             for line in out.stdout.splitlines()[-15:]:
@@ -627,31 +641,68 @@ def arm_command(arm_id: str, cfg: dict, reg: dict, mount: str) -> str:
         `ssh 계정@주소` 로 들어가 그대로 붙여 넣을 한 줄.
 
     Raises:
-        ValueError: mount 가 그 팔의 mount 목록에 없거나 켜진 로봇이 아닐 때.
+        ValueError: mount 가 켜진 로봇이 아닐 때.
     """
-    if mount not in cfg.get('mounts', ()):
-        raise ValueError(f'{arm_id}: {mount!r} 는 mount 목록 '
-                         f'{cfg.get("mounts")} 에 없습니다')
+    # [수정 2026-12-01] 작업 지시 24 mobile A-6 삭제: mount 가 mount 목록에
+    # 있는지 검사(유일한 호출부 main 이 먼저 걸러 도달하지 않음)
     if mount not in reg:
         raise ValueError(f'{arm_id}: mount {mount!r} 가 켜진 robots 에 '
                          '없습니다')
-    try:
-        pc = pc_address(cfg['host'])
-    except OSError as err:
-        print(f'[{arm_id}] 관제 PC 주소를 찾지 못함: {err}', file=sys.stderr)
-        pc = '<관제 PC 주소>'
+    # [수정 2026-12-01] 작업 지시 24 mobile B-5: PC 주소·python·serial_port 는
+    # _arm_pi_common(cook_command 와 같이 씀)
+    pc, args = _arm_pi_common(arm_id, cfg, {'robot_id': mount})
     # 탐색 상대: 지금 팔을 올린 로봇 + 관제 PC
     peers = f"{reg[mount]['host']};{pc}"
-    args = {'robot_id': mount}
-    # 등록부 키 -> serving_arm.launch.py 인자. 등록부의 baud 는 넘기지
-    # 않음(구동부 기본 1000000)
-    for key, name in (('python', 'python'), ('serial_port', 'port')):
-        if cfg.get(key):
-            args[name] = str(cfg[key])
     args.update({k: str(v) for k, v in (cfg.get('launch_args') or {}).items()})
     words = ' '.join(shlex.quote(f'{k}:={v}') for k, v in args.items())
     return ' ; '.join(setup_lines(cfg, peers) + [
         f'ros2 launch frybot_mobile serving_arm.launch.py {words}'])
+
+
+# [수정 2026-12-01] 작업 지시 24 mobile B-5: arm_command·cook_command 에 두 벌
+# 있던 관제 PC 주소 조회와 등록부 키 -> 런치 인자 매핑을 한 곳에
+def _arm_pi_common(label: str, cfg: dict, args: dict) -> tuple[str, dict]:
+    """팔 Pi 명령에 공통인 관제 PC 주소와 런치 인자.
+
+    Args:
+        label: 오류 출력에 쓸 이름.
+        cfg: 그 팔의 설정(load_arms).
+        args: 앞에 둘 런치 인자(robot_id 또는 arm_id).
+
+    Returns:
+        (관제 PC 주소 또는 빈칸 표시, args 에 python·port 를 더한 dict).
+        등록부의 baud 는 넘기지 않음(구동부 기본 1000000).
+    """
+    try:
+        pc = pc_address(cfg['host'])
+    except OSError as err:
+        print(f'[{label}] 관제 PC 주소를 찾지 못함: {err}', file=sys.stderr)
+        pc = '<관제 PC 주소>'
+    for key, name in (('python', 'python'), ('serial_port', 'port')):
+        if cfg.get(key):
+            args[name] = str(cfg[key])
+    return pc, args
+
+
+# [수정 2026-12-01] 작업 지시 20: 신규. 조리 팔 Pi 에서 칠 명령
+def cook_command(cook_arm: str, cfg: dict) -> str:
+    """조리 팔 Pi 에서 cook_arm_driver 를 띄우는 셸 명령 한 줄(비밀번호 없음).
+
+    팔은 자기 안과 관제 PC(Master Controller)만 탐색한다(T-38 의 peers
+    방식). 백엔드는 pymycobot(실물)이라 사용자가 현장에서 직접 친다.
+
+    Args:
+        cook_arm: cook_arm_a | cook_arm_b.
+        cfg: 그 팔의 설정(load_arms).
+
+    Returns:
+        팔 Pi 에서 그대로 붙여 넣을 한 줄.
+    """
+    # [수정 2026-12-01] 작업 지시 24 mobile B-5: _arm_pi_common
+    pc, args = _arm_pi_common(cook_arm, cfg, {'arm_id': cook_arm})
+    words = ' '.join(shlex.quote(f'{k}:={v}') for k, v in args.items())
+    return ' ; '.join(setup_lines(cfg, pc) + [
+        f'ros2 launch frybot_arm cook_arm.launch.py {words}'])
 
 
 def main(argv=None):
@@ -692,6 +743,12 @@ def main(argv=None):
     ap.add_argument('--mount', default='',
                     help='with --arm-command: the robot the arm sits on now '
                          '(needed when its mount lists several robots)')
+    # [수정 2026-12-01] 작업 지시 20: 조리 팔(role cooking)의 관제 이름
+    ap.add_argument('--cook-arm', default='',
+                    choices=('', 'cook_arm_a', 'cook_arm_b'),
+                    help='with --arm-command on a cooking arm: its arm_id '
+                         '(cook_arm_b = wok arm, cook_arm_a = right arm); '
+                         'default: the registry key cook_arm')
     a, _ = ap.parse_known_args(argv)          # ignore the --ros-args that a launch file may append
     # [수정 2026-11-18] T-30: 등록부가 없으면 traceback 대신 안내하고 1로 끝냄
     missing = registry_missing(a.robots_file)
@@ -701,14 +758,16 @@ def main(argv=None):
     reg = load_registry(a.robots_file)
     # [수정 2026-11-20] 등록부 arms 구역의 오류(없는 mount 등)를 traceback 대신
     # 한 줄로 알리고 1로 끝냄
+    # [수정 2026-12-01] 작업 지시 24 mobile B-6: load_arms 를 한 번만
+    # 읽음(전에는
+    # 검증·팔 명령·배포에서 세 번)
     try:
-        load_arms(a.robots_file)
+        arms = load_arms(a.robots_file)
     except ValueError as err:
         print(err, file=sys.stderr)
         return 1
     # [수정 2026-11-20] 팔 Pi 명령 출력(실행하지 않음)
     if a.arm_command:
-        arms = load_arms(a.robots_file)
         ids = list(arms) if a.all else a.robots
         unknown = [x for x in ids if x not in arms]
         if unknown or not ids:
@@ -717,6 +776,19 @@ def main(argv=None):
             return 2
         for arm_id in ids:
             cfg = arms[arm_id]
+            # [수정 2026-12-01] 작업 지시 20: 조리 팔은 cook_arm.launch.py
+            if cfg.get('role') == 'cooking':
+                cook = a.cook_arm or str(cfg.get('cook_arm', ''))
+                if cook not in ('cook_arm_a', 'cook_arm_b'):
+                    print(f'{arm_id}: 조리 팔 이름을 --cook-arm 으로 주세요 '
+                          '(cook_arm_b = 웍 팔, cook_arm_a = 오른팔)',
+                          file=sys.stderr)
+                    return 2
+                print(f"# {arm_id} = {cook}: ssh "
+                      f"{cfg.get('user', 'jetcobot')}@{cfg['host']} 로 들어가 "
+                      '실행')
+                print(cook_command(cook, cfg))
+                continue
             # [수정 2026-11-20] mount 가 여럿이면 --mount 필수
             mounts = cfg['mounts']
             mount = a.mount or (mounts[0] if len(mounts) == 1 else '')
@@ -733,6 +805,13 @@ def main(argv=None):
                   f"{cfg.get('user', 'jetcobot')}@{cfg['host']} 로 들어가 실행")
             print(arm_command(arm_id, cfg, reg, mount))
         return 0
+    # [수정 2026-12-01] 작업 지시 20: 팔 이름을 주면 그 팔 Pi 에 배포
+    # (role 별 패키지만 복사·빌드). --all 은 예전처럼 로봇만
+    if a.deploy and a.robots and all(x in arms for x in a.robots):
+        return max(deploy(x, arms[x], a,
+                          DEPLOY_ARM.get(arms[x].get('role'),
+                                         DEPLOY_ARM['serving']))
+                   for x in a.robots)
     ids = list(reg) if a.all else a.robots
     unknown = [r for r in ids if r not in reg]
     if unknown or not ids:

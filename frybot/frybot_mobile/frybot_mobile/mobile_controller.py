@@ -14,11 +14,12 @@ FrybotMobile Arm Controller (ArmJob action), Camera Streamer (UDP).
 Precise docking: when a route ends on a dock (charger, pick-up spot, dish return, table stop: layout.docks()), the
 last segment is not a Nav2 goal. From the node before the dock the robot turns to the dock heading, the Nav2 docking
 server drives it onto the dock pose (on the ArUco wall marker where there is one), and the heading is trimmed.
-The camera is still a stand-in (JSON "frames"); so is the serving arm
-(timed arm jobs) unless serving_arm:=real.
-[수정 2026-11-20] serving_arm:=real 이면 팔 작업(/<robot>/arm_job)을 서빙 팔의
-실물 구동부(/<robot>/serving_arm/arm_job, serving_arm_driver)로 넘김.
-기본('')은 지금처럼 대역(시간만 지나면 성공).
+The camera is still a stand-in (JSON "frames").
+[수정 2026-12-01] 팔 작업(/<robot>/arm_job)은 늘 /<robot>/serving_arm/arm_job
+으로 넘김(Pinky Pro 처럼 위층은 하나, 받는 쪽을 런치가 고름). 받는 쪽은
+serving_arm:='' 이면 대역 노드 serving_arm_sim(시간만 지나면 성공), real 이면
+서빙 팔 실물 구동부 serving_arm_driver. 이 노드의 serving_arm 파라미터는
+이제 실물 팔 자세 연동(주행 전 접기, 충전소에서 펴기)을 켜는 뜻만 남음.
 한국어 요약: AMR 한 대에서 도는 제어기. 관제(task_manager)가 보낸
 NavigateRoute 경로를 허가(TrafficGrant)받은 구간까지만 주행하고, 팔 작업
 (ArmJob)을 수행하거나 실물 구동부로 넘기며, /fleet/robot_status 로
@@ -200,8 +201,10 @@ class MobileController(Node):
         # 충전으로 잘못 보아 CHARGING 을 보고했고, 관제가 이동 명령을 거절했음
         self.charger_radius = p('charger_radius', 0.10).value
         self.arm_task = ''  # 팔 작업의 task_id
-        # [수정 2026-11-20] 서빙 팔: '' = 대역(시간만 지나면 성공),
-        # 'real' = 실물 구동부(/<robot>/serving_arm/arm_job)로 넘김.
+        # [수정 2026-12-01] 작업 지시 24 C: 11-20·12-01 두 겹을 하나로.
+        # serving_arm: 팔 작업은 값과 상관없이 늘 /<robot>/serving_arm/arm_job
+        # 으로 넘김(받는 쪽은 런치가 고름). 'real' 은 실물 팔 자세
+        # 연동(arm_link)을 켜고, '' 는 연동하지 않음
         # serving_arm_wait_sec: 구동부를 찾거나 끊김을 판정하는 시간(초)
         self.serving_arm = p('serving_arm', '').value
         if self.serving_arm not in SERVING_ARM_MODES:
@@ -393,22 +396,31 @@ class MobileController(Node):
         ActionServer(self, NavigateRoute, f'/{self.rid}/navigate_route', execute_callback=self._navigate,
                      goal_callback=lambda g_: GoalResponse.ACCEPT, cancel_callback=lambda g_: CancelResponse.ACCEPT,
                      handle_accepted_callback=self._accepted, callback_group=cb)
-        # 팔 작업 액션 서버(대역 또는 실물 구동부로 전달)
-        ActionServer(self, ArmJob, f'/{self.rid}/arm_job', execute_callback=self._arm_job,
-                     cancel_callback=lambda g_: CancelResponse.ACCEPT, callback_group=cb)
+        # 팔 작업 액션 서버. 늘 /<robot>/serving_arm/arm_job 으로 전달(받는
+        # 쪽은 대역 serving_arm_sim 또는 실물 구동부, [수정 2026-12-01] 작업
+        # 지시 24 C: 주석 정정)
+        # [수정 2026-12-01] 작업 지시 24 mobile A-5: _arm_job 래퍼를 지우고
+        # _arm_forward 를 직접 씀
+        ActionServer(self, ArmJob, f'/{self.rid}/arm_job',
+                     execute_callback=self._arm_forward,
+                     cancel_callback=lambda g_: CancelResponse.ACCEPT,
+                     callback_group=cb)
         # [수정 2026-11-20] 실물 서빙 팔로 넘길 때만 만드는 액션 클라이언트
-        self.arm_cli = None
-        if self.serving_arm == 'real':
-            self.arm_cli = ActionClient(
-                self, ArmJob, f'/{self.rid}/serving_arm/arm_job',
-                callback_group=cb)
+        # [수정 2026-12-01] 늘 만듦(대역 serving_arm_sim 도 같은 액션을 받음).
+        # 자세 연동은 arm_link(serving_arm:=real)일 때만
+        self.arm_cli = ActionClient(
+            self, ArmJob, f'/{self.rid}/serving_arm/arm_job',
+            callback_group=cb)
+        self.arm_link = self.serving_arm == 'real'
         # [수정 2026-11-26] 서빙 팔 자세 연동(serving_arm:=real 일 때만 씀).
-        # arm_pose: 실물 팔 자세를 작업 결과로 추적(HOME / REST / UNKNOWN).
+        # arm_posture: 실물 팔 자세를 작업 결과로 추적(HOME / REST / UNKNOWN).
         # 기동 때는 충전소 대기 조건대로 HOME(구동부는 기동 때 팔을 움직이지
         # 않음). arm_lock: 팔 구동부에 한 번에 한 목표만(접기·펴기·관제 작업),
         # arm_preempt: 펴기(HOME)를 다른 작업이 끊어야 할 때 True.
         # arm_home_delay: 홈에서 경로가 끝난 뒤 펴기까지 기다리는 시간(초)
-        self.arm_pose = 'HOME'
+        # [수정 2026-12-01] 작업 지시 24 mobile B-9: 필드 이름 arm_pose ->
+        # arm_posture(관절값 함수 arm_common.arm_pose 와 이름이 겹쳤음)
+        self.arm_posture = 'HOME'
         self.arm_lock = threading.Lock()
         self.arm_preempt = False
         self.arm_home_delay = p('arm_home_delay', 1.0).value
@@ -750,7 +762,8 @@ class MobileController(Node):
         self._fb(gh, pv, reached, 'ACCEPTED')  # 수락 피드백
         # [수정 2026-11-26] 서빙 팔 자세 연동: 실물 팔이 작업 중이면 경로를
         # 시작하지 않음(관제도 순서를 지키지만 로봇 쪽에서도 막음)
-        if self.arm_cli is not None and self.arm_state != 'IDLE':
+        # [수정 2026-12-01] 실물 팔 자세 연동일 때만(arm_link)
+        if self.arm_link and self.arm_state != 'IDLE':
             self.get_logger().error(
                 f'{self.rid}: arm job {self.arm_state} running, route refused')
             res.reached_index, res.reason = reached, 'ARM_BUSY'
@@ -809,7 +822,8 @@ class MobileController(Node):
             # 움직이기 전에 접음(REST). 비상 정지·취소·선점이면 접기를 끊고
             # 위의 확인으로 돌아감. 접기에 실패하면(ARM_OFFLINE·ARM_TIMEOUT
             # 등) 출발하지 않고 그 사유로 경로를 돌려줌(관제가 임무를 보류)
-            if self.arm_cli is not None and self.arm_pose != 'REST':
+            # [수정 2026-12-01] arm_cli 는 늘 있으므로 arm_link 로 가림
+            if self.arm_link and self.arm_posture != 'REST':
                 self._stop()
                 self.nav_state = 'ARM_FOLD'
                 why = self._arm_call(
@@ -1031,7 +1045,8 @@ class MobileController(Node):
         # [수정 2026-11-26] 서빙 팔 자세 연동: 자기 홈(충전소)에서 끝나면
         # arm_home_delay 뒤 실물 팔을 0도 home 자세로 폄(그동안 새 경로가 오면
         # 안 폄)
-        if (self.arm_cli is not None and route
+        # [수정 2026-12-01] arm_cli 는 늘 있으므로 arm_link 로 가림
+        if (self.arm_link and route
                 and route[-1].node_id == self.home_node):
             threading.Thread(target=self._arm_home_later, args=(gh,),
                              daemon=True).start()
@@ -1688,33 +1703,12 @@ class MobileController(Node):
             n.update(key=None, state='', handle=None)
 
     # ------------------------------------------------------------ Arm Controller (serving arm on the AMR)
-    def _arm_job(self, gh):
-        """팔 작업 실행. 대역은 duration 동안 관절 애니메이션 뒤 성공."""
-        g = gh.request
-        self.arm_state, self.arm_task = g.job, g.task_id
-        # [수정 2026-11-20] serving_arm:=real 이면 실물 구동부로 넘김
-        if self.arm_cli is not None:
-            return self._arm_forward(gh)
-        t0, dur = time.time(), max(0.2, g.duration)  # 최소 0.2초
-        while rclpy.ok():
-            if gh.is_cancel_requested or self.estop:      # canceled by the Task Manager, or emergency stop
-                self.arm_q, self.arm_state = list(REST), 'IDLE'
-                if gh.is_cancel_requested:
-                    gh.canceled()
-                else:
-                    gh.abort()
-                return ArmJob.Result(success=False, reason='CANCELED' if gh.is_cancel_requested else 'E_STOP')
-            pr = (time.time() - t0) / dur  # 진행률(0~1)
-            if pr >= 1.0:
-                break
-            self.arm_q = arm_pose(g.job, pr)
-            gh.publish_feedback(ArmJob.Feedback(phase=g.job, progress=float(pr)))
-            time.sleep(0.05)
-        self.arm_q, self.arm_state = list(REST), 'IDLE'
-        gh.succeed()
-        return ArmJob.Result(success=True, reason='OK')
+    # [수정 2026-12-01] 작업 지시 24 mobile A-5 삭제: _arm_job(상태 두 줄 뒤
+    # _arm_forward 를 부르기만 함). 그 두 줄은 _arm_forward 맨 앞으로 옮김
 
-    # [수정 2026-11-20] 신규: 팔 작업을 서빙 팔의 실물 구동부로 넘김
+    # [수정 2026-11-20] 신규: 팔 작업을 /<robot>/serving_arm/arm_job 으로
+    # 넘김(받는 쪽은 실물 구동부 또는 대역 serving_arm_sim, [수정 2026-12-01]
+    # 작업 지시 24 C: 주석 정정)
     # (frybot_arm/master_controller 와 같은 방식)
     def _arm_forward(self, gh) -> ArmJob.Result:
         """팔 작업을 /<robot>/serving_arm/arm_job 으로 넘기고 결과를 돌려준다.
@@ -1729,16 +1723,17 @@ class MobileController(Node):
             팔의 결과. 구동부가 없거나 끊기면 ARM_OFFLINE, 목표를 받지
             않으면 REJECTED, 관제가 취소하면 CANCELED, 비상 정지면 E_STOP.
         """
+        self.arm_state, self.arm_task = gh.request.job, gh.request.task_id
         # [수정 2026-11-26] 서빙 팔 자세 연동: 펴기(HOME)가 돌고 있으면 끊고,
-        # 팔 구동부를 혼자 씀. 작업 결과로 arm_pose 를 갱신(성공: HOME 작업은
+        # 팔 구동부를 혼자 씀. 작업 결과로 arm_posture 를 갱신(성공: HOME 작업은
         # HOME, 그 밖은 REST. 실패·취소: UNKNOWN 이라 다음 주행 전에 접음)
         self.arm_preempt = True
         with self.arm_lock:
             self.arm_preempt = False
-            self.arm_pose = 'UNKNOWN'
+            self.arm_posture = 'UNKNOWN'
             result = self._arm_relay(gh)
             if result.success:
-                self.arm_pose = ('HOME' if gh.request.job == ARM_HOME_JOB
+                self.arm_posture = ('HOME' if gh.request.job == ARM_HOME_JOB
                                  else 'REST')
         self.arm_q, self.arm_state = list(REST), 'IDLE'
         if gh.is_cancel_requested:
@@ -1768,6 +1763,9 @@ class MobileController(Node):
 
         def feedback(fb) -> None:
             """팔 쪽 피드백을 관제 목표로 그대로 넘긴다."""
+            # [수정 2026-12-01] RViz 팔 모델(arm_q)을 진행률로 그림(예전에는
+            # 내부 대역만 그렸고, 실물로 넘기는 동안은 REST 고정이었음)
+            self.arm_q = arm_pose(gh.request.job, fb.feedback.progress)
             if gh.is_active:
                 gh.publish_feedback(fb.feedback)
 
@@ -1825,7 +1823,7 @@ class MobileController(Node):
         """실물 팔 구동부에 작업 하나를 보내고 끝날 때까지 기다린다.
 
         arm_lock 을 잡고 보냄(다른 팔 목표가 끝날 때까지 기다림). 결과로
-        arm_pose 를 갱신한다.
+        arm_posture 를 갱신한다.
 
         Args:
             job: ARM_REST_JOB 또는 ARM_HOME_JOB.
@@ -1847,7 +1845,8 @@ class MobileController(Node):
             goal = ArmJob.Goal(task_id=f'{self.rid}_{job.lower()}',
                                arm_id=self.rid, job=job, duration=0.0,
                                params_json='{}')
-            self.arm_pose = 'UNKNOWN'        # 보낸 뒤로는 팔이 움직일 수 있음
+            # 보낸 뒤로는 팔이 움직일 수 있음
+            self.arm_posture = 'UNKNOWN'
             sent = self.arm_cli.send_goal_async(goal)
             t0 = time.time()
             while not sent.done():
@@ -1877,7 +1876,7 @@ class MobileController(Node):
                 return 'STOPPED'
             r = done.result().result
             if r.success:
-                self.arm_pose = 'HOME' if job == ARM_HOME_JOB else 'REST'
+                self.arm_posture = 'HOME' if job == ARM_HOME_JOB else 'REST'
                 return 'OK'
             return r.reason or 'ARM_FAIL'
         finally:
@@ -1897,7 +1896,7 @@ class MobileController(Node):
                     or self.arm_state != 'IDLE')
 
         time.sleep(self.arm_home_delay)
-        if stop_if() or self.arm_pose == 'HOME':
+        if stop_if() or self.arm_posture == 'HOME':
             return
         why = self._arm_call(ARM_HOME_JOB, stop_if)
         if why not in ('OK', 'STOPPED'):

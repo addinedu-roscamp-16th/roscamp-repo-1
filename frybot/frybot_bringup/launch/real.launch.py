@@ -24,7 +24,9 @@ Ctrl-C stops both sides.
   prefer_yield:=false   let robots drive round each other as before instead of waiting / stepping aside
 [수정 2026-11-17] B4: map_id 는 필수이며 실측 지도여야 함(비었거나 proto 이거나 없는 지도면 런치를 멈춤).
 전에는 map_id 를 빠뜨리면 관제가 가상 매장 도면과 조리 팔·AI 대역으로 떴음. 그 분기와 sim_cooking 인자는
-도달할 수 없게 되어 삭제함(조리 팔·AI 서버는 실물이 아직 없음).
+도달할 수 없게 되어 삭제함. [수정 2026-12-01] 작업 지시 24 C: 주석 정정: 실물
+조리 팔은 아래
+cooking:=true(작업 지시 20)로 연결함.
   plan_overhead:=2.27  [수정 2026-11-18] W6: 계획의 구간 지연(초), 기본 0.0.
                    speed:=0.135 와 함께 쓰는 보정값은 실기기 확인 필요
   discovery:=subnet  [수정 2026-11-18] T-38: 기본 peers.
@@ -43,12 +45,34 @@ Ctrl-C stops both sides.
   serving_robots:=pinky1  [수정 2026-11-20] T-47: SERVE·COLLECT 를 맡길
       로봇(쉼표). 비우면(기본) 등록부 arms 에서 켜진 서빙 팔의 mount,
       all 이면 모든 로봇. 팔 있는 로봇이 런치에 없으면 SERVE 를 거절
+      [수정 2026-12-01] 팔 작업을 받는 쪽은 로봇마다 robot.launch.py 가
+      고름: 등록부 mount 로봇은 serving_arm:=real(팔 Pi 구동부), 나머지는
+      서빙 팔 대역 serving_arm_sim 을 로봇에서 함께 띄움
   ceiling_camera:=false  [수정 2026-11-23] T-55: 기본 true. 관제 PC 의 천장
       카메라 노드(ceiling_locator)를 띄움. 로봇 자동 위치 추정이 모호하면
       후보 자리를 물어 봄(답하지 못하면 예전 규칙). 빈 바닥 기준 화면이
-      있어야 답함(ceiling_tool reference). ceiling_device:=/dev/video0
+      있어야 답함(ceiling_tool reference). ceiling_device:= 기본은 천장 USB
+      카메라의 by-id 경로(2026-12-01, 예전 /dev/video0 은 이 PC 의 내장
+      웹캠). 내장 웹캠이면 판정하지 않음(CAMERA_FAIL). test_map_v06b 용
+      기준 화면이 아직 없어 지금은 NO_REFERENCE 로 답함
       [수정 2026-11-23] T-57: false 면 로봇에도 localize_camera:=false 를
       넘겨, 모호할 때 카메라를 기다리지 않음(robot_remote 직접 기동은 켬)
+  store:=true  [수정 2026-12-01] 작업 지시 21: 기본 false(예전과 같음).
+      true 면 매장 기능(접수·주문·조리)을 켬: central_control·web_service
+      store_ops(지도 roadmap.json 의 store 테이블로 접수·주문, 화면이 매장
+      을 그림)와 아래 cooking 경로를 함께 켬. 손님·AI·조리 팔 대역과 손님
+      시뮬레이터는 띄우지 않음(사람·실물이 대신)
+  guest_track_required:=false  [수정 2026-12-01] 작업 지시 21: 비우면(기본)
+      로봇 런치 기본값(true: 손님 추적 값이 없으면 안내 구간을 출발하지
+      않음). false 면 원격 기동한 로봇에 guest_track_required:=false 를 넘김
+      (손님 추적 입력 없이 안내 시험)
+  cooking:=true  [수정 2026-12-01] 작업 지시 20: 기본 false(예전과 같음).
+      true 면 관제의 조리(COOK) 접수를 켜고(task_manager cooking·cook_cell,
+      볶음밥은 양팔 조리 셀 공정), 관제 PC 에 Master Controller 를
+      cook_cell:=true 로 띄움. 팔 구동부(cook_arm_driver)는 팔 Pi 에서
+      사용자가 기동. 등록부의 켜진 조리 팔(role cooking) 주소를 관제 PC 의
+      탐색 상대에 더함. 접수·주문(매장 기능)은 켜지 않음(COOK 은
+      /fms/submit_task 로 직접 접수)
   admin_token:=<값>  [수정 2026-11-17] D6: 관제 PC 가 아닌 기기에서 관리자 명령을 보낼 때 쓰는 토큰.
                    비워 두면(기본) 관리자 명령은 관제 PC(localhost)에서만 받음
 """
@@ -62,7 +86,9 @@ from launch_ros.actions import Node
 
 # [수정 2026-11-18] T-30: registry_notice 추가. T-38: static_peers 추가
 # [수정 2026-11-20] T-47: serving_robots 추가
-from frybot_bringup.remote import (fleet_rviz_config, pick_robots, registered,
+# [수정 2026-12-01] 작업 지시 20: cooking_arm_hosts 추가
+from frybot_bringup.remote import (cooking_arm_hosts, fleet_rviz_config,
+                                   pick_robots, registered,
                                    registry_notice, remote_bringup,
                                    serving_robots, start_poses, static_peers)
 from frybot_control.layout import Graph
@@ -106,12 +132,19 @@ def setup(context):
     serving = g('serving_robots')
     serving = ('' if serving == 'all' else serving) if serving else \
         ','.join(serving_robots(g('robots_file')))
+    # [수정 2026-12-01] 작업 지시 20: 조리 팔 연결(관제 COOK + Master)
+    # [수정 2026-12-01] 작업 지시 21: store:=true 면 cooking 도 켬
+    store = g('store') == 'true'
+    cooking = g('cooking') == 'true' or store
+    cook_hosts = cooking_arm_hosts(g('robots_file')) if cooking else []
     # 관제 PC 노드: 지도 환경 변수, central_control, task_manager, web_service
     nodes = [
         SetEnvironmentVariable('FRYBOT_MAP_ID', map_id),
         Node(package='frybot_control', executable='central_control', output='screen',
              parameters=[{'run_id': g('run_id'), 'scenario': 'real', 'robot_ids': robots,
-                          'ai_http_port': int(g('ai_http_port'))}]),
+                          'ai_http_port': int(g('ai_http_port')),
+                          # [수정 2026-12-01] 작업 지시 21: 매장 접수·주문
+                          'store_ops': store}]),
         Node(package='frybot_control', executable='task_manager', output='screen',
              parameters=[{'scheduler': g('scheduler'), 'planner': g('planner'), 'speed': float(g('speed')),
                           'guide_speed': float(g('guide_speed')), 'cook_time_scale': float(g('cook_time_scale')),
@@ -121,12 +154,17 @@ def setup(context):
                           # [수정 2026-11-18] W6: 계획 구간 지연(초)
                           'plan_overhead': float(g('plan_overhead')),
                           # [수정 2026-11-20] T-47: 서빙 팔을 올린 로봇
-                          'serving_robots': serving}]),
+                          'serving_robots': serving,
+                          # [수정 2026-12-01] 작업 지시 20: COOK 접수와
+                          # 볶음밥 양팔 셀 공정(cooking:=true 일 때만)
+                          'cooking': cooking, 'cook_cell': cooking}]),
         # [수정 2026-11-17] D6: 실기기에서는 관리자 명령을 관제 PC 에서만,
         # 다른 기기는 admin_token 이 맞을 때만 받음
         Node(package='frybot_web', executable='web_service', output='screen',
              parameters=[{'port': int(g('web_port')), 'admin_local_only': True,
-                          'admin_token': g('admin_token')}]),
+                          'admin_token': g('admin_token'),
+                          # [수정 2026-12-01] 작업 지시 21: 매장 도면(store)
+                          'store_ops': store}]),
     ]
     # [수정 2026-11-23] T-55: 천장 카메라 후보 판정(실측 지도에서만, 이
     # 런치는 실측 지도 전용). 기준 화면이 없거나 카메라가 없으면 노드는
@@ -137,6 +175,17 @@ def setup(context):
             output='screen',
             parameters=[{'device': g('ceiling_device'),
                          'robot_ids': robots}]))
+    # [수정 2026-12-01] 작업 지시 20: 조리 팔 Master Controller(양팔 셀).
+    # 팔 구동부·대역·모델은 띄우지 않음(실물 구동부는 팔 Pi 에서 사용자가)
+    if cooking:
+        nodes += [
+            Node(package='frybot_arm', executable='master_controller',
+                 name='master_controller', output='screen',
+                 parameters=[{'arm_ids': ['cook_arm_a', 'cook_arm_b'],
+                              'cook_cell': True}]),
+            LogInfo(msg='cooking: Master Controller(cook_cell) 를 띄움. '
+                        '조리 팔 구동부는 팔 Pi 에서 기동하세요. 탐색할 '
+                        f'조리 팔: {cook_hosts or "(등록부에 없음)"}')]
     # [수정 2026-11-18] T-30: remote 인데 등록부가 없으면 안내 로그
     if g('remote') != 'false':
         nodes += registry_notice(g('robots_file'))
@@ -150,15 +199,22 @@ def setup(context):
         # (켜 두면 모호할 때마다 노드 생성 뒤 최대 35 s 를 기다림)
         extra = ([] if g('ceiling_camera') == 'true'
                  else ['localize_camera:=false'])
+        # [수정 2026-12-01] 작업 지시 21: 손님 추적 없이 안내 시험
+        if g('guest_track_required') in ('true', 'false'):
+            extra.append(
+                f"guest_track_required:={g('guest_track_required')}")
         nodes += remote_bringup(robots, map_id, robots_file=g('robots_file'),
                                 poses=poses,
                                 discovery=discovery, extra_args=extra)
-        # [수정 2026-11-18] T-38: 관제 PC 노드가 로봇을 직접 찾도록 로봇
-        # 주소를 탐색 상대로 지정(터미널에 있던 값은 앞에 유지). 노드보다
-        # 먼저 적용되도록 FRYBOT_MAP_ID 바로 뒤에 넣음
-        if discovery == 'peers':
-            nodes.insert(1, SetEnvironmentVariable(
-                'ROS_STATIC_PEERS', static_peers(robots, reg)))
+    # [수정 2026-11-18] T-38: 관제 PC 노드가 로봇을 직접 찾도록 로봇
+    # 주소를 탐색 상대로 지정(터미널에 있던 값은 앞에 유지). 노드보다
+    # 먼저 적용되도록 FRYBOT_MAP_ID 바로 뒤에 넣음
+    # [수정 2026-12-01] 작업 지시 20: cooking 이면 조리 팔 Pi 주소도 더함
+    # (원격 기동이 없어도). 들여쓰기를 if reg 밖으로 옮김
+    if discovery == 'peers' and (reg or cook_hosts):
+        peers = ';'.join(x for x in [static_peers(robots, reg), *cook_hosts]
+                         if x)
+        nodes.insert(1, SetEnvironmentVariable('ROS_STATIC_PEERS', peers))
     if g('rviz') == 'true':  # fleet_rviz 중계 + rviz2
         # [수정 2026-11-19] rviz_displays:=false 면 Displays 창 없이 띄움
         config = fleet_rviz_config(
@@ -222,6 +278,15 @@ def generate_launch_description():
             # 비우면 등록부 arms 의 mount, all 이면 모든 로봇
             ('serving_robots', ''),
             # [수정 2026-11-23] T-55: 천장 카메라 후보 판정 노드와 장치
-            ('ceiling_camera', 'true'), ('ceiling_device', '/dev/video0')]
+            # [수정 2026-12-01] 작업 지시 24 F5: 천장 카메라 by-id 경로(예전
+            # /dev/video0 은 이 PC 의 내장 웹캠)
+            ('ceiling_camera', 'true'),
+            ('ceiling_device',
+             '/dev/v4l/by-id/usb-LKZC_USB_Camera_200901010001-video-index0'),
+            # [수정 2026-12-01] 작업 지시 20: 조리 팔 연결(기본 꺼짐)
+            ('cooking', 'false'),
+            # [수정 2026-12-01] 작업 지시 21: 매장 기능(기본 꺼짐), 로봇의
+            # 손님 추적 요구(비우면 로봇 런치 기본값)
+            ('store', 'false'), ('guest_track_required', '')]
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in args] +
                              [OpaqueFunction(function=setup)])

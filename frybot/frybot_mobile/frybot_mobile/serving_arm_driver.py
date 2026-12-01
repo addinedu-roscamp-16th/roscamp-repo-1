@@ -7,16 +7,19 @@
   ros2 launch frybot_mobile serving_arm.launch.py robot_id:=pinky1
 
 작업별 자세는 config/serving_arm.yaml 에서 읽습니다. 자세가 비어 있는
-작업은 팔을 움직이지 않고 NO_POSE 로 실패합니다. HOME 은 rest 자세로
-갑니다. 취소가 오면 팔을 그 자리에 세웁니다(모터는 켠 채로 유지).
-[수정 2026-11-26] 작업 이름 통일(사용자 결정): 위의 'HOME 은 rest' 는 바뀜.
-REST 는 rest(주행용 접은 자세)로, HOME 은 0도 home 자세로 갑니다. 그 밖의
-작업은 home -> 작업 자세들 -> rest 순서이고, 이미 닿아 있는 자세는 명령 없이
-지나갑니다.
+작업은 팔을 움직이지 않고 NO_POSE 로 실패합니다. REST 는 rest(주행용 접은
+자세)로, HOME 은 0도 home 자세로 갑니다(2026-11-26 작업 이름 통일, 사용자
+결정). 그 밖의 작업은 home -> 작업 자세들 -> rest 순서이고, 이미 닿아 있는
+자세는 명령 없이 지나갑니다. 취소가 오면 팔을 그 자리에 세웁니다(모터는 켠
+채로 유지).
 
-[수정 2026-11-20] 신규. mobile_controller 가 serving_arm:=real 일 때
-/<robot>/arm_job 을 이 노드로 넘깁니다(_arm_forward). 기본은
-mobile_controller 의 대역(_arm_job)입니다.
+mobile_controller 는 /<robot>/arm_job 을 늘 /<robot>/serving_arm/arm_job
+으로 넘깁니다(_arm_forward). serving_arm:=real 이면 이 노드가, 비우면 대역
+노드 serving_arm_sim(robot.launch.py·sim.launch.py 가 띄움)이 받습니다.
+
+[수정 2026-11-20] 신규.
+[수정 2026-12-01] 작업 지시 24 C: 11-20·11-26·12-01 의 원문·정정 여러 겹을
+지금 동작 하나로 고쳐 씀.
 """
 import math
 import os

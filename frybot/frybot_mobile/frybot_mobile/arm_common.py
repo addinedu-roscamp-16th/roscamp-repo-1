@@ -1,7 +1,9 @@
 """Shared helpers for the JetCobot 280 (myCobot 280) arm controllers: joint names, poses, UDP camera streamer.
 
-서빙 팔(대역) 공용 도구. mobile_controller 가 JOINTS·REST·arm_pose 로
-RViz 용 관절값을 만들고 CameraStreamer 로 AI 서버에 프레임을 보낸다.
+서빙 팔 공용 도구. mobile_controller 가 JOINTS·REST·arm_pose 로 실물·대역
+공통의 RViz 표시용 관절값을 만들고(대역 실행은 serving_arm_sim, [수정
+2026-12-01] 작업 지시 24 C: 주석 정정) CameraStreamer 로 AI 서버에 프레임을
+보낸다.
 serving_arm_driver 는 JOINTS 만, frybot_sim world_node 는
 CameraStreamer 만 쓴다. 조리 팔은 frybot_arm/arm_motion.py 를 쓴다.
 """

@@ -15,7 +15,10 @@ import urllib.request
 
 # 학습 모델 대역: 튀김 익힘 판정, 의자 QR 개수, 안내 손님 추적
 class InferenceModel:
-    """Stand-in for the trained models (doneness classifier, chair-QR detector)."""
+    """Stand-in for the trained models (doneness, chair-QR, guest tracking).
+
+    [수정 2026-12-01] 작업 지시 24 C: 주석 정정: guest() 를 목록에 더함.
+    """
     version = 'sim-threshold-0.1'  # 결과의 model_version
 
     def doneness(self, golden_ratio):
@@ -62,7 +65,8 @@ class AiInterface:
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind(('0.0.0.0', udp_port))
         self.last = {}  # (종류, 작업 id) → 직전 판정
-        self.frames = 0  # 받은 프레임 수(읽는 곳 없음)
+        # [수정 2026-12-01] 작업 지시 24 web A-4 삭제: self.frames 카운터(읽는
+        # 곳 0건)
 
     def post(self, result):
         """판정 결과 하나를 central_control 에 POST 한다.
@@ -92,7 +96,6 @@ class AiInterface:
                 f = json.loads(data)
             except ValueError:
                 continue
-            self.frames += 1
             if f['kind'] == 'fryer':  # 튀김기 카메라(조리 팔)
                 decision, conf = self.model.doneness(f['golden_ratio'])
                 key = ('d', f['cook_task_id'])  # changed 판단용

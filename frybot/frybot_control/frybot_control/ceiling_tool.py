@@ -132,7 +132,8 @@ def main() -> None:
         s = sub.add_parser(name)
         s.set_defaults(fn=fn)
         s.add_argument('--map-id', required=True)
-        s.add_argument('--device', default='/dev/video0')
+        # [수정 2026-12-01] 작업 지시 24 F5: 천장 카메라 by-id 경로
+        s.add_argument('--device', default=cv.CEILING_DEVICE)
         s.add_argument('--latest', default='~/.frybot/ceiling/latest.jpg')
         s.add_argument('--store-dir', default='~/.frybot/ceiling')
         s.add_argument('--image', default='', help='카메라 대신 이 이미지')

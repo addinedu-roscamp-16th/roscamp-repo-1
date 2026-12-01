@@ -215,6 +215,8 @@ function showMap() {
   const active = catalog.active === mapSelect.value;
   mapStatus.textContent = active ? '관제 사용 중' : '미리보기';
   const opt = {theme: 'dark', selected, showRoute, showNodes: showNode};
+  // [수정 2026-12-01] 실측 지도 매장 시뮬: 관제 지도의 매장(테이블·손님)
+  if (active && L && L.measured && L.map_id === mapSelect.value) opt.store = L;
   cv.classList.toggle('measured', !!selectedMap);
   if (selectedMap) drawMeasuredMap(cv, selectedMap, active ? lastState : {}, opt);
   else drawStore(cv, L, active ? lastState : {}, opt);
@@ -392,6 +394,9 @@ function buildAlarms(S) {
     if (r.online && r.battery < 20 && !r.charging) add('LOW_BATTERY', 'bat', 'warn', 'LOW_BATTERY', '배터리 ' + r.battery + '%');
     // [수정 2026-11-27] T-66: 배터리 위험 알람(관제가 fault_since 에 남긴 때만)
     if (r.online && since.CRITICAL_BATTERY) add('CRITICAL_BATTERY', 'cbat', 'error', 'CRITICAL_BATTERY', '배터리 ' + r.battery + '% — 위험, 충전 필요');
+    // [수정 2026-12-01] T-69 보완: 홈 복귀 포기(관제가 fault_since 에 남긴 때만).
+    // 통로에 선 로봇을 사람이 알아채야 해서 이력뿐 아니라 알람 목록에도 띄움
+    if (since.HOME_RETURN_FAIL) add('HOME_RETURN_FAIL', 'hrf', 'warn', 'HOME_RETURN_FAIL', '홈 복귀 실패 (' + (r.heading || r.node) + '에 멈춤) — 길을 확인하고 홈 복귀 명령');
     // [수정 2026-11-17] UR-17, 19: 부착 로봇팔이 보고한 오류
     if (r.arm && r.arm.error) add('ARM_ERROR', 'sarm', 'error', r.arm.error, '부착 로봇팔 오류 보고: ' + r.arm.error);
   });

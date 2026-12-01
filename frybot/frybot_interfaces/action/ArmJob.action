@@ -4,6 +4,9 @@
 string task_id
 # arm_id: 대상 팔. 서빙 팔은 로봇 이름, 조리 팔은 cook_arm_a | cook_arm_b
 #   (Master Controller 가 이 값으로 팔을 고름)
+# [수정 2026-12-01] 양팔 조리 셀: cook_cell = 두 팔을 함께 쓰는 셀 작업.
+#   Master Controller 가 cook_cell:=true 로 떴을 때만 받고, 구간별로 두
+#   팔의 하위 작업(아래 job)으로 풀어 동시에 보냄
 string arm_id
 # [수정 2026-11-20] HOME 추가: 서빙 팔 실물 구동부(serving_arm_driver)만 받음.
 # 팔을 rest 자세로 보냄. 관제는 아직 보내지 않음
@@ -12,14 +15,31 @@ string arm_id
 #   REST = 주행용 접은 자세(rest). 둘 다 serving_arm_driver 만 받고, 관제는
 #   보내지 않음. mobile_controller(serving_arm:=real)가 주행 전 REST, 자기
 #   충전소 도착 1초 뒤 HOME 을 보냄
-string job             # HOME REST LOAD UNLOAD COLLECT_DISHES RETURN_DISHES LOAD_BASKET DROP_IN_FRYER LIFT_DRAIN PLATE PLACE_HANDOFF TO_WOK ADD_SAUCE ADD_INGREDIENTS STIR_FRY
-# duration: 관제가 계획한 작업 시간(초). 대역(mobile_controller,
-#   arm_controller)은 이 시간(최소 0.2초) 동안 진행함.
-#   serving_arm_driver 는 쓰지 않음
+# [수정 2026-12-01] 양팔 조리 셀 작업 이름 추가(주석만, 필드는 그대로):
+#   셀 작업(arm_id cook_cell): STIR_ASSIST(웍 팔 정지 + 반대편 팔 젓기)
+#     PLATE(접시 가져와 담기) PLACE_HANDOFF(접시 내놓기)
+#   하위 작업(Master → cook_arm_a/b): WOK_HOLD POUR STIR_FRY(웍 팔)
+#     STIR_ASSIST FETCH_BOWL(접시) PLACE_HANDOFF(반대편 팔)
+#   셀 모드에서 cook_arm_b 의 STIR_FRY 는 wok_toss 웍질 궤적(기본
+#   two_pose, 두 자세 0.6초 왕복)의 키프레임으로 보냄([수정 2026-12-01] 작업
+# 지시 24 C: 주석 정정)
+string job             # HOME REST LOAD UNLOAD COLLECT_DISHES RETURN_DISHES LOAD_BASKET DROP_IN_FRYER LIFT_DRAIN PLATE PLACE_HANDOFF TO_WOK ADD_SAUCE ADD_INGREDIENTS STIR_FRY STIR_ASSIST FETCH_BOWL POUR WOK_HOLD
+# duration: 관제가 계획한 작업 시간(초). 대역(serving_arm_sim,
+#   arm_controller)은 이 시간(최소 0.2초) 동안 진행함. serving_arm_driver
+#   는 쓰지 않고, cook_arm_driver 는 hold·repeat 작업에만 씀. 키프레임
+#   재생도 쓰지 않음([수정 2026-12-01] 작업 지시 24 C: 주석 정정)
 float32 duration
 # params_json: one JSON object. Keys in use:
 #   serving arm (AMR): {"table_id": int, "menu": str}
 #   cooking arms     : {"cook_task_id": str, "menu": str, "fry_time": float seconds (DROP_IN_FRYER only)}
+# [수정 2026-12-01] 양팔 조리 셀 하위 작업(Master → 조리 팔)은 위 키에 더해
+#   {"cell_job": str, "phase": str,
+#    "keyframes": [{"t": 초(하위 작업 시작부터), "q": [관절 6개, 도],
+#                   "label": str}]}
+#   keyframes 가 있으면 arm_controller(대역)는 관절 공간 직선 보간으로
+#   재생하고 취소를 받음(없으면 예전 동작). cook_arm_driver(실물)는
+#   keyframes 를 무시하고 phase 만 읽음([수정 2026-12-01] 작업 지시 24 C: 주석
+# 정정)
 # Unknown keys must be ignored.
 string params_json
 ---
@@ -31,12 +51,21 @@ bool success
 #   E_STOP       생존 신호의 비상 정지 목록에 들어 멈춤(서빙 팔)
 #   ARM_OFFLINE  팔 구동부를 찾지 못함·응답 없음·작업 중 끊김
 #   REJECTED     팔 구동부(또는 Master Controller)가 목표를 받지 않음
-#   NO_POSE      작업 자세가 정해지지 않음(serving_arm_driver)
-#   ARM_TIMEOUT  제시간에 자세에 닿지 못함(serving_arm_driver)
+#   NO_POSE      작업 자세가 정해지지 않음(serving_arm_driver,
+#                cook_arm_driver)
+#   ARM_TIMEOUT  제시간에 자세에 닿지 못함(serving_arm_driver,
+#                cook_arm_driver). [수정 2026-12-01] 작업 지시 24 C: 주석 정정
+#   ARM_FAIL     [수정 2026-12-01] 셀 작업의 하위 작업이 사유 없이 실패
+#   셀 작업(cook_cell)은 한 팔이 없거나 끊기면 ARM_OFFLINE, 하위 작업이
+#   실패·취소되면 그 사유로 끝나고 다른 팔의 하위 작업은 취소됨
 string reason
 ---
 # phase: 진행 중인 단계 이름(지금은 job 이름 그대로)
+#   [수정 2026-12-01] 키프레임 하위 작업은 '<job>:<키프레임 label>',
+#   셀 작업은 '<셀 작업>:<팔>:<하위 작업>:<label>'
 string phase
 # progress: 진행률 0..1. 대역은 경과 시간 / duration,
-#   serving_arm_driver 는 지난 자세 수 / 전체 자세 수
+#   serving_arm_driver 는 지난 자세 수 / 전체 자세 수, cook_arm_driver 는
+#   지난 단계 수 / 전체 단계 수, 셀 작업은 구간 시간으로 가중한 진행률
+#   ([수정 2026-12-01] 작업 지시 24 C: 주석 정정)
 float32 progress

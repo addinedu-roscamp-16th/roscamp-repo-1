@@ -6,8 +6,9 @@
 const API = window.FRYBOT_API || '';
 // GET API+p 의 응답을 JSON 으로 읽음(HTTP 오류 상태도 그대로 읽음)
 async function getJSON(p){const r=await fetch(API+p);return r.json()}
-// b 를 JSON 으로 POST. p 가 http 로 시작하면 그 주소 그대로, 아니면 API+p
-async function postJSON(p,b){const r=await fetch(p.startsWith('http')?p:API+p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});return r.json()}
+// b 를 JSON 으로 POST(API+p)
+// [수정 2026-12-01] 작업 지시 24 web A-2 삭제: p 가 http 로 시작할 때의 분기(호출 8건 모두 '/api/...')
+async function postJSON(p,b){const r=await fetch(API+p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});return r.json()}
 // 상태 이름 -> 꼬리표 CSS 클래스(app.css). 목록에 없으면 t-blue
 const TAG={AVAILABLE:'t-ok',IDLE:'t-ok',STANDBY:'t-ok',CHARGING:'t-ok',DONE:'t-ok',COMPLETED:'t-ok',DELIVERED:'t-ok',SEATED:'t-blue',IN_USE:'t-blue',IN_PROGRESS:'t-blue',
  ASSIGNED:'t-warn',PENDING:'t-warn',COLLECTING:'t-warn',VACANT_CHECK:'t-warn',ON_HOLD:'t-bad',SUSPENDED:'t-bad',E_STOP:'t-bad',GUIDE_FAILED:'t-bad',REJECTED:'t-bad',CANCELED:'t-bad'};
@@ -32,11 +33,66 @@ const STATION_COLORS={
 };
 const stationColor=role=>STATION_COLORS[role]||'#334155';
 
-// 실측 지도(관리자 화면)를 canvas 에 그림. 관리자 화면 showMap 이 부름.
+// [수정 2026-12-01] 신규: 실측 지도 위에 매장(roadmap.json 의 store)을 그림.
+//   ctx: 2D 문맥, store: /api/layout(measured), state: /api/state,
+//   pixel: 지도 좌표(m) -> 캔버스 픽셀, metres: 1 m 당 픽셀
+// [수정 2026-12-01] 작업 지시 24 web B-1: 테이블·의자·조리 팔 색은 ui.js 의
+//   PALETTE.light(같은 값이 STORE_TABLE_COLORS 로 두 벌 있었음). ui.js 는
+//   map.js 뒤에 읽히지만 이 함수는 화면이 그릴 때 불리므로 문제없음
+function drawStoreOverlay(ctx,store,state,pixel,metres){
+  const P=PALETTE.light;
+  // 사각형 r=[x0,y0,x1,y1](m) 채우기
+  const box=(r,fill,stroke)=>{
+    const [ax,ay]=pixel([r[0],r[3]]),[bx,by]=pixel([r[2],r[1]]);
+    if(fill){ctx.fillStyle=fill;ctx.fillRect(ax,ay,bx-ax,by-ay);}
+    if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.strokeRect(ax,ay,bx-ax,by-ay);}
+  };
+  const label=(t,p,col,size)=>{
+    const [x,y]=pixel(p);
+    ctx.font='700 '+(size||16)+'px sans-serif';ctx.textAlign='center';
+    ctx.fillStyle=col;ctx.fillText(t,x,y);ctx.textAlign='left';
+  };
+  const rest=state.rest||{},world=state.world||{},fleet=state.fms||{};
+  const tstate={};(rest.tables||[]).forEach(t=>{tstate[t.id]=t.state;});
+  const chairs=world.chairs||{};
+  for(const [id,t] of Object.entries(store.tables||{})){
+    const st=tstate[id]||'AVAILABLE',free=chairs[id]===undefined?t.seats:chairs[id];
+    t.chairs.forEach((c,j)=>box(c,j<free?P.chair:P.chairUsed,'#555'));
+    box(t.table,P.table[st]||P.table.AVAILABLE,null);
+    label('T'+id,[(t.table[0]+t.table[2])/2,(t.table[1]+t.table[3])/2-.015],'#fff',15);
+  }
+  // 조리 팔(작업 중이면 청록), 입구, 퇴식구
+  const owner=(fleet.cooking||{}).resources||{};
+  for(const [arm,a] of Object.entries(store.cook_arms||{})){
+    const [x,y]=pixel(a.pos),busy=owner[arm==='cook_arm_a'?'ARM_A':'ARM_B'];
+    ctx.beginPath();ctx.arc(x,y,.06*metres,0,2*Math.PI);
+    ctx.fillStyle=busy?P.armBusy:P.arm;ctx.fill();
+    ctx.strokeStyle=P.armLine;ctx.lineWidth=2;ctx.stroke();
+    label(arm==='cook_arm_a'?'튀김':'웍',[a.pos[0],a.pos[1]-.01],'#1c1e24',14);
+  }
+  if(store.door)label('입구·접수',store.door,'#6d28d9',15);
+  if(store.dish_return)label('퇴식구',[store.dish_return[0],store.dish_return[1]-.07],'#0e7490',14);
+  // 손님(매장 시뮬): 인원수만큼 점
+  for(const [vid,g] of Object.entries(world.guests||{})){
+    if(g.phase==='GONE')continue;
+    const col=GC[vid%GC.length];
+    for(let j=0;j<g.party;j++){
+      const [x,y]=pixel([g.x+.035*(j%2)-.017,g.y+.035*Math.floor(j/2)-.017]);
+      ctx.beginPath();ctx.arc(x,y,6,0,2*Math.PI);ctx.fillStyle=col;ctx.fill();
+      ctx.strokeStyle='#fff';ctx.lineWidth=1;ctx.stroke();
+    }
+    label('손님'+vid,[g.x,g.y+.06],col,13);
+  }
+}
+
+// 실측 지도(관리자 화면)를 canvas 에 그림. 관리자 화면 showMap 과 손님
+// 시뮬레이터(customer.html)가 부름([수정 2026-12-01] 작업 지시 24 C: 주석 정정)
 //   map: /api/map 응답 + bitmap(디코딩한 지도 그림), stations(운영 지점)
 //   state: /api/state 응답(state.fms 의 robots, locks). 미리보기는 {}
 //   opt: showNodes(false 면 지점·락 없는 노드 숨김), showRoute(false 면
 //        경로 선 숨김), selected(강조할 로봇 id). theme 은 여기서 안 씀
+//        store: 매장 정보(/api/layout, measured 가 참). 주면 테이블·의자·
+//        조리 팔·입구·퇴식구·손님(state.world)을 덧그림
 // [수정 2026-11-17] opt 추가(GUI 구성도 A1: 경로·노드 표시 전환, 선택한 로봇 강조).
 // opt 를 주지 않으면 이전과 똑같이 그린다
 function drawMeasuredMap(canvas,map,state,opt){
@@ -96,6 +152,8 @@ function drawMeasuredMap(canvas,map,state,opt){
   }
   // 1 m 당 픽셀 수
   const metres=scale/map.resolution;
+  // [수정 2026-12-01] 실측 지도 매장 시뮬: 테이블·조리 팔·손님 덧그림
+  if(opt.store)drawStoreOverlay(ctx,opt.store,state,pixel,metres);
   // 연결된 로봇: 남은 경로 선, 선택 강조 원(반지름 13 cm), 몸체(12x11 cm
   // 사각형)와 앞쪽 삼각형, 이름. 비상 정지면 빨간색
   for(const robot of (fleet.robots||[])){

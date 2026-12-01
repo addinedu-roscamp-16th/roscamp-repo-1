@@ -144,6 +144,11 @@ class WebService(Node):
                 String, '/sim/world_state',
                 lambda m: self._set('world', m), 10)
         self.layout = layout.to_json()  # 가상 매장(proto) 도면
+        # [수정 2026-12-01] store_ops: 실측 지도의 매장 정보(roadmap.json 의
+        # store)를 /api/layout 으로 냄(기본 False = 예전처럼 proto 도면)
+        if self.declare_parameter('store_ops', False).value \
+                and active_map_id():
+            self.layout = layout.store_json(active_map_id()) or self.layout
         # 설치된 share/frybot_web/static 의 화면을 내는 HTTP 서버를 띄움.
         # GET 은 상태·도면·지도·이력 조회, POST 는 서비스 호출
         static = get_package_share_directory('frybot_web') + '/static'
@@ -203,7 +208,9 @@ class WebService(Node):
 
         Returns:
             ok, run_id, total(조건에 맞는 전체 행 수), events(최근 것이
-            마지막인 행 목록). 기록 파일이 없으면 ok 가 False.
+            마지막인 행 목록), runs(찾아본 실행 폴더 목록, 관리자 화면이
+            읽음). 기록 파일이 없으면 ok 가 False. ([수정 2026-12-01] 작업 지시
+            24 C: 주석 정정: runs 추가)
         """
         run_dir = self.rest.get('run_dir', '')
         path = os.path.join(run_dir, 'events.csv') if run_dir else ''

@@ -21,7 +21,8 @@ The central PC runs
   guest_track_required:=false   [수정 2026-11-17] G4: 기본 true. 손님 추적 값이 없어도 안내를 출발(시험용)
   serving_arm:=real   [수정 2026-11-20] 팔 작업을 서빙 팔의 실물 구동부
       (/<robot>/serving_arm/arm_job, 팔 Pi 의 serving_arm.launch.py)로 넘김.
-      기본 '' 는 대역(시간만 지나면 성공)
+      [수정 2026-12-01] 비우면(기본) 이 런치가 대역 serving_arm_sim 을 띄워
+      같은 액션을 받게 함(제어기는 늘 넘김).
   wheel_radius:=0.02763 wheel_separation:=0.0992   [수정 2026-11-24] MT-4:
       이 로봇의 바퀴 반지름·간격(m). pinky_driver 의 속도 명령 -> RPM 과
       오도메트리가 함께 씀. 비우면 명목값 0.027 / 0.0961(예전과 같음).
@@ -47,6 +48,7 @@ from launch_ros.actions import Node, PushRosNamespace, SetRemap
 
 from frybot_control.layout import Graph
 from frybot_control.map_catalog import map_ids, profile
+from frybot_mobile.navigator import serving_arm_sim_node
 
 
 # [수정 2026-11-24] MT-4: 바퀴 치수 명목값(pinky_driver 기본값과 같음)과
@@ -284,6 +286,14 @@ def setup(context):
                                   'localize_camera_wait_sec':
                                       float(g('localize_camera_wait_sec')),
                                   'initial_pose': g('initial_pose')}]))
+    # [수정 2026-12-01] 서빙 팔 대역: 팔 작업을 받는 쪽을 런치가 고름(Pinky
+    # Pro 구조). serving_arm 이 비면 이 로봇에서 대역(시간만 지나면 성공,
+    # 팔 없는 로봇도 예전과 같음), real 이면 띄우지 않음(팔 Pi 의
+    # serving_arm_driver 가 /<robot>/serving_arm/arm_job 을 받음)
+    # [수정 2026-12-01] 작업 지시 24 mobile B-3: 노드 정의는
+    # navigator.serving_arm_sim_node
+    if g('serving_arm') == '':
+        acts.append(serving_arm_sim_node(rid))
     return acts
 
 
@@ -309,7 +319,8 @@ def generate_launch_description():
             # [수정 2026-11-24] MT-4: 로봇별 바퀴 치수(m). 비우면 명목값
             ('wheel_radius', ''), ('wheel_separation', ''),
             # [수정 2026-11-24] MT-6: pinky_driver cmd_vel 감시 시간(s). 비우면
-            # 노드 기본값 0.5
+            # 노드 기본값 0.3([수정 2026-12-01] 작업 지시 24 C: 주석 정정, MT-7
+            # 에서 0.5 -> 0.3)
             ('cmd_vel_timeout', '')]
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in args] +
                              [OpaqueFunction(function=setup)])

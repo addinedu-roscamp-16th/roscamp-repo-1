@@ -35,7 +35,11 @@ let S={};function draw(){const R=S.rest||{},W=S.world||{};const tb={};(R.tables|
   if(os.length)h+=`<div class="mute" style="margin-top:8px">`+os.map(o=>`주문 #${o.id} ${ko(o.state)}: `+o.items.map(i=>`${i.name}(${ko(i.state)})`).join(', ')).join('<br>')+`</div>`;
   if(v.state==='SEATED'&&g.phase!=='GONE')h+=`<div class="row" style="margin-top:8px"><button ${t.can_end?'':'disabled'} onclick="leave(${v.table},'tablet',${v.id})">④ 이용 종료 버튼 누르고 나가기</button><button ${t.can_end?'':'disabled'} onclick="leave(${v.table},'walkout',${v.id})">그냥 나가기 (의자 QR로 판정)</button></div>`;
   if(g.phase==='GONE')h+=`<div class="mute" style="margin-top:8px">자리를 떠남 — 천장 카메라가 빈 의자 QR을 확인하는 중…</div>`;return h+'</div>'}).join(''):'아직 손님이 없습니다.';
- tables.innerHTML=(R.tables||[]).map(t=>`<div>T${t.id}(${t.seats}) ${tag(t.state)}</div>`).join('');drawStore(cv,L,S,{theme:'light'})}
+ tables.innerHTML=(R.tables||[]).map(t=>`<div>T${t.id}(${t.seats}) ${tag(t.state)}</div>`).join('');
+ // [수정 2026-12-01] 실측 지도 매장 시뮬: 지도 그림 위에 매장을 덧그림
+ if(L&&L.measured){if(MAP)drawMeasuredMap(cv,MAP,S,{store:L,showNodes:false})}else drawStore(cv,L,S,{theme:'light'})}
+// [수정 2026-12-01] 실측 지도 그림(/api/map, 한 번만 받음)
+let MAP=null;async function loadMap(){const d=await getJSON('/api/map?id='+encodeURIComponent(L.map_id));if(!d.image)return;const im=new Image();im.src=d.image;await im.decode();d.bitmap=im;MAP=d}
 // 자동 손님: 착석하면 인원 절반(올림)만큼 임의 메뉴 주문, 다 받으면
 // 15초 뒤 퇴장(홀수 방문은 tablet, 짝수는 walkout)
 async function autoPlay(){const R=S.rest||{},W=S.world||{};const tb={};(R.tables||[]).forEach(t=>tb[t.id]=t);const keys=Object.keys(MENU);
@@ -43,5 +47,5 @@ async function autoPlay(){const R=S.rest||{},W=S.world||{};const tb={};(R.tables
   if(!os.length&&!autoDone[v.id]){autoDone[v.id]=1;const items=[];for(let i=0;i<Math.max(1,Math.ceil(v.party/2));i++)items.push({menu:keys[Math.floor(Math.random()*keys.length)],qty:1});await postJSON('/api/orders',{table_id:v.table,items})}
   else if(os.length&&(tb[v.table]||{}).can_end){eatAt[v.id]=eatAt[v.id]||Date.now()+15000;if(Date.now()>eatAt[v.id]&&autoDone[v.id]<2){autoDone[v.id]=2;await leave(v.table,v.id%2?'tablet':'walkout',v.id)}}}}
 // 0.7초마다 상태를 받아 다시 그리고, 자동 손님이면 진행
-async function tick(){if(!L){try{L=await getJSON('/api/layout')}catch(e){}}try{S=await getJSON('/api/state')}catch(e){return}if(S.rest&&S.rest.menu)MENU=S.rest.menu;draw();if(auto.checked)autoPlay()}
+async function tick(){if(!L){try{L=await getJSON('/api/layout');if(L&&L.measured)loadMap().catch(()=>{})}catch(e){}}try{S=await getJSON('/api/state')}catch(e){return}if(S.rest&&S.rest.menu)MENU=S.rest.menu;draw();if(auto.checked)autoPlay()}
 setInterval(tick,700);tick()</script></body></html>

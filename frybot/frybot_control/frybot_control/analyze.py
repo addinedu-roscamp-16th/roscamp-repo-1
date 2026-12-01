@@ -17,6 +17,48 @@ def _vals(rows, event, key):
     return out
 
 
+# [수정 2026-12-01] T-70: 요청을 닫는 이벤트. 그 로봇에 새 임무·새 목적지의
+# 계획·비켜 서기·경로 실패·정지가 오면 관제는 요청을 더 기다리지 않음.
+# REPLAN(같은 목적지 재계획)은 같은 노드를 계속 기다릴 수 있어 닫지 않음
+_DROP_EVENTS = ('TASK_ASSIGN', 'PLAN', 'RETREAT', 'ROUTE_FAIL', 'ESTOP',
+                'PAUSE')
+
+
+# [수정 2026-12-01] T-70: 신규
+def _grant_waits(rows: list) -> tuple[list, list]:
+    """통행 허가 대기(요청 -> 같은 노드 허가)와 버려진 요청의 대기를 모은다.
+
+    로봇마다 열린 요청 하나를 둔다. 같은 노드를 다시 요청하면 처음 요청
+    시각을 유지하고(REPLAN 사이에도 계속 기다린 것), 같은 노드의 허가가
+    오면 대기로 센다. 다른 노드를 요청·허가받거나 _DROP_EVENTS 가 오거나
+    파일이 끝나면 버려진 요청으로 센다(요청 -> 그 시각).
+
+    Args:
+        rows: events.csv 의 행(시각 순서).
+
+    Returns:
+        (허가 대기 목록, 버려진 요청의 대기 목록), 초.
+    """
+    waits, dropped, open_ = [], [], {}
+    last = 0.0
+    for r in rows:
+        t, rid, zone, ev = (float(r['timestamp']), r['robot_id'],
+                            r['zone_id'], r['event'])
+        last = t
+        cur = open_.get(rid)
+        if ev == 'ZONE_REQUEST':
+            if cur and cur[0] != zone:
+                dropped.append(t - open_.pop(rid)[1])
+            open_.setdefault(rid, (zone, t))
+        elif ev == 'ZONE_GRANT' and cur:
+            del open_[rid]
+            (waits if cur[0] == zone else dropped).append(t - cur[1])
+        elif ev in _DROP_EVENTS and cur:
+            dropped.append(t - open_.pop(rid)[1])
+    dropped += [last - t0 for _, t0 in open_.values()]
+    return waits, dropped
+
+
 def summarize(path):
     """events.csv 하나를 읽어 지표 요약 문자열을 만든다.
 
@@ -30,22 +72,20 @@ def summarize(path):
     # f: 값 목록의 개수·중앙값·최소·최대, c: 이벤트 건수
     f = lambda a: f'n={len(a)} median={st.median(a):.1f} min={min(a):.1f} max={max(a):.1f}' if a else 'n=0'
     c = lambda e: sum(1 for r in rows if r['event'] == e)
-    waits = {}
-    req = {}
-    for r in rows:                                  # ZONE_REQUEST -> next ZONE_GRANT of the same robot/zone
-        k = (r['robot_id'], r['zone_id'])
-        if r['event'] == 'ZONE_REQUEST':
-            req[k] = float(r['timestamp'])
-        elif r['event'] == 'ZONE_GRANT' and k in req:
-            waits.setdefault(r['robot_id'], []).append(float(r['timestamp']) - req.pop(k))
-    allw = [w for v in waits.values() for w in v]
+    # [수정 2026-12-01] T-70: 요청을 같은 (로봇, 노드)의 다음 허가와 짝지으면
+    # 목적지가 바뀌어 버려진 요청이 나중의 무관한 허가와 짝지어졌음(demo3
+    # 79.4 s). 로봇마다 열린 요청 하나를 두고 버려진 요청은 따로 셈
+    allw, dropped = _grant_waits(rows)
     lines = [
         f'run: {rows[0]["run_id"] if rows else "?"}   events: {len(rows)}',
         f'접수 -> 착석 (s)            : {f(_vals(rows, "SEATED", "checkin_to_seat"))}',
         f'주문 -> 전달 (s)            : {f(_vals(rows, "DELIVERED", "order_to_delivery"))}',
         f'조리 완료 -> 전달 (s)       : {f(_vals(rows, "DELIVERED", "ready_to_delivery"))}',
         f'이용 종료 -> 테이블 가용 (s): {f(_vals(rows, "TABLE_AVAILABLE", "turnaround"))}',
-        f'통행 허가 대기 (s)          : {f(allw)}',
+        f'통행 허가 대기 (s)          : {f(allw)}'
+        # [수정 2026-12-01] T-70: 버려진 요청은 집계에서 빼고 건수만 덧붙임
+        + (f' / 버려진 요청 {len(dropped)}건(최장 {max(dropped):.1f})'
+           if dropped else ''),
         f'임무 완료 {c("TASK_DONE")} / 중단 {c("TASK_SUSPEND")} / 재계획 {c("REPLAN")} / 비켜서기 {c("RETREAT")} / '
         f'계획 실패 {c("PLAN_FAIL")} / 접수 거절 {c("CHECKIN_REJECT")}',
         # [수정 2026-11-17] T-23: 양보 관련 판단 건수

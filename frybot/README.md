@@ -132,7 +132,7 @@ flowchart TB
 | --- | --- | --- |
 | `/{pinky}/navigate_route` | `NavigateRoute` (mode = NORMAL / GUIDE / YIELD) | task_manager → AMR |
 | `/{pinky}/arm_job` | `ArmJob` | task_manager → AMR (서빙 팔) |
-| `/{pinky}/serving_arm/arm_job` | `ArmJob` | 서빙 팔 실물 구동부(`serving_arm_driver`, 팔의 Pi)가 받음. `mobile_controller`가 `serving_arm:=real`일 때 `/{pinky}/arm_job`을 넘김(피드백·결과·취소 그대로, 비상 정지 시 취소, 2026-11-20) |
+| `/{pinky}/serving_arm/arm_job` | `ArmJob` | 서빙 팔 실물 구동부(`serving_arm_driver`, 팔의 Pi)가 받음. `mobile_controller`가 `serving_arm:=real`일 때 `/{pinky}/arm_job`을 넘김(피드백·결과·취소 그대로, 비상 정지 시 취소, 2026-11-20). 2026-12-01부터 `mobile_controller`는 늘 넘기고, `serving_arm`을 비우면 대역 노드 `serving_arm_sim`이 받음(받는 쪽을 런치가 고름, Pinky Pro 구조) |
 | `/frybot_arm/arm_job` | `ArmJob` | task_manager → master_controller |
 | `/{arm}/arm_job` | `ArmJob` | master_controller → arm_controller (`arm_id`로 나눔) |
 | `/{pinky}/navigate_to_pose` | `nav2_msgs/NavigateToPose` | Pinky 안 (mobile_controller → Nav2) |
@@ -180,7 +180,7 @@ flowchart TB
 cd ~/frybot_ws && colcon build --symlink-install --packages-up-to frybot_bringup && source install/setup.bash
 ros2 launch frybot_bringup sim.launch.py            # 경량 시뮬 + RViz (가상 매장 도면)
 ros2 run frybot_sim scenario --scenario demo        # 다른 터미널: 자동 시나리오 (demo | normal | rush | single)
-./scripts/stop_all.sh                               # 전체 종료 (단독 명령으로 실행)
+./scripts/stop_all.sh                               # 이 셸과 같은 도메인의 FryBot 런치 종료 (2026-12-01 F6, run_id 를 주면 그 실행만)
 ```
 
 `colcon build`만 실행하면 외부 저장소(`mycobot_ros2`)에서 실패하므로 `--packages-up-to frybot_bringup`을 붙입니다.
@@ -199,12 +199,13 @@ ros2 run frybot_sim scenario --scenario demo        # 다른 터미널: 자동 �
 | --- | --- | --- | --- |
 | 경량 시뮬, 가상 매장 | `ros2 launch frybot_bringup sim.launch.py` | 자세를 직접 움직임 | 접수부터 서빙·회수까지 전체 흐름 |
 | 경량 시뮬, 실측 지도 | `ros2 launch frybot_bringup sim.launch.py map_id:=test_map_v001` | 자세를 직접 움직임 | 실측 지도의 노드 간 이동, 양보 확인 |
+| 경량 시뮬, 실측 지도 + 매장 (2026-12-01) | `ros2 launch frybot_bringup sim.launch.py map_id:=test_map_v06b` | 자세를 직접 움직임 | 실기기와 같은 지도에서 접수부터 서빙·회수까지 전체 흐름(지도에 `store` 키가 있을 때) |
 | Gazebo + Nav2 | `ros2 launch frybot_bringup gazebo.launch.py` | 로봇마다 Nav2, costmap 주행 | 주행 검증 (가상 매장 전용) |
 | 실기기 | `ros2 launch frybot_bringup real.launch.py map_id:=test_map_v001` | 실제 Pinky의 Nav2 + AMCL | 실측 지도의 노드 간 이동 |
 | 오프라인 비교 | `ros2 run frybot_control fleet_bench --scenario rush` | ROS 없이 계산만 | 알고리즘 조합 비교 |
 
 - 경량 시뮬은 Nav2·라이다·AMCL을 거치지 않아 소요 시간이 실기기와 다릅니다(T-23).
-- 실측 지도로 띄우면 가상 매장용 노드(매장·손님, 손님 시뮬레이터, 조리 팔, AI 서버)는 뜨지 않습니다.
+- 실측 지도로 띄우면 가상 매장용 노드(매장·손님, 손님 시뮬레이터, 조리 팔, AI 서버)는 뜨지 않습니다. 단, 지도의 `roadmap.json`에 `store` 키가 있으면(지금은 `test_map_v06b`) 경량 시뮬이 이 노드들을 함께 띄우고 접수·주문·조리를 켭니다(2026-12-01, `store:=false`로 끔). 실기기 런치(`real.launch.py`)는 기본으로 이 값을 넘기지 않아 실측 지도에서 접수·주문·조리를 그대로 거절합니다. `real.launch.py store:=true`(2026-12-01, 작업 지시 21)를 주면 실기기에서도 접수·주문·조리를 켭니다(대역 노드와 손님 시뮬레이터는 띄우지 않고, 조리는 `cooking` 경로, 실기기 확인 필요).
 - 시뮬은 기본으로 전용 도메인 74에서 돌아(`net:=sim`) 켜져 있는 Pinky(도메인 73)와 서로 보이지 않습니다. 시뮬에 `ros2` 명령을 쓰는 터미널에서는 `export ROS_DOMAIN_ID=74`를 먼저 실행합니다. 같은 PC에서 시뮬과 실기기를 함께 띄우지 않습니다.
 
 ### 런치 인자
@@ -221,6 +222,9 @@ ros2 run frybot_sim scenario --scenario demo        # 다른 터미널: 자동 �
 | `rviz_wait`, `rviz_wait_sec` | `false`, `120` (실기기) | `true`면 로봇이 모두 상태를 보고한 뒤(또는 120초 뒤)에 RViz를 띄움. 실기기에서 RViz가 뜬 직후 상태 보고가 4~8초 끊긴 적이 있어 기본은 꺼 둠(T-40) |
 | `net` | `sim` (시뮬) | `sim`: 시뮬 전용 도메인(`sim_domain`, 기본 74). `local`: 탐색을 이 PC로 제한(Gazebo에서는 Nav2가 주행하지 못함, T-29). `lan`: 실기기와 같은 도메인(예전 기본값) |
 | `admin_token` | 없음 (실기기) | 관제 PC가 아닌 기기에서 관리자 명령을 보낼 때 쓰는 토큰. 비워 두면 관리자 명령은 관제 PC에서만 받음 |
+| `store` | `false` (실기기) | `true`면 실기기에서 매장 기능을 켬: `central_control`·`web_service` `store_ops`(지도 `store` 테이블로 접수·주문, 화면이 매장을 그림)와 아래 `cooking` 경로. 손님·AI·조리 팔 대역과 손님 시뮬레이터는 띄우지 않음(2026-12-01, 작업 지시 21, 실기기 확인 필요) |
+| `guest_track_required` | 없음 (실기기) | `false`면 원격 기동한 로봇에 `guest_track_required:=false`를 넘겨 손님 추적 입력 없이 안내 구간을 출발. 비우면 로봇 런치 기본값(`true`) (2026-12-01) |
+| `cooking` | `false` (실기기) | `true`면 관제의 조리(COOK) 접수를 켜고 관제 PC에 Master Controller(`cook_cell:=true`)를 띄움. 볶음밥은 양팔 조리 셀 공정(웍질 → 젓기 → 웍질 → 담기 → 내놓기, task_manager `cook_cell`)으로 감. 조리 팔 구동부(`cook_arm_driver`)는 팔 Pi에서 사용자가 기동하고, 등록부의 켜진 조리 팔(`role: cooking`) 주소를 관제 PC의 탐색 상대에 더함. 접수·주문 화면은 켜지 않음(COOK은 `/fms/submit_task`로 직접). 튀김·양념치킨은 실물 자세가 없어 `NO_POSE`로 실패(미지원). 2026-12-01, 작업 지시 20, 실기기 확인 필요 |
 | `discovery` | `peers` (실기기) | 로봇은 자기 안과 관제 PC만 탐색하고 로봇끼리는 탐색하지 않음. `subnet`은 예전처럼 같은 대역 전체를 탐색(로봇이 늘면 기동이 크게 느려짐, T-38). 실기기 확인 필요 |
 | `standby` | `true` (시뮬), `false` (실기기) | 임무가 없는 로봇의 대기 위치 사용 |
 | `cook_time_scale` | `20` | 조리 시간 축소 (튀김 10분 → 30초) |
@@ -228,7 +232,8 @@ ros2 run frybot_sim scenario --scenario demo        # 다른 터미널: 자동 �
 | `qr_vacant_sec` | `8` | 의자 QR이 보인 뒤 빈자리로 판단하기까지의 시간(초) |
 | `drive` | `nav2` (Gazebo), `kinematic` (경량 시뮬) | `kinematic`은 자세를 직접 움직임. `cmd_vel`은 costmap 없는 예전 직선 주행 (비교용) |
 | `speed`, `guide_speed` | `0.08`, `0.05` | 일반 주행 속도와 손님 안내 속도(m/s). 실험으로 고른 값이 아니라 첫 시뮬 코드(2026-11-12)의 초기 값이며, 0.05·0.08·0.135 m/s 정지 거리 측정으로 0.08이 기준(최악 1.0 cm 이하)을 만족하는 가장 빠른 값임을 확인함(0.135는 무부하에서 최악 1.4 cm, 0.10은 미측정). 안내 0.05의 근거와 후진 0.08의 측정은 없음([HW 검증 결과](../../docs/2026-11-26_HW_VERIFICATION_REPORT.md) 2.4절, 2026-11-28) |
-| `serving_arm` | 없음 | `real`이면 서빙 팔 작업을 실물 구동부(`/{pinky}/serving_arm/arm_job`)로 넘김. 로봇 런치·경량 시뮬. 실기기 원격 기동은 등록부 `arms`로 자동 지정(2026-11-20). 경량 시뮬은 `serving_robots`를 주면 그 로봇에만 넘김(2026-11-26: 팔 없는 로봇이 주행 전 접기에서 `ARM_OFFLINE`으로 서지 않게) |
+| `serving_arm` | 없음 | `real`이면 서빙 팔 작업을 실물 구동부(`/{pinky}/serving_arm/arm_job`)로 넘김. 비우면 런치가 그 로봇의 대역 노드 `serving_arm_sim`(시간만 지나면 성공)을 띄워 같은 액션을 받게 함(2026-12-01, `robot.launch.py`·`sim.launch.py`·`gazebo.launch.py`). 로봇 런치·경량 시뮬. 실기기 원격 기동은 등록부 `arms`로 자동 지정(2026-11-20). 경량 시뮬은 `serving_robots`를 주면 그 로봇에만 넘김(2026-11-26: 팔 없는 로봇이 주행 전 접기에서 `ARM_OFFLINE`으로 서지 않게) |
+| `store` | `true` (경량 시뮬) | 실측 지도에 `store` 키가 있으면 매장 기능(접수·주문·조리, 손님·AI 서버·조리 팔 대역, 손님 시뮬레이터 :8090)을 켬. 관제 노드에 `central_control` `store_ops`, `task_manager` `cooking`, `web_service` `store_ops`를 참으로 넘김(세 파라미터 모두 기본 거짓 = 실기기). `false`면 예전처럼 노드 간 이동만(2026-12-01) |
 | `serving_robots` | 없음 | SERVE·COLLECT를 맡길 로봇(쉼표). 실기기는 비우면 등록부 `arms`에서 켜진 서빙 팔의 `mount`, `all`이면 모든 로봇. 경량 시뮬은 비우면 모든 로봇(예전 동작). 제한 목록이 지정됐는데 해당 로봇이 하나도 관제에 없으면 SERVE·COLLECT 접수를 거절하고, 있으면 그 로봇이 빌 때까지 기다림(2026-11-20, T-47) |
 | `sim_domain` | `74` (시뮬) | `net:=sim`일 때 쓰는 `ROS_DOMAIN_ID` |
 | `run_id` | 없음 | 실행 로그 폴더 이름(`runs/<run_id>`). 비워 두면 `run_YYYYMMDD_HHMMSS` |
@@ -242,7 +247,7 @@ ros2 run frybot_sim scenario --scenario demo        # 다른 터미널: 자동 �
 | `wheel_radius`, `wheel_separation` | 없음 (로봇 런치) | 이 로봇의 바퀴 반지름·간격(m). `pinky_driver`의 속도 명령 → RPM과 오도메트리가 함께 씀. 비우면 명목값 0.027·0.0961(예전과 같음). 명목값에서 10% 넘게 벗어나거나 숫자가 아니면 로봇 런치가 멈춤. 원격 기동은 등록부의 같은 이름 키를 넘김(2026-11-24, T-58, 실기기 주행 확인 필요) |
 | `cmd_vel_timeout` | 없음 (로봇 런치) | `pinky_driver`가 `cmd_vel`이 이 시간(s) 넘게 끊기면 0 RPM을 보냄. 비우면 노드 기본값 0.3(2026-11-25 MT-7, 이전 0.5. MT-6 실기기 세 대 20회 왕복에서 0.3 s 발동 0회, 로봇 안 명령 간격 최대 67 ms, 끊긴 뒤 더 가는 거리 약 5 → 3.3~3.7 cm). 0 이하는 감시를 끔(경고 로그), 2 s를 넘거나 숫자가 아니면 로봇 런치가 멈춤. 원격 기동은 `robot_remote --arg cmd_vel_timeout:=0.5`(예전 값) 또는 등록부 `launch_args`. `real.launch.py`에는 이 인자가 없음(2026-11-24) |
 | `web_port`, `ai_http_port` | `8080`, `8100` (실기기) | `web_service`와 AI 결과 수신 포트 |
-| `ceiling_camera`, `ceiling_device` | `true`, `/dev/video0` (실기기) | 관제 PC의 천장 카메라 노드(`ceiling_locator`)를 띄움. 로봇 자동 위치 추정이 모호할 때 후보 자리를 확인함. 빈 바닥 기준 화면이 없거나 카메라가 없으면 답하지 않고 로봇은 예전 규칙으로 감(2026-11-23, T-55, 실기기 확인 필요). `false`면 로봇에도 `localize_camera:=false`를 넘겨 카메라를 기다리지 않음(T-57) |
+| `ceiling_camera`, `ceiling_device` | `true`, `/dev/v4l/by-id/usb-LKZC_USB_Camera_200901010001-video-index0` (실기기, 2026-12-01 작업 지시 24 F5: 이 PC 의 `/dev/video0`은 내장 웹캠이라 by-id 경로로 바꿈. 내장 웹캠 이름이면 열지 않음) | 관제 PC의 천장 카메라 노드(`ceiling_locator`)를 띄움. 로봇 자동 위치 추정이 모호할 때 후보 자리를 확인함. 빈 바닥 기준 화면이 없거나 카메라가 없으면 답하지 않고 로봇은 예전 규칙으로 감(2026-11-23, T-55, 실기기 확인 필요). `false`면 로봇에도 `localize_camera:=false`를 넘겨 카메라를 기다리지 않음(T-57) |
 | `plan_overhead` | `0.0` | 계획의 구간 지연(초). 구간 시간 = 지연 + 거리 ÷ (`speed` × 0.9). 실기기 권장값은 `plan_overhead:=2.27 speed:=0.135`(실기기 확인 필요). 경량 시뮬은 0.0 |
 
 가상 매장에서 AMR은 최대 7대입니다. 조리 팔 2대는 고정입니다. 4번째 로봇부터는 충전대가 없어 비켜 서는 곳을 홈으로 쓰고, 배터리가 낮으면 빈 충전대를 빌립니다. 자리를 늘리려면 `frybot_control/layout.py`의 `HOME_SPOTS`에 추가합니다. 실측 지도에서는 `roadmap.json`의 `homes` 수가 상한입니다.
@@ -259,7 +264,7 @@ ros2 run frybot_sim scenario --scenario demo        # 다른 터미널: 자동 �
 | `test_map_v03` | 실측 지도 3번(2026-11-19). 지도 이미지를 새로 만든 것. 노드 40, 통로 41 |
 | `test_map_v04` | 실측 지도 4번(2026-11-19). v03과 같은 통로에 노드를 줄인 것(노드 20, 통로 21). A·B 통로의 노드 번호가 v03과 다름 |
 | `test_map_v06` | 실측 지도 6번(2026-11-26). 바뀐 매장을 pinky1으로 SLAM 매핑해 다듬은 이미지(41×22칸, 0.05 m, 원점 (-0.201, -0.361)). 노드 17(위 통로 A1~A5, 아래 통로 B1~B5, 세로 D1_IN·C2·C3, 조리대 도크 D1_STOP, 충전소 H1~H3), 통로 18. 홈·대기 위치 H1~H3. 도크 D1_STOP·H1~H3은 모두 후진 도킹(`dock_backwards: true`). 2026-11-27: H 앞 노드 A5·C3·B5를 5 cm 왼쪽(x 1.524 → 1.474)으로 옮김(H와 중심 거리 15.7 → 20.7 cm, B5·C3에서 회전하는 로봇 모서리와 H에 선 로봇 사이 여유). 로드맵 초안, 실기기 확인 전 |
-| `test_map_v06b` | 실측 지도 6번의 1 cm 판(2026-11-28, T-61). `test_map_v06` 을 모양·좌표 그대로 1 cm 칸으로 쪼갠 것(205×110칸, 원점 같음). 노드·도크·stations 는 v06 과 같고 label 만 다름. Nav2 AMCL 이 지도 칸 번호를 반올림해 지도를 반 칸 밀어 보는 치우침(5 cm 칸 2.5 cm → 1 cm 칸 0.5 cm)을 줄이려는 것. 실기기 두 대 30분 왕복에서 0.2 m 밀림·보류 0(남은 치우침 약 +2 cm, 실기기 확인 필요). 1 cm 라 AMCL 기동 때 지도 수신이 2~3 s 늘어남 |
+| `test_map_v06b` | 실측 지도 6번의 1 cm 판(2026-11-28, T-61). `test_map_v06` 을 모양·좌표 그대로 1 cm 칸으로 쪼갠 것(205×110칸, 원점 같음). 노드·도크·stations 는 v06 과 같고 label 만 다름. Nav2 AMCL 이 지도 칸 번호를 반올림해 지도를 반 칸 밀어 보는 치우침(5 cm 칸 2.5 cm → 1 cm 칸 0.5 cm)을 줄이려는 것. 실기기 두 대 30분 왕복에서 0.2 m 밀림·보류 0(남은 치우침 약 +2 cm, 실기기 확인 필요). 1 cm 라 AMCL 기동 때 지도 수신이 2~3 s 늘어남. 2026-12-01: 매장 시뮬용 `store` 키(테이블 6개·입구·퇴식구·조리 팔 대역 위치)와 퇴식구 `DISH_RETURN` = `D1_STOP`(음식 받는 곳과 공용)을 더함. 좌석 구역은 이 지도 pgm 의 장애물 사각형, 테이블·의자 분할과 번호는 `proto` 를 180도 돌린 배치(가정) |
 | `test_map_v05` | 실측 지도 5번(2026-11-20). v04를 복사해 A5·C3·D2_IN·D2_STOP을 지우고 A1과 D1_IN을 합쳐 D1_IN(A1 자리 (0.091, 0.045)), D1_STOP을 벽에서 4 cm 물림((0.091, 0.155)). 노드 15, 통로 15(고리 하나). D1_IN–D1_STOP이 11 cm라 동시 점유 불가: D1_STOP에 로봇이 서 있으면 교차점 D1_IN이 잠김 |
 
 폴더에는 파일 세 개를 둡니다.
@@ -284,13 +289,13 @@ ros2 run frybot_sim scenario --scenario demo        # 다른 터미널: 자동 �
 - 노드는 벽에서 로봇 반길이(6.2 cm) + inflation(7 cm) 이상 띄우는 편이 안전합니다.
 
 <!-- [수정 2026-11-20] stations·docks 키와 실측 지도 서빙 임무 -->
-실측 지도는 기본으로 노드 간 이동만 지원합니다. `roadmap.json`에 다음 키를 넣으면 그 지도에서도 서빙 임무(`SubmitTask` `SERVE`)를 받습니다(2026-11-20, 지금은 `test_map_v04`, `test_map_v05`, `test_map_v06`).
+실측 지도는 기본으로 노드 간 이동만 지원합니다. `roadmap.json`에 다음 키를 넣으면 그 지도에서도 서빙 임무(`SubmitTask` `SERVE`)를 받습니다(2026-11-20, 지금은 `test_map_v04`, `test_map_v05`, `test_map_v06`, `test_map_v06b`).
 
 - `stations`: `{"places": {"FRY_PICKUP": "D1_STOP", "WOK_PICKUP": "D1_STOP"}, "tables": {"1": ["B4"]}}`. 작업 지점 이름 → 노드, 테이블 번호 → 정지 노드 목록. 관제는 임무에 필요한 지점만 확인하고, 없으면 그 임무를 거절합니다.
 - `docks`: `{"D1_STOP": {"yaw_deg": 90}}`. 이 노드로 끝나는 경로의 마지막 구간을 정밀 도킹(Nav2 `docking_server`)으로 들어갑니다. `yaw_deg`는 도크에서 로봇이 향하는 방향(도)입니다. `marker_id`와 `marker`(`[x, y, 마커가 바라보는 방향(도)]`)를 함께 주면 ArUco 마커 도크, 없으면 지도 좌표 기준 도크(`pose_dock`)입니다. `test_map_v04`의 D1_STOP은 마커가 없습니다.
 - `dock_backwards`(2026-11-26): `true`이면 그 지도의 도크에 모두 뒤로 들어갑니다. 로봇이 도크 방향의 반대로 다가가며, 도킹 서버(`docking_server`의 `dock_backwards`)와 마지막 구간·대체 주행·creep이 후진이고, 도킹 중 정지는 뒤 라이다(`rear_stop_dist` 0.10 m)로 봅니다. 도크에서 나올 때는 전진입니다. 키가 없으면 실측 지도는 `true`(사용자 결정: 조리대·충전소 모두 후진), `test_map_v04`·`test_map_v05`는 `false`(전진, 예전 동작), 가상 매장(`proto`) 마커 도크는 앞 카메라로 마커를 보므로 늘 전진입니다. `yaw_deg`는 두 경우 모두 도킹한 로봇이 향하는 방향입니다(`test_map_v06`: D1_STOP 0°, H1~H3 180°). 경량 시뮬로 진입 후진·출발 전진을 확인했고, 도킹 서버의 후진 동작·정지 오차·충전 접점은 실기기 확인 필요입니다. 계산상 D1_STOP(벽에서 11.5 cm)에서는 라이다-벽이 약 9.8 cm라 도크 자세 약 2 mm 앞에서 뒤 라이다로 섭니다. 도킹 서버(opennav_docking 1.3.13)는 후진 모드에서 도크 자세의 방향을 진행 방향(도킹한 로봇 방향의 반대)으로 보므로, `mobile_controller`는 후진 도킹이면 서버에 넘기는 도크 자세 방향만 `yaw_deg` + 180°로 넘깁니다(2026-11-27, T-64: 전에는 `yaw_deg`를 그대로 넘겨 D1_STOP은 도크 반대로 후진, H2는 제자리 회전 뒤 시간 초과. PC에서 실제 도킹 서버로 확인, 실기기 확인 필요).
 
-접수·안내는 아직 실측 지도에서 지원하지 않습니다. 관리자 화면의 지도 목록에서는 다른 실측 지도를 미리 볼 수 있고, 실제 주행 지도는 런치의 `map_id`로 정합니다.
+접수·주문·조리는 실측 지도에서 기본으로 받지 않습니다(실기기). 지도에 `store` 키(`tables`: 번호 → `seats`·`zone`·`table`·`chairs` 사각형 `[x0, y0, x1, y1]` m, `door`, `dish_return`, `cook_arms`: 팔 → `pos`·`yaw_deg`·`label`, `bounds`, `note`)가 있으면 경량 시뮬(`store:=true`, 기본)에서 켜고, 실기기는 `real.launch.py store:=true`일 때만 켭니다(2026-12-01, `test_map_v06b`. 작업 지시 24에서 "경량 시뮬에서만"을 정정). 이때 `Restaurant` 는 `store` 의 테이블 표로 접수하고, 관제는 실측 지도에서도 COOK 을 받으며, `/api/layout` 은 `store` 를 돌려주고 관리자 화면·손님 시뮬레이터가 실측 지도 그림 위에 테이블·조리 팔·손님을 덧그립니다. 관리자 화면의 지도 목록에서는 다른 실측 지도를 미리 볼 수 있고, 실제 주행 지도는 런치의 `map_id`로 정합니다.
 
 ## 실기기 (Pinky)
 
@@ -314,7 +319,7 @@ ros2 run frybot_bringup robot_remote --all --stop
 - 연결된 로봇은 지금 자리에서 대기합니다(2026-11-20, `auto_home` 기본 `false`, 이전 `true`). `auto_home:=true`를 주면 예전처럼 위치가 잡힌 로봇이 자기 출발 노드(`homes`)로 한 번 스스로 이동합니다.
 - 서 있는 로봇(허가받은 구간을 주행 중이 아닌 로봇)은 보고 위치로도 점유를 판단합니다. 보고 위치에서 12 cm(`pos_block_dist`, SAFE_DIST 15.5 cm − 위치 추정 흔들림 3.5 cm) 안의 노드는 다른 로봇에게 허가하지 않고 계획(예약표)에서도 피합니다. W1–B1처럼 15.7 cm 떨어진 노드에서는 B1 쪽으로 3 cm 흔들려도 이 추가 점유 기준에 걸리지 않습니다. 이 점유로 경로를 계획할 수 없는 상태가 20초 넘게 지속되면 `PLAN_FAIL`로 임무를 보류하고 알람을 내며, 벗어난 로봇을 `MOVE_TO_VERTEX`로 노드에 다시 세우면 풀립니다. 같은 노드로 다시 세우는 명령은 1.5 cm 넘게 벗어났을 때 받습니다(2026-11-20, T-48·T-52: PC·시뮬 확인, 실기기 확인 필요).
 - 이동 가능 상태 검사에서 거절되면 메시지와 이벤트 `MOVE_REJECT`에 어떤 조건인지(연결 끊김, 비상 정지, 임무 중, 로봇 오류 이름, 보고 상태 등) 남깁니다. 이미 도착한 노드·출발 노드 점유 등 이후 검사에서 거절되는 경우는 별도 반환 메시지로 확인합니다(2026-11-20, T-52).
-- 서빙 등 임무를 마치면 자기 출발 노드(`homes`)로 돌아갑니다. 돌아가는 중에도 새 임무를 받으면 그 임무로 바뀝니다. 관리자 이동 명령(`MOVE_TO_VERTEX`)으로 보낸 로봇은 그 자리에 남습니다(2026-11-20, T-45: 실기기 확인).
+- 서빙 등 임무를 마치면 자기 출발 노드(`homes`)로 돌아갑니다. 돌아가는 중에도 새 임무를 받으면 그 임무로 바뀝니다. 관리자 이동 명령(`MOVE_TO_VERTEX`)으로 보낸 로봇은 그 자리에 남습니다(2026-11-20, T-45: 실기기 확인). 재배정·`REASSIGN`·`CANCEL_TASK`로 임무를 놓은 로봇도 홈으로 돌아가고(구간 중간에 섰으면 그 구간의 앞 노드를 거쳐), 이런 로봇이 임무 없이 다른 로봇에게 길을 비켜 주면 상대가 지나간 뒤 비운 노드가 아니라 홈으로 갑니다. 관리자 이동 명령으로 세운 로봇은 예전처럼 비운 노드로 돌아가거나 비킨 자리에 남고(T-26), `RESUME` 뒤에는 스스로 움직이지 않습니다(2026-12-01, T-69: 모의·경량 시뮬 확인, 실기기 확인 필요).
 - 도킹 접근(도킹 서버가 미는 구간과 도크 노드로 기어가는 구간)과 막다른 노드에서 `cmd_vel`로 전진해 나가는 첫 구간은 앞쪽 라이다를 봅니다. 로봇 앞 폭 ±6.5 cm(`front_half_width`) 안에서 라이다 기준 앞 거리가 10 cm(`front_stop_dist`, 앞끝에서 2.1 cm) 미만이면 바로 섭니다. 도킹 서버 접근 단계에서는 도킹을 취소하고 그 자리를 도착으로 치며 마무리 회전을 하지 않습니다. 이 단계에서 새 스캔이 1초 넘게 없어도 같습니다. creep 단계에서는 앞이 막히거나 유효한 새 스캔이 없으면 전진을 중단하지만, 마무리 회전까지 생략하는 조건은 아닙니다. 막다른 곳 전진 출발은 트일 때까지 서서 기다리고(상태 `FRONT_BLOCKED`), 20초 넘으면 무진행(`NO_PROGRESS`)으로 경로를 돌려줍니다(2026-11-20, T-46: 단위 확인, 실기기 확인 필요). 후진 도킹 지도(`dock_backwards: true`, 2026-11-26)에서는 도킹 접근과 creep 정지를 같은 규칙으로 뒤 라이다(`rear_stop_dist` 0.10 m)가 맡습니다.
 - 초기 자세는 `poses:=`로 주거나, 실측 지도·Nav2/AMCL에서 주지 않고 `auto_localize`가 켜져 있으면 기동 때 라이다 스캔 한 장으로 자세를 찾아 AMCL에 넣습니다(`auto_localize`, 2026-11-20, T-49). 로봇 런치에는 `initial_pose:="x y yaw"`(미터, 라디안)를 넘길 수 있고, 주면 그 값이 우선입니다.
   - 찾는 동안 상태는 `LOCALIZING`(관리자 화면 '기동·초기 점검 중')이고, 관제는 그 로봇을 위치·배정·허가에 쓰지 않습니다.
@@ -356,12 +361,13 @@ ros2 launch frybot_mobile serving_arm.launch.py robot_id:=pinky1
 - 이동 속도 기본은 60(`speed`, 2026-11-20에 20 → 10 → 70 → 60), 자세 하나의 제한 시간은 30초(`move_timeout`, 예전 20초)입니다. 속도를 정한 측정은 위 문서 4절·7.1절에 있습니다.
 - 취소가 오면 팔을 그 자리에 세웁니다. 취소·시간 초과·오류 때는 `rest`로 가지 않습니다. jetcobot1에서 `send_angles` 한 번이 약 1.6초 동안 돌아오지 않아, 취소 반응이 그만큼 늦을 수 있습니다.
 <!-- [수정 2026-11-20] mobile_controller 연결과 robot_remote 의 arms 구역 -->
-- 관제의 팔 작업은 `/{pinky}/arm_job`으로 `mobile_controller`에 옵니다. 로봇 런치에 `serving_arm:=real`을 주면 이것을 팔의 `/{pinky}/serving_arm/arm_job`으로 넘기고 피드백·결과(`NO_POSE`, `ARM_TIMEOUT` 등)를 그대로 돌려줍니다. 관제의 취소나 비상 정지(생존 신호의 정지 목록)가 오면 팔 쪽 목표를 취소합니다. 팔 구동부가 없으면 2초 뒤 `ARM_OFFLINE`, 목표를 거절하면 `REJECTED`이고, 관제는 임무를 보류(`SUSPENDED`)합니다. 기본(`serving_arm` 없음)은 예전처럼 시간만 지나면 성공하는 대역입니다. 경량 시뮬에도 같은 인자가 있습니다(가짜 서버로 시험).
+- 관제의 팔 작업은 `/{pinky}/arm_job`으로 `mobile_controller`에 옵니다. 로봇 런치에 `serving_arm:=real`을 주면 이것을 팔의 `/{pinky}/serving_arm/arm_job`으로 넘기고 피드백·결과(`NO_POSE`, `ARM_TIMEOUT` 등)를 그대로 돌려줍니다. 관제의 취소나 비상 정지(생존 신호의 정지 목록)가 오면 팔 쪽 목표를 취소합니다. 팔 구동부가 없으면 2초 뒤 `ARM_OFFLINE`, 목표를 거절하면 `REJECTED`이고, 관제는 임무를 보류(`SUSPENDED`)합니다. 기본(`serving_arm` 없음)은 예전처럼 시간만 지나면 성공하는 대역입니다. 경량 시뮬에도 같은 인자가 있습니다(가짜 서버로 시험). 2026-12-01부터 대역은 `mobile_controller` 밖의 노드 `serving_arm_sim`입니다(Pinky Pro 처럼 위층은 늘 `/{pinky}/serving_arm/arm_job`으로 넘기고, 받는 쪽을 런치가 고름). `serving_arm`을 비우면 `robot.launch.py`(팔 없는 실기기 로봇)와 `sim.launch.py`·`gazebo.launch.py`(시뮬)가 그 로봇의 `serving_arm_sim`을 함께 띄우고, `real`이면 띄우지 않습니다. 대역 동작(작업 시간 `duration`, 최소 0.2초, 진행률 피드백, 취소)은 예전과 같고, 실기기는 로봇에 `frybot_mobile`을 다시 배포해야 적용됩니다(실기기 확인 필요).
 - 팔의 주소와 계정은 등록부(`~/.config/frybot/robots.yaml`)의 `arm_defaults`·`arms` 구역에 적습니다(2026-11-20, `jetcobot1..3`). `mount`는 팔을 올릴 수 있는 로봇으로, 문자열 하나(`mount: pinky1`) 또는 목록(`mount: [pinky1, pinky2, pinky3]`)으로 적습니다. 팔 한 대를 옮겨 쓰는 경우 목록을 사용할 수 있지만, 자동 배정 제한은 실제 장착 위치를 감지하지 않고 등록된 목록을 따릅니다. 목록에 `robots`에 없는 이름이 있으면 `robot_remote`가 오류로 멈춥니다. `robot_remote`(와 `real.launch.py`의 원격 기동)는 `enabled`인 서빙 팔의 `mount`에 그 로봇이 있으면 로봇의 탐색 상대(`ROS_STATIC_PEERS`)에 팔 주소를 더하고 `serving_arm:=real`을 넘깁니다(`--arg serving_arm:=`로 덮어씀). `mount`가 세 로봇 목록이면 함께 띄운 세 대가 모두 `real`이 되고, `real.launch.py`는 같은 `mount` 목록을 관제의 `serving_robots`로 넘겨 SERVE·COLLECT를 그 로봇에만 배정합니다(2026-11-20, T-47). 전에는 팔이 없는 로봇에 서빙 임무가 가면 `ARM_OFFLINE`으로 보류됐습니다. `mount`가 여러 대이면 그 로봇 모두가 배정 대상이므로, 팔을 실제로 올린 로봇만 받게 하려면 등록부 `mount`를 그 로봇으로 줄이거나 `serving_robots:=pinky1`을 줍니다.
+- 팔 Pi 배포(2026-12-01): `robot_remote <팔 이름...> --deploy`가 등록부 `role`별 패키지만 복사·빌드합니다(서빙 팔 `frybot_interfaces`·`frybot_mobile`, 조리 팔 `frybot_interfaces`·`frybot_arm`). `--all`은 예전처럼 로봇만입니다. 조리 팔은 `--arm-command --cook-arm cook_arm_b`(웍 팔)·`cook_arm_a`(오른팔)로 `cook_arm.launch.py` 명령을 출력합니다(등록부 키 `cook_arm`이 있으면 생략 가능).
 - 팔 Pi의 구동부는 원격으로 띄우지 않습니다(실물 모터를 켜는 일이라 현장에서 직접). `ros2 run frybot_bringup robot_remote jetcobot1 --arm-command --mount pinky2`가 팔 Pi에서 칠 명령 한 줄(팔 안·지금 올린 로봇·관제 PC만 탐색, `robot_id:=`는 그 로봇)을 출력합니다. `mount`가 여럿이면 `--mount`가 필수이고(빠뜨리면 후보를 보여 주고 종료 코드 2), 하나면 생략할 수 있습니다. `--mount`는 출력할 팔 구동부 명령의 `robot_id`와 탐색 상대를 선택하며 등록부나 관제의 임무 배정을 바꾸지 않습니다. 팔을 옮기면 기존 구동부를 종료한 뒤 새 `--mount`로 생성한 명령으로 다시 실행합니다. 팔 Pi에 배포하는 기능은 아직 없습니다.
 <!-- [수정 2026-11-26] 서빙 팔 자세 연동(docs/2026-11-26_SERVING_ARM_POSE_LINK_PLAN.md) -->
 - 자세 연동(2026-11-26, `serving_arm:=real`일 때만): `mobile_controller`가 실물 팔 자세를 작업 결과로 추적합니다(`HOME` / `REST` / `UNKNOWN`, 기동 때 `HOME`). 경로를 움직이기 전에 `REST`가 아니면 `REST` 작업을 보내 접고(상태 `ARM_FOLD`), 접기에 실패하면(`ARM_OFFLINE`·`ARM_TIMEOUT` 등) 출발하지 않고 그 사유로 경로를 돌려줘 관제가 임무를 보류합니다. 팔 작업 중에 온 경로는 `ARM_BUSY`로 거절합니다. 자기 홈(충전소, `roadmap.json`의 `homes`)에서 경로가 끝나면 1초(`arm_home_delay`) 뒤 `HOME`을 보내 0도로 폅니다(그 사이 새 경로·비상 정지·관제 팔 작업이 오면 펴지 않거나 펴던 것을 끊고, 다음 주행 전에 다시 접음). 실패·취소·비상 정지 뒤에는 자세를 `UNKNOWN`으로 보아 다음 주행 전에 접습니다. 팔 없이 시험할 때는 `serving_arm`을 비워 띄웁니다(구동부가 없으면 접기에 실패해 출발하지 못함). 경량 시뮬과 가짜 팔(실제 `serving_arm_driver`)로 확인: 이동 중 rest 아닌 시간 0초, 충전소 대기 중 0도 아닌 시간 0초(펴고 접는 전환 시간 제외), LOAD·UNLOAD 12/12가 0도를 거침(`archive/sim_runs_2026-11-26/20261126_integ2_rest_sim_step1` 등). 실기기 확인 필요(접고 펴는 실제 시간, 0도 대기의 높이·발열).
-- 팔 관절값은 `/{pinky}/serving_arm/joint_states`로 나오고, `mobile_controller`의 `/{pinky}/arm/joint_states`(RViz 모델)는 전달 중에도 `arm_common.REST`의 대역 자세를 유지합니다. 이 값은 실물 구동부의 `serving_arm.yaml`에 지정한 주행용 `rest`와 별개여서, RViz 모델만으로 실제 접힘 완료를 판단하지 않습니다.
+- 팔 관절값은 `/{pinky}/serving_arm/joint_states`로 나오고, `mobile_controller`의 `/{pinky}/arm/joint_states`(RViz 모델)는 넘긴 작업의 피드백 진행률로 `arm_common`의 대역 자세를 그립니다(2026-12-01, 전에는 실물로 넘기는 동안 `REST` 고정). 이 값은 실물 구동부의 `serving_arm.yaml`에 지정한 주행용 `rest`와 별개여서, RViz 모델만으로 실제 접힘 완료를 판단하지 않습니다.
 
 준비 절차와 단계별 검증은 [실기기 명령과 시험 초안](../../docs/COMMANDS.md#2-실기기-pinky), 양보·노드 복귀·비상 정지 채널은 [docs/2026-11-16_CHANGES.md](../../docs/2026-11-16_CHANGES.md)에 있습니다.
 

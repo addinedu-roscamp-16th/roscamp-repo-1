@@ -7,6 +7,23 @@ import math
 # 관절 이름(myCobot 280 URDF, 베이스 -> 끝 순서). joint_states 에 씀
 JOINTS = ['joint2_to_joint1', 'joint3_to_joint2', 'joint4_to_joint3',
           'joint5_to_joint4', 'joint6_to_joint5', 'joint6output_to_joint6']
+# [수정 2026-12-01] 작업 지시 24 arm B-8: 조리 팔의 /fleet/arm_status 상태
+# 이름을 한 곳에(대역 arm_controller 와 실물 cook_arm_driver 가 같이 씀).
+# 완성된 음식을 받는 곳에 올리는 작업은 조리가 아닌 팔 작업
+def cook_status_state(job: str) -> str:
+    """조리 팔이 하는 작업 이름으로 상태 이름을 정한다.
+
+    Args:
+        job: 지금 작업 이름('IDLE' = 쉼).
+
+    Returns:
+        'IDLE', 'ARM_OPERATING'(PLACE_HANDOFF) 또는 'COOKING'.
+    """
+    if job == 'IDLE':
+        return 'IDLE'
+    return 'ARM_OPERATING' if job == 'PLACE_HANDOFF' else 'COOKING'
+
+
 # 휴식 자세(rad, JOINTS 순서). 작업 전후와 대기 중 자세
 REST = [0.0, 0.5, -1.9, 1.3, 0.0, 0.0]
 

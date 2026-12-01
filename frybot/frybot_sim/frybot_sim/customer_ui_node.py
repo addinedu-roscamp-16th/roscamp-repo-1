@@ -7,6 +7,7 @@ It only uses the same HTTP API as the real tablets plus /sim/customer_cmd for ph
 (걸어 나가기, 멈춰 서기)은 /sim/customer_cmd 토픽으로 world 에 보낸다.
 """
 import json
+import urllib.parse
 import urllib.request
 
 import rclpy
@@ -29,9 +30,15 @@ class CustomerUi(Node):
         # [수정 2026-11-25] I/F 정의서 v0.2 경로: /api/checkin·/api/order ->
         # /api/visits·/api/orders (이 UI 의 주문 경로도 웹과 같게 /api/orders)
         # /api/enter → web 의 /api/visits, /api/orders·/api/state·/api/layout
-        # 은 그대로 web_service 로 넘김. leave·straggle 은 아래 메서드
+        # ·/api/map([수정 2026-12-01] 작업 지시 24 C: 주석 정정: 12-01 추가) 은
+        # 그대로 web_service 로 넘김. leave·straggle 은 아래 메서드
         serve(port, get_package_share_directory('frybot_sim') + '/static',
-              get_routes={'/api/state': lambda q: self._get('/api/state'), '/api/layout': lambda q: self._get('/api/layout')},
+              # [수정 2026-12-01] /api/map: 실측 지도 매장 시뮬의 지도 그림
+              get_routes={'/api/state': lambda q: self._get('/api/state'),
+                          '/api/layout': lambda q: self._get('/api/layout'),
+                          '/api/map': lambda q: self._get(
+                              '/api/map?id=' + urllib.parse.quote(
+                                  q.get('id', '')))},
               post_routes={'/api/enter': lambda b: self._post(
                                '/api/visits', {'party_size': b['party_size']}),
                            '/api/orders':
