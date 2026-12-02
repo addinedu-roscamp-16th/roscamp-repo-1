@@ -5,6 +5,8 @@ v4 에 정의가 없어("전체 생명주기는 확정하지 않는다") 자체 
 State names (order, item: State Diagram v4; visit, table: our own):
   visit  ASSIGNED -> GUIDING -> SEATED -> LEFT        (REJECTED, GUIDE_FAILED, CANCELED)
   table  AVAILABLE -> ASSIGNED -> IN_USE -> COLLECTING -> AVAILABLE   (VACANT_CHECK)
+         [수정 2026-12-02] occupancy_gate 가 켜지면 사람 없음 확인 대기:
+         IN_USE -> WAIT_EMPTY_COLLECT -> COLLECTING -> WAIT_EMPTY_RELEASE -> AVAILABLE
   order  ORDERED -> COOKING -> SERVING -> COMPLETED   (ON_HOLD, CANCELED)
   item   QUEUED -> COOKING -> READY -> LOADED -> SERVING -> DELIVERED
          (ON_HOLD, CANCELED)
@@ -12,6 +14,11 @@ Safety rules kept here: no double table assignment; a table becomes AVAILABLE on
 """
 from .layout import TABLES, MENU
 from .map_catalog import active_map_id
+
+# [수정 2026-12-02] TABLE_OCCUPANCY 가 보낼 수 있는 테이블 번호(I/F: 1~6)
+OCCUPANCY_TABLE_IDS = range(1, 7)
+# [수정 2026-12-02] 사람 없음 확인을 기다리는 테이블 상태
+WAIT_EMPTY_STATES = ('WAIT_EMPTY_COLLECT', 'WAIT_EMPTY_RELEASE')
 
 
 class RestaurantIO:
@@ -46,14 +53,25 @@ class Restaurant:
         max_qty: 한 주문에서 메뉴 하나의 최대 수량.
         tables: 테이블 번호 -> {'seats': 좌석 수}. None 이면 예전처럼
             가상 매장은 layout.TABLES, 실측 지도는 빈 표.
+        occupancy_gate: True 면 식기 회수 전과 테이블을 비우기 전에
+            TABLE_OCCUPANCY 의 '사람 없음'을 확인한다. False 면 예전 동작.
+        occupancy_valid_sec: '사람 없음' 관측을 확인 근거로 쓰는 유효
+            시간(초).
     """
 
     # [수정 2026-12-01] tables 인자: 실측 지도 매장 시뮬(store_ops)에서 그
     # 지도의 테이블 표로 접수·주문을 받음. 없으면(None) 예전 동작
+    # [수정 2026-12-02] occupancy_gate·occupancy_valid_sec 인자: 천장
+    # 카메라(TABLE_OCCUPANCY)로 사람 없음 확인. 기본 꺼짐 = 예전 동작
     def __init__(self, io: RestaurantIO, qr_vacant_sec=8.0, max_qty=5,
-                 tables: dict | None = None):
+                 tables: dict | None = None, occupancy_gate=False,
+                 occupancy_valid_sec=5.0):
         self.io = io
         self.qr_vacant_sec, self.max_qty = qr_vacant_sec, max_qty
+        self.occupancy_gate = occupancy_gate
+        self.occupancy_valid_sec = occupancy_valid_sec
+        # 테이블 번호 -> (occupied_seats, 수신 시각). 마지막 TABLE_OCCUPANCY
+        self.occupancy = {}
         # 테이블 번호 -> 상태. 실측 지도(active_map_id 있음)면 빈 표
         if tables is None:
             tables = {} if active_map_id() else TABLES
@@ -186,13 +204,52 @@ class Restaurant:
         used = any(self.items[i]['state'] == 'DELIVERED'
                    for o in self.orders.values() if o['visit'] == v['id'] for i in o['items'])
         self.io.log('END_USE', visit_id=v['id'], zone_id=f'T{table_id}', result=source)
-        if used:
-            t.update(state='COLLECTING', vacant_since=None)
-            self.io.submit_task(lambda tid: None, task_type='COLLECT', visit_id=v['id'], table_id=table_id)
+        # [수정 2026-12-02] occupancy_gate 가 켜져 있으면 사람 없음이 확인될
+        # 때까지 회수 요청·테이블 비우기를 미룸
+        if self.occupancy_gate and not self._empty_confirmed(table_id):
+            t['vacant_since'] = None
+            self._wait_empty(t, 'WAIT_EMPTY_COLLECT' if used else 'WAIT_EMPTY_RELEASE')
+        elif used:
+            self._submit_collect(t)
         else:
             self._free_table(t)
         self._save_table(t)
         return True, '이용해 주셔서 감사합니다.'
+
+    # [수정 2026-12-02] 식기 회수(COLLECT) 임무 요청. end_use 와 사람 없음
+    # 확인 뒤(on_table_occupancy)에서 같이 씀
+    def _submit_collect(self, t):
+        t.update(state='COLLECTING', vacant_since=None)
+        self.io.submit_task(lambda tid: None, task_type='COLLECT', visit_id=t['visit'], table_id=t['id'])
+        self._save_table(t)
+
+    # [수정 2026-12-02] 마지막 TABLE_OCCUPANCY 가 유효 시간 안의 '사람 없음'인지
+    def _empty_confirmed(self, table_id):
+        """테이블에 사람이 없다는 최근 관측이 있는지 본다.
+
+        Args:
+            table_id: 테이블 번호.
+
+        Returns:
+            마지막 관측이 occupied_seats == 0 이고 occupancy_valid_sec 이내면
+            True. 관측이 없거나 '있음'이거나 오래됐으면 False.
+        """
+        obs = self.occupancy.get(table_id)
+        return obs is not None and obs[0] == 0 and self.now - obs[1] <= self.occupancy_valid_sec
+
+    # [수정 2026-12-02] 마지막 관측 요약(기록용)
+    def _occupancy_note(self, table_id):
+        obs = self.occupancy.get(table_id)
+        if obs is None:
+            return 'no observation'
+        return f'occupied={obs[0]} age={self.now - obs[1]:.1f}'
+
+    # [수정 2026-12-02] 사람 없음 확인 대기 상태로 두고 기록
+    def _wait_empty(self, t, state):
+        t['state'] = state
+        self.io.log('WAIT_EMPTY', visit_id=t['visit'], zone_id=f"T{t['id']}", result=state,
+                    reason=self._occupancy_note(t['id']))
+        self._save_table(t)
 
     # 테이블을 다시 배정 가능(AVAILABLE)으로 돌리고 회전 시간을 기록
     def _free_table(self, t):
@@ -303,7 +360,11 @@ class Restaurant:
         if ty == 'COLLECT':
             t = self.tables.get(e['table_id'])
             if t and st == 'RETURNED' and t['state'] == 'COLLECTING':   # dishes confirmed at the return window
-                self._free_table(t)
+                # [수정 2026-12-02] occupancy_gate: 사람 없음 확인 뒤에만 비움
+                if self.occupancy_gate and not self._empty_confirmed(t['id']):
+                    self._wait_empty(t, 'WAIT_EMPTY_RELEASE')
+                else:
+                    self._free_table(t)
             return
         # 나머지(COOK, SERVE): 음식 항목 상태와 주문 상태
         it = self.items.get(e['item_id'])
@@ -384,6 +445,65 @@ class Restaurant:
         elif t['state'] == 'VACANT_CHECK':
             t.update(vacant_since=None, state='IN_USE')            # someone only stepped out for a moment
 
+    # [수정 2026-12-02] TABLE_OCCUPANCY 값 검증. central_control 이 이전
+    # 관측을 읽기 전에 먼저 부름(잘못된 table_id 로 dict 를 조회하지 않게)
+    @staticmethod
+    def check_occupancy_input(table_id, seats, occupied_seats):
+        """TABLE_OCCUPANCY 값의 타입과 범위를 검사한다.
+
+        Args:
+            table_id: 테이블 번호(int, 1~6).
+            seats: 좌석 수(int, 1 이상).
+            occupied_seats: 사람이 앉은 좌석 수(int, 0 이상).
+
+        Raises:
+            ValueError: 타입(bool·str·float·list 등)이나 범위가 잘못된 경우.
+        """
+        for name, val, lo in (('table_id', table_id, 1), ('seats', seats, 1),
+                              ('occupied_seats', occupied_seats, 0)):
+            if type(val) is not int:
+                raise ValueError(f'{name} must be int, got {val!r}')
+            if val < lo:
+                raise ValueError(f'{name} must be >= {lo}, got {val}')
+        if table_id not in OCCUPANCY_TABLE_IDS:
+            raise ValueError(f'table_id out of range: {table_id}')
+
+    # [수정 2026-12-02] AI 서버의 TABLE_OCCUPANCY(천장 카메라 착석 인원)
+    def on_table_occupancy(self, table_id, seats, occupied_seats):
+        """테이블 사람 유무 관측을 기억하고, 확인 대기 중인 테이블을 푼다.
+
+        이용 종료를 판정하지는 않는다. occupied_seats == 0 이 '사람 없음'.
+        WAIT_EMPTY_COLLECT 는 식기 회수(COLLECT)를 요청하고,
+        WAIT_EMPTY_RELEASE 는 테이블을 비운다(AVAILABLE).
+
+        Args:
+            table_id: 테이블 번호(int, 1~6).
+            seats: 좌석 수(int, 1 이상).
+            occupied_seats: 사람이 앉은 좌석 수(int, 0 이상).
+
+        Returns:
+            이 관측으로 바뀐 테이블 상태 이름. 바뀌지 않았거나 매장에 없는
+            테이블이면 None.
+
+        Raises:
+            ValueError: 타입(bool·str·float 등)이나 범위가 잘못된 경우.
+        """
+        self.check_occupancy_input(table_id, seats, occupied_seats)
+        t = self.tables.get(table_id)
+        if t is None:                                              # not configured on this map: ignore
+            return None
+        self.occupancy[table_id] = (occupied_seats, self.now)
+        if occupied_seats != 0 or t['state'] not in WAIT_EMPTY_STATES:
+            return None
+        # _free_table 이 t['visit'] 을 0 으로 비우므로 기록용으로 먼저 받아 둠
+        vid = t['visit']
+        if t['state'] == 'WAIT_EMPTY_COLLECT':
+            self._submit_collect(t)
+        else:
+            self._free_table(t)
+        self.io.log('EMPTY_CONFIRMED', visit_id=vid, zone_id=f'T{table_id}', result=t['state'])
+        return t['state']
+
     def tick(self, now):
         """업무 시각을 갱신하고 빈자리 판정이 끝난 테이블을 이용 종료한다.
 
@@ -416,8 +536,14 @@ class Restaurant:
             t = self.tables.get(int(target))
             if not t:
                 return False, 'unknown table'
-            if arg == 'AVAILABLE' and t['state'] in ('COLLECTING',) or arg == 'CLOSED' and t['state'] == 'AVAILABLE':
+            # [수정 2026-12-02] 사람 없음 확인 대기(WAIT_EMPTY_*)도 관리자가
+            # 강제로 비울 수 있음(확인이 영영 안 와 테이블이 갇히지 않게)
+            if arg == 'AVAILABLE' and t['state'] in ('COLLECTING',) + WAIT_EMPTY_STATES \
+                    or arg == 'CLOSED' and t['state'] == 'AVAILABLE':
                 if arg == 'AVAILABLE':
+                    if t['state'] in WAIT_EMPTY_STATES:
+                        self.io.log('EMPTY_OVERRIDE', visit_id=t['visit'], zone_id=f"T{t['id']}", result='ADMIN',
+                                    reason=f"{t['state']} {self._occupancy_note(t['id'])}")
                     self._free_table(t)
                 else:
                     t['state'] = 'CLOSED'
@@ -462,10 +588,16 @@ class Restaurant:
         Returns:
             테이블 전체, 최근 방문·주문 30건, 최근 알람 20건, 메뉴를 담은 dict.
         """
+        # [수정 2026-12-02] 테이블마다 마지막 TABLE_OCCUPANCY(occupied, age 초).
+        # 관측이 없으면 None
+        def occ(tid):
+            obs = self.occupancy.get(tid)
+            return None if obs is None else dict(occupied=obs[0], age=round(self.now - obs[1], 1))
         return {
             'now': self.now,
             'tables': [dict(id=t['id'], seats=t['seats'], state=t['state'], visit=t['visit'],
-                            can_end=self.can_end_use(t['id'])) for t in self.tables.values()],
+                            can_end=self.can_end_use(t['id']), occupancy=occ(t['id']))
+                       for t in self.tables.values()],
             'visits': [dict(v) for v in list(self.visits.values())[-30:]],
             'orders': [dict(id=o['id'], visit=o['visit'], table=o['table'], state=o['state'],
                             age=round(self.now - o['created'], 1),

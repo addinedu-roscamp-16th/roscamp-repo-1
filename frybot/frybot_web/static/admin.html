@@ -534,10 +534,13 @@ function renderTables(S) {
   (R.visits || []).forEach(v => { visits[v.id] = v; });
   const n = st => tables.filter(t => st.includes(t.state)).length;
   $id('tableSummary').innerHTML = '<div class="grp"><b>테이블 현황</b><span class="c">이용 가능 ' + n(['AVAILABLE']) + '</span><span class="c">안내 중 ' +
-    n(['ASSIGNED']) + '</span><span class="c">이용 중 ' + n(['IN_USE', 'VACANT_CHECK']) + '</span><span class="c">정리 대기 ' + n(['COLLECTING']) +
+    n(['ASSIGNED']) + '</span><span class="c">이용 중 ' + n(['IN_USE', 'VACANT_CHECK']) + '</span><span class="c">정리 대기 ' + n(['COLLECTING', 'WAIT_EMPTY_COLLECT', 'WAIT_EMPTY_RELEASE']) +
     '</span><span class="c">사용 중지 ' + n(['CLOSED']) + '</span></div><div class="grp mute">' + tables.length + '개 테이블 ' + tables.reduce((s, t) => s + t.seats, 0) +
     '석 · 상태 변경은 관제가 중복 배정 여부를 검사한 뒤 반영합니다</div>';
-  const cls = {AVAILABLE: 'b-mute', ASSIGNED: 'b-blue', IN_USE: 'b-ok', VACANT_CHECK: 'b-warn', COLLECTING: 'b-mute', CLOSED: 'b-bad'};
+  // [수정 2026-12-02] 사람 없음 확인 대기(WAIT_EMPTY_*): 집계는 '정리 대기', 강제 해제 버튼 표시
+  const WAIT_EMPTY = {WAIT_EMPTY_COLLECT: '회수 전', WAIT_EMPTY_RELEASE: '정리 전'};
+  const cls = {AVAILABLE: 'b-mute', ASSIGNED: 'b-blue', IN_USE: 'b-ok', VACANT_CHECK: 'b-warn', COLLECTING: 'b-mute', CLOSED: 'b-bad',
+               WAIT_EMPTY_COLLECT: 'b-warn', WAIT_EMPTY_RELEASE: 'b-warn'};
   $id('tableCards').innerHTML = tables.map(t => {
     const v = visits[t.visit], orders = (R.orders || []).filter(o => o.table === t.id && o.visit === t.visit), last = orders[orders.length - 1];
     let line1 = '비어 있음', line2 = '';
@@ -547,14 +550,19 @@ function renderTables(S) {
       line2 = last ? '주문 #' + last.id + ' ' + last.items.map(i => i.name).join(', ') + ' · ' + ko(last.state) : '주문 없음';
       if (t.state === 'VACANT_CHECK') line2 = '의자 QR로 빈자리 확인 중 · ' + line2;
     } else if (t.state === 'COLLECTING') { line1 = '이용 종료 · 식기 회수 중'; line2 = '신규 배정 대상에서 제외됨'; }
+    else if (WAIT_EMPTY[t.state]) {
+      const o = t.occupancy;
+      line1 = '이용 종료 · 빈자리 확인 대기(' + WAIT_EMPTY[t.state] + ')';
+      line2 = !o ? '카메라 관측 없음' : '마지막 관측: ' + (o.occupied === 0 ? '사람 없음' : '사람 있음 ' + o.occupied + '명') + ' · ' + o.age + '초 전';
+    }
     else if (t.state === 'CLOSED') { line1 = '사용 중지'; line2 = '신규 배정 대상에서 제외됨'; }
     // [수정 2026-11-17] UR-15: 빈 테이블 사용 중지 / 사용 재개
     const action = t.state === 'AVAILABLE' ? cmdBtn('사용 중지', 'SET_TABLE', t.id, 'CLOSED', '', t.id + '번 테이블을 배정 대상에서 뺄까요?')
       : t.state === 'CLOSED' ? cmdBtn('사용 재개', 'SET_TABLE', t.id, 'AVAILABLE', 'primary')
-      : t.state === 'COLLECTING' ? cmdBtn('정리 완료 → 이용 가능', 'SET_TABLE', t.id, 'AVAILABLE', 'primary', t.id + '번 테이블을 이용 가능으로 바꿀까요?')
+      : (t.state === 'COLLECTING' || WAIT_EMPTY[t.state]) ? cmdBtn('정리 완료 → 이용 가능', 'SET_TABLE', t.id, 'AVAILABLE', 'primary', t.id + '번 테이블을 이용 가능으로 바꿀까요?')
       : (t.state === 'IN_USE' || t.state === 'VACANT_CHECK') ? cmdBtn('이용 종료', 'END_USE', t.id, '', '', t.id + '번 테이블 이용을 종료할까요?') : '';
-    return '<div class="tcard' + (t.state === 'COLLECTING' ? ' wait' : '') + '"><div class="r1"><b>' + t.id + '번</b><span class="mute small">' + t.seats +
-      '인석</span><span class="badge ' + (cls[t.state] || 'b-mute') + '">' + (TABLE_KO[t.state] || t.state) + '</span></div><div>' + esc(line1) +
+    return '<div class="tcard' + (t.state === 'COLLECTING' || WAIT_EMPTY[t.state] ? ' wait' : '') + '"><div class="r1"><b>' + t.id + '번</b><span class="mute small">' + t.seats +
+      '인석</span><span class="badge ' + (cls[t.state] || 'b-mute') + '">' + (WAIT_EMPTY[t.state] ? '확인 대기(' + WAIT_EMPTY[t.state] + ')' : TABLE_KO[t.state] || t.state) + '</span></div><div>' + esc(line1) +
       '</div><div class="l2">' + esc(line2) + '</div>' + action + '</div>';
   }).join('') || '<div class="empty">테이블 정보를 받지 못했습니다.</div>';
 
