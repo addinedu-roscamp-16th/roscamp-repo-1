@@ -24,7 +24,7 @@ const MENU_COOK: Record<number, CookType> = { 1: 'FRY', 2: 'WOK' }
 
 /** A2 테이블 · 주문 · 조리 */
 export function TablesOrders() {
-  const { ov, hasData } = useAdmin()
+  const { ov, hasData, connected } = useAdmin()
   const offline = !hasData
   const count = (st: TableStatus) => ov.tables.filter((t) => t.status === st).length
   const seats = ov.tables.reduce((n, t) => n + t.seats, 0)
@@ -81,7 +81,7 @@ export function TablesOrders() {
           <PickupCard ov={ov} offline={offline} />
         </div>
       </main>
-      <OrdersPanel ov={ov} />
+      <OrdersPanel ov={ov} connected={hasData && connected} />
     </div>
   )
 }
@@ -266,8 +266,10 @@ function PickupCard({ ov, offline }: { ov: AdminOverview; offline: boolean }) {
   )
 }
 
-function OrdersPanel({ ov }: { ov: AdminOverview }) {
+function OrdersPanel({ ov, connected }: { ov: AdminOverview; connected: boolean }) {
   const [done, setDone] = useState(false)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const selected = ov.orders.find((order) => order.order_id === selectedId)
   const list = ov.orders
     .filter((o) =>
       done ? o.status === 'COMPLETED' || o.status === 'CANCELED' : o.status !== 'COMPLETED' && o.status !== 'CANCELED',
@@ -294,6 +296,22 @@ function OrdersPanel({ ov }: { ov: AdminOverview }) {
           </span>
         ))}
       </div>
+      {selectedId !== null && (
+        <section aria-label="선택한 주문" className={s.orderCard}>
+          <div className={s.cardHead}>
+            <b>주문 {selectedId}</b>
+            <button type="button" onClick={() => setSelectedId(null)}>닫기</button>
+          </div>
+          {selected && (
+            <>
+              <div>{selected.table_id}번 테이블 · {orderText(selected)}</div>
+              <div>{itemsText(selected)}</div>
+            </>
+          )}
+          {!connected && <div role="status">관리자 현황을 갱신하지 못했어요</div>}
+          {connected && !selected && <div role="status">선택한 주문을 현재 현황에서 찾을 수 없어요</div>}
+        </section>
+      )}
       <ul className={s.orderList}>
         {list.length === 0 && (
           <li className={s.muted}>{done ? '최근 30분 동안 끝난 주문이 없어요' : '진행 중인 주문이 없어요'}</li>
@@ -301,7 +319,10 @@ function OrdersPanel({ ov }: { ov: AdminOverview }) {
         {list.map((o) => (
           <li key={o.order_id} className={s.orderCard}>
             <div className={s.cardHead}>
-              <b style={{ fontSize: 16 }}>{o.order_id}</b>
+              <button type="button" aria-label={`주문 ${o.order_id} 상세`}
+                aria-pressed={selectedId === o.order_id} onClick={() => setSelectedId(o.order_id)}>
+                {o.order_id}
+              </button>
               <span className={s.small} style={{ fontSize: 13 }}>
                 {o.table_id}번
               </span>

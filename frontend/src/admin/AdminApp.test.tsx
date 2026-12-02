@@ -89,6 +89,22 @@ describe('A1 통합 관제', () => {
 })
 
 describe('A2 테이블 · 주문', () => {
+  it('주문을 선택하고 최신 현황에서 사라지면 안내한다', async () => {
+    const { sim, refresh } = setup('/admin/tables')
+    const order = sim.overview().orders.find((o) => o.status !== 'COMPLETED' && o.status !== 'CANCELED')!
+    await userEvent.setup().click(await screen.findByRole('button', { name: `주문 ${order.order_id} 상세` }))
+    const detail = screen.getByRole('region', { name: '선택한 주문' })
+    expect(within(detail).getByText(`주문 ${order.order_id}`)).toBeInTheDocument()
+    expect(within(detail).getByText(new RegExp(`^${order.table_id}번 테이블`))).toBeInTheDocument()
+
+    const overview = sim.overview()
+    vi.spyOn(sim, 'overview').mockReturnValue({ ...overview, orders: [] })
+    refresh()
+    expect(within(detail).getByRole('status')).toHaveTextContent('선택한 주문을 현재 현황에서 찾을 수 없어요')
+    await userEvent.setup().click(within(detail).getByRole('button', { name: '닫기' }))
+    expect(screen.queryByRole('region', { name: '선택한 주문' })).not.toBeInTheDocument()
+  })
+
   it('정리 대기 테이블은 "정리 완료 → 이용 가능"으로 바로 바꾼다', async () => {
     const { sim, refresh } = setup('/admin/tables')
     // 정리 대기 테이블 하나 만들기
