@@ -62,8 +62,9 @@ export class Viewer {
   }
 
   // base: URDF 가 있는 폴더 URL (메시 상대 경로 기준)
-  async load(urdfUrl, base, view) {
-    const xml = new DOMParser().parseFromString(await (await fetch(urdfUrl)).text(), 'application/xml');
+  async load(urdfUrl, base, view, ver = '') {           // ver: 장면 내용 해시 → 바뀌면 URL 이 달라져 예전 캐시를 안 씀
+    const q = ver ? `?v=${ver}` : '';
+    const xml = new DOMParser().parseFromString(await (await fetch(urdfUrl + q)).text(), 'application/xml');
     const robot = xml.querySelector('robot');
     const namedMat = {};
     robot.querySelectorAll(':scope > material').forEach(m => {
@@ -89,13 +90,14 @@ export class Viewer {
         } else if (sph) vo.add(new THREE.Mesh(new THREE.SphereGeometry(+sph.getAttribute('radius'), 32, 16), mat));
         else if (msh) {
           const sc = nums(msh.getAttribute('scale'), [1, 1, 1]);
-          const url = base + msh.getAttribute('filename').replace(/^file:\/\//, '');
+          const url = base + msh.getAttribute('filename').replace(/^file:\/\//, '') + q;
           waits.push(loadSTL(url).then(geom => { const m = new THREE.Mesh(geom, mat); m.scale.set(...sc); vo.add(m); }).catch(() => {}));
         }
       });
       links[g.name] = g;
     });
     this.joints = {};
+    this.links = links; this.moved = {};
     jointsXml.forEach(j => {
       const parent = links[j.querySelector('parent').getAttribute('link')], child = links[j.querySelector('child').getAttribute('link')];
       if (!parent || !child) return;
@@ -117,6 +119,24 @@ export class Viewer {
     this.controls.target.set(...v.target);
     this.camera.position.set(...v.eye);
     this.resize();
+  }
+
+  // 움직이는 물체 (예: 주걱): 링크를 맵 좌표 [x, y, z, 롤, 피치, 요] 에 둠 (원래 붙은 곳에서 떼어 냄)
+  setObject(name, v) {
+    const l = this.links && this.links[name]; if (!l || !this.root) return;
+    this.moved = this.moved || {};
+    if (!this.moved[name]) this.moved[name] = { parent: l.parent, pos: l.position.clone(), quat: l.quaternion.clone() };
+    if (l.parent !== this.root) this.root.add(l);
+    l.position.set(v[0], v[1], v[2]);
+    l.rotation.copy(new THREE.Euler(v[3], v[4], v[5], 'ZYX'));
+  }
+
+  // 움직인 물체를 원래 자리로
+  resetObjects(keep = []) {
+    Object.entries(this.moved || {}).forEach(([n, o]) => {
+      if (keep.includes(n)) return;
+      const l = this.links[n]; o.parent.add(l); l.position.copy(o.pos); l.quaternion.copy(o.quat); delete this.moved[n];
+    });
   }
 
   // values: {관절이름: 라디안}

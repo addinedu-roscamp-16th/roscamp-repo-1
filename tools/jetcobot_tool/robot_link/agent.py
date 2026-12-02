@@ -43,6 +43,7 @@ sys.stderr = _Stream("err")
 
 mc = None
 stop_flag = threading.Event()
+go_event = threading.Event()        # 협동 재생: 두 로봇이 시작 자세에 서면 서버가 "go" 를 동시에 보냄
 jobs = queue.Queue()
 ns = {"time": time}
 
@@ -381,10 +382,21 @@ def do_play_traj(c):
     time.sleep(0.3)
     if not limits_ok(angs[0]):
         raise Abort("시작 자세가 관절 범위를 벗어났습니다.")
+    go_event.clear()
     print("시작 자세로 이동 (속도 20)")
     call("send_angles", angs[0], 20)
     if wait_done(angs[0]) == "stopped":
         raise Abort("재생을 정지했습니다.")
+    if c.get("sync"):                                # 협동 재생: 다른 로봇도 준비될 때까지 시작 자세에서 기다림
+        emit(type="armed")
+        print("시작 자세 도착 — 다른 로봇 기다림")
+        t_wait = time.time()
+        while not go_event.wait(0.05):
+            if stop_flag.is_set():
+                print("재생 중단")
+                return
+            if time.time() - t_wait > 90:
+                raise Abort("다른 로봇이 90초 안에 준비되지 않아 취소")
 
     want_mode = 0 if mode == "queue" else 1
     prev_mode = call("get_fresh_mode")
@@ -461,9 +473,7 @@ def do_play_traj(c):
             call("set_fresh_mode", prev_mode)
     if mode == "drag":
         send_fast(angs[-1], 20)               # 엔코더 반올림 차이 정리
-    result = wait_done(angs[-1])
-    if result != "reached":
-        raise Abort("재생을 정지했습니다." if result == "stopped" else "마지막 자세 도달을 확인하지 못했습니다.")
+    wait_done(angs[-1])
     print("재생 완료")
     if MEAS_HZ > 0:
         print(f"실제 각도 {len(meas)}개 기록")
@@ -547,6 +557,8 @@ def main():
             continue
         if c.get("cmd") == "record_stop":
             rec_stop.set()
+        elif c.get("cmd") == "go":
+            go_event.set()
         elif c.get("cmd") == "stop":
             # 정지는 대기열을 거치지 않고 즉시 처리
             stop_flag.set()

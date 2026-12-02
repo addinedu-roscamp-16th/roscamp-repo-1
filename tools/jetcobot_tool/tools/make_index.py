@@ -14,7 +14,7 @@ INTRO = """# 젯코봇 동작 공유
 동작 파일 하나 = `motions/` 안의 JSON 하나. 형식은 ROS2 `trajectory_msgs/JointTrajectory` 구조
 (`joint_names`, `points[].positions` 라디안, `points[].time_from_start`) + 이름·로봇·상태 같은 정보.
 
-**가장 쉬운 방법: `동작플레이어.sh` (처음 한 번 우클릭 → 프로그램으로 실행, 다음부터 바탕화면 아이콘)**
+**가장 쉬운 방법: `젯코봇도구.sh` (처음 한 번 우클릭 → 프로그램으로 실행, 다음부터 바탕화면 아이콘)**
 → 브라우저에 목록·그래프, 버튼으로 RViz 재생 / 실제 로봇 재생 / 정지 / 손으로 따기.
 실제 로봇은 이 PC 에서 SSH 로 움직임 (로봇에 설치할 것 없음). 팀 공용 키 `jetcobot-team.key` 를 다운로드 폴더에 두면 자동 인식.
 

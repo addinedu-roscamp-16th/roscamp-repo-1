@@ -75,6 +75,25 @@ def main():
                 .replace("X: 0.05\n        Y: 0\n        Z: 0.18", f"X: {focal[0]}\n        Y: {focal[1]}\n        Z: {focal[2]}"))
     rviz_path = os.path.join("/tmp", f"motion_share_{os.getpid()}.rviz")
     open(rviz_path, "w", encoding="utf-8").write(rviz_cfg)
+    # 움직이는 물체 (동작 하나 + "objects"): 고정 관절을 world 기준 x·y·z·요·피치·롤 관절 6개로 바꿔서 /joint_states 로 움직임
+    objs = {}
+    if len(motions) == 1 and scene != "robot":
+        import re
+        for ob, track in (motions[0][0].get("objects") or {}).items():
+            m_ = re.search(r'<joint name="[^"]*"[^>]*type="fixed"[^>]*>(?:(?!</joint>).)*<child link="%s"\s*/>.*?</joint>' % re.escape(ob), urdf, re.S)
+            if not m_ or not track:
+                continue
+            ch, par = [], "world"
+            for k, (kind, ax, nm) in enumerate([("prismatic", "1 0 0", "px"), ("prismatic", "0 1 0", "py"), ("prismatic", "0 0 1", "pz"),
+                                                ("continuous", "0 0 1", "yaw"), ("continuous", "0 1 0", "pitch"), ("continuous", "1 0 0", "roll")]):
+                child = ob if k == 5 else f"{ob}__{nm}"
+                if k < 5:
+                    ch.append(f'<link name="{child}"/>')
+                lim = '<limit lower="-5" upper="5" effort="1" velocity="10"/>' if kind == "prismatic" else ""
+                ch.append(f'<joint name="obj_{ob}_{nm}" type="{kind}"><parent link="{par}"/><child link="{child}"/><axis xyz="{ax}"/>{lim}</joint>')
+                par = child
+            urdf = urdf[:m_.start()] + "".join(ch) + urdf[m_.end():]
+            objs[ob] = track                                  # [[시간, x, y, z, 롤, 피치, 요], ...]
     params = os.path.join("/tmp", f"motion_share_rsp_{os.getpid()}.yaml")
     with open(params, "w") as f:
         json.dump({"robot_state_publisher": {"ros__parameters": {"robot_description": urdf}}}, f)
@@ -102,11 +121,57 @@ def main():
         others = [j for m, js in all_joints.items() if m != mount for j in js]
         rest = (others, [0.0] * len(others))
 
+    # 협동 동작(동작 하나 + "partner"): 다른 로봇 자리도 같은 시간 궤적으로 움직임 (미리보기 전용)
+    partner = None
+    pa = motions[0][0].get("partner") if len(motions) == 1 and scene != "robot" else None
+    if isinstance(pa, dict) and pa.get("mount") in all_joints and pa.get("mount") != mount:
+        ppts = [((p["time_from_start"]["sec"] + p["time_from_start"]["nanosec"] * 1e-9) if isinstance(p["time_from_start"], dict)
+                 else float(p["time_from_start"]), p["positions"]) for p in pa.get("points", [])]
+        if ppts:
+            partner = (all_joints[pa["mount"]], ppts)
+            others = [j for m, js in all_joints.items() if m not in (mount, pa["mount"]) for j in js]
+            rest = (others, [0.0] * len(others))
+    ptime = [0.0]
+
+    def partner_pos():
+        pts = partner[1]
+        t = ptime[0]
+        if t <= pts[0][0]:
+            return pts[0][1]
+        if t >= pts[-1][0]:
+            return pts[-1][1]
+        lo, hi = 0, len(pts) - 1
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            lo, hi = (mid, hi) if pts[mid][0] <= t else (lo, mid)
+        f = (t - pts[lo][0]) / max(pts[hi][0] - pts[lo][0], 1e-6)
+        return [x + (y - x) * f for x, y in zip(pts[lo][1], pts[hi][1])]
+
     def send(pos):
         msg = JointState()
         msg.header.stamp = node.get_clock().now().to_msg()
-        msg.name, msg.position = list(names) + rest[0], list(pos) + rest[1]
+        nm, ps = list(names) + rest[0], [float(x) for x in pos] + list(rest[1])
+        if partner:
+            nm += list(partner[0])
+            ps += [float(x) for x in partner_pos()]
+        for ob, tr in objs.items():
+            nm += [f"obj_{ob}_{n}" for n in ("px", "py", "pz", "roll", "pitch", "yaw")]
+            ps += [float(x) for x in track_at(tr)]
+        msg.name, msg.position = nm, ps
         pub.publish(msg)
+
+    def track_at(tr):
+        t = ptime[0]
+        if t <= tr[0][0]:
+            return tr[0][1:]
+        if t >= tr[-1][0]:
+            return tr[-1][1:]
+        lo, hi = 0, len(tr) - 1
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            lo, hi = (mid, hi) if tr[mid][0] <= t else (lo, mid)
+        f = (t - tr[lo][0]) / max(tr[hi][0] - tr[lo][0], 1e-6)
+        return [x + (y - x) * f for x, y in zip(tr[lo][1:], tr[hi][1:])]
 
     def alive():
         return a.no_rviz or procs[-1].poll() is None
@@ -123,6 +188,7 @@ def main():
                 t0, i = time.time(), 0
                 while alive():
                     t = (time.time() - t0) * a.rate
+                    ptime[0] = t
                     while i + 1 < len(pts) and pts[i + 1][0] <= t:
                         i += 1
                     if i + 1 >= len(pts):
@@ -139,8 +205,11 @@ def main():
                     send(motions[-1][1][-1][1])
                     time.sleep(0.2)
                 break
-    except (KeyboardInterrupt, Exception):
+    except KeyboardInterrupt:
         pass
+    except Exception:
+        import traceback
+        traceback.print_exc()
     finally:
         for p in procs:
             p.terminate()
