@@ -750,7 +750,7 @@ class H(BaseHTTPRequestHandler):
             speed = int(hint.get("speed", 80) if preset else c.get("speed") or hint.get("speed", 80))
             R.play_result = ""
             R.busy = "시작 자세로 이동 중"
-            rate = 1.0 if preset else min(1.5, float(c.get("rate", 1.0)))   # 실제 로봇은 1.5배까지 (2배 등은 미리보기 전용, 2026-12-02 1.5배 시험 허용)
+            rate = 1.0 if preset else min(2.0, float(c.get("rate", 1.0)))   # 실제 로봇은 2배까지 (4배는 미리보기 전용, 2026-12-02 사용자 요청으로 2배 허용)
             R.play_rate = rate
             R.send(cmd="play_traj", points=pts_all, speed=speed, mode="lead", lead=float(hint.get("lead", 0.12)),
                        hz=30, rate=rate, repeat=1)
@@ -775,7 +775,7 @@ class H(BaseHTTPRequestHandler):
                 raise RuntimeError("한 로봇이 아직 다른 일을 하고 있습니다.")
             hint = m.get("play_hint", {})
             speed = int(c.get("speed") or hint.get("speed", 80))
-            rate = min(1.5, float(c.get("rate", 1.0)))
+            rate = min(2.0, float(c.get("rate", 1.0)))
             for r, p in rs:
                 r.armed, r.failed, r.busy, r.play_result = False, False, "협동 재생", ""
                 r.send(cmd="play_traj", points=p, speed=speed, mode="lead", lead=float(hint.get("lead", 0.12)),

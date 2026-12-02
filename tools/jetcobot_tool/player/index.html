@@ -231,9 +231,9 @@
           <option value="0.25">0.25배 (아주 천천히)</option>
           <option value="0.5">0.5배</option>
           <option value="0.75">0.75배</option>
-          <option value="1">1배 (원래 속도)</option>
-          <option value="1.5">1.5배 (실제 로봇 최대)</option>
-          <option value="2" selected>2배 (미리보기만)</option>
+          <option value="1" selected>1배 (원래 속도)</option>
+          <option value="1.5">1.5배</option>
+          <option value="2">2배 (실제 로봇 최대)</option>
           <option value="4">4배 (미리보기만)</option>
         </select></label>
       <label>RViz 맵
@@ -503,8 +503,8 @@ $('bwok').onclick = async () => {
 $('breal').onclick = () => {
   const l = playList(); if (!l.length) return;
   const names = motions.filter(m => l.includes(m.file)).map(m => m.name).join('\n');
-  const rr = +$('rate').value > 1.5 ? 1 : +$('rate').value;   // 실제 로봇은 1.5배까지. 미리보기 전용 속도(2배·4배, 기본 2배)를 골라 두면 1배로
-  const over = +$('rate').value > 1.5 ? `\n(2배 이상은 미리보기 전용 — 로봇은 1배로)` : '';
+  const rr = +$('rate').value > 2 ? 1 : +$('rate').value;   // 실제 로봇은 2배까지(2026-12-02). 미리보기 전용 4배를 골라 두면 1배로
+  const over = +$('rate').value > 2 ? `\n(4배는 미리보기 전용 — 로봇은 1배로)` : (rr > 1 ? `\n⚠ ${rr}배속: 모터가 따라가지 못하면 동작이 어긋날 수 있어요` : '');
   if (confirm(`실제 로봇으로 재생합니다 (×${rr})${over}\n\n${names}\n\n주변을 비웠나요?`))
     api('/api/robot/play', {files: l, rate: rr});
 };
@@ -525,8 +525,8 @@ $('bcoop').onclick = () => {
   const m = motions.find(x => x.file === l[0]); if (!m || !m.partner) return;
   const h1 = $('coop1').value, h2 = $('coop2').value;
   if (h1 === h2) return alert('로봇1·로봇2 자리에 서로 다른 로봇을 고르세요.');
-  const rr = +$('rate').value > 1.5 ? 1 : +$('rate').value;
-  if (confirm(`두 로봇을 같이 재생합니다 (×${rr})\n\n${m.name}\n로봇1 자리 = ${h1}\n로봇2 자리 = ${h2}\n\n두 로봇이 먼저 시작 자세로 천천히 움직인 뒤 같이 출발합니다.\n두 팔 주변을 비웠나요? (Esc = 둘 다 정지)`))
+  const rr = +$('rate').value > 2 ? 1 : +$('rate').value;
+  if (confirm(`두 로봇을 같이 재생합니다 (×${rr})${rr > 1 ? ' ⚠ 빠른 재생' : ''}\n\n${m.name}\n로봇1 자리 = ${h1}\n로봇2 자리 = ${h2}\n\n두 로봇이 먼저 시작 자세로 천천히 움직인 뒤 같이 출발합니다.\n두 팔 주변을 비웠나요? (Esc = 둘 다 정지)`))
     api('/api/robot/play_coop', {file: l[0], rate: rr, hosts: {robot1: h1, robot2: h2}});
 };
 const termHist = JSON.parse(localStorage.getItem('termHist') || '[]'); let termIdx = termHist.length;
