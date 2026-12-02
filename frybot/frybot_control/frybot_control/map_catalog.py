@@ -22,7 +22,6 @@ PROTO_LABEL = '가상 매장 도면 · proto'  # 지도 목록에 보일 이름
 # 예전에는 FRYBOT_MAP_ID 가 없으면 조용히 가상 매장 도면(proto)으로 떴음.
 # 오프라인 도구(fleet_bench, replay_run, pytest)는 active_map_id
 # 로 빈 값을 proto 로 읽는 지금 동작을 그대로 씀
-# [수정 2026-11-20] 위 줄에서 지운 selected_map_id 를 뺌
 def require_map_id(node_name: str) -> str:
     """ROS 노드가 쓸 지도 이름을 돌려준다. 없으면 노드를 멈춘다.
 

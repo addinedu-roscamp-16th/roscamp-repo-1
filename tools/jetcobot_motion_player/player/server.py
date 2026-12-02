@@ -95,6 +95,7 @@ def find_team_key():
 class Robot:
     def __init__(self):
         self.proc, self.host, self.ready, self.connected = None, "", False, False
+        self.play_result = ""
         self.busy, self.angles, self.rec_name, self.rec_meta = "", None, None, {}
         self.coords, self.state_t, self.grip = None, 0.0, None
         self.lock = threading.Lock()
@@ -161,7 +162,11 @@ class Robot:
                             pass
             elif t == "state":
                 self.angles, self.coords, self.state_t = m.get("angles"), m.get("coords"), time.time()
+            elif t == "play_phase":
+                self.busy = "웍질 재생 중" if m.get("phase") == "playing" else "시작 자세로 이동 중"
             elif t == "done":
+                if m["cmd"] == "play_traj":
+                    self.play_result = "재생 완료" if m["ok"] else "정지됨" if (m.get("error") or "").strip() == "재생을 정지했습니다." else "재생 실패"
                 if m["cmd"] == "connect":
                     self.connected = bool(m["ok"])
                     log("● 로봇 연결됨" if m["ok"] else "로봇 연결 실패", "ok" if m["ok"] else "err")
@@ -426,7 +431,7 @@ class H(BaseHTTPRequestHandler):
             with LOG_LOCK:
                 lg = [x for x in LOG if x[0] >= since]
             self._json({"robot": {"host": ROBOT.host, "link": bool(ROBOT.proc and ROBOT.proc.poll() is None),
-                                  "connected": ROBOT.connected, "busy": ROBOT.busy, "angles": ROBOT.angles,
+                                  "connected": ROBOT.connected, "busy": ROBOT.busy, "play_result": ROBOT.play_result, "angles": ROBOT.angles,
                                   "recording": ROBOT.rec_name is not None, "coords": ROBOT.coords,
                                   "state_t": ROBOT.state_t, "grip": ROBOT.grip,
                                   "front": front_pose(ROBOT.host) if ROBOT.host else None},
@@ -566,7 +571,12 @@ class H(BaseHTTPRequestHandler):
         elif path == "/api/robot/play":
             if not ROBOT.connected:
                 raise RuntimeError("먼저 로봇을 연결하세요.")
-            items = c["files"]
+            if ROBOT.busy:
+                raise RuntimeError("로봇이 다른 작업을 실행 중입니다.")
+            preset = c.get("preset") == "robot2_wok"
+            if preset and ROBOT.host != "jetcobot_aab4":
+                raise RuntimeError("로봇2를 연결하세요.")
+            items = ["2_로봇2_크랭크_웍질_1.2초x5.json"] if preset else c["files"]
             pts_all = []
             for f in items:                                     # 여러 동작은 시간을 이어 붙여 한 번에
                 m, pts = ml.load(mfile(f))
@@ -576,10 +586,11 @@ class H(BaseHTTPRequestHandler):
                     pts_all.append([off - 0.5] + pts_all[-1][1:])   # 0.5초 머무름 후 다음 동작 첫 자세로 1초
                 pts_all += [[round(p[0] + off + (0.5 if off else 0), 4)] + p[1:] for p in pts]
                 hint = m.get("play_hint", {})
-            speed = int(c.get("speed") or hint.get("speed", 80))
-            ROBOT.busy = "재생 중"
+            speed = int(hint.get("speed", 80) if preset else c.get("speed") or hint.get("speed", 80))
+            ROBOT.play_result = ""
+            ROBOT.busy = "시작 자세로 이동 중"
             ROBOT.send(cmd="play_traj", points=pts_all, speed=speed, mode="lead", lead=float(hint.get("lead", 0.12)),
-                       hz=30, rate=float(c.get("rate", 1.0)), repeat=1)
+                       hz=30, rate=1.0 if preset else float(c.get("rate", 1.0)), repeat=1)
             log(f"{who}▶ 실제 로봇 재생: {', '.join(items)} (속도 {speed}, ×{c.get('rate', 1.0)})", "send")
         elif path == "/api/robot/record_start":
             if not ROBOT.connected:

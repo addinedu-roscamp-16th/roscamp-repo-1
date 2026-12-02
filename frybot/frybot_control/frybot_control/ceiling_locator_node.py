@@ -54,7 +54,9 @@ class CeilingLocator(Node):
         super().__init__('ceiling_locator')
         p = self.declare_parameter
         self.map_id = require_map_id('ceiling_locator')
-        self.device = p('device', '/dev/video0').value
+        # [수정 2026-12-01] 작업 지시 24 F5: 기본 장치를 천장 카메라 by-id
+        # 경로로(예전 /dev/video0 은 이 PC 의 내장 웹캠)
+        self.device = p('device', cv.CEILING_DEVICE).value
         self.latest = p('latest_file', '~/.frybot/ceiling/latest.jpg').value
         self.latest_age = float(p('latest_max_age', 2.0).value)
         self.store = p('store_dir', '~/.frybot/ceiling').value

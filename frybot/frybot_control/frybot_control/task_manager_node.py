@@ -40,8 +40,10 @@ class TaskManager(Node, FleetIO):
         require_map_id('task_manager')
         p = self.declare_parameter
         # [수정 2026-11-18] P1: 노드 기본값을 실기기 값으로(robot_ids 는
-        # real.launch.py 의 등록 없음 기본과 같은 pinky1, use_standby 끔,
-        # auto_home 켬). 시뮬 런치가 예전 값을 명시함. FleetCore 기본값은
+        # real.launch.py 의 등록 없음 기본과 같은 pinky1, use_standby 끔).
+        # 시뮬 런치가 예전 값을 명시함. [수정 2026-12-01] 작업 지시 24 C: 주석
+        # 정정: auto_home 노드 기본은
+        # 켬이지만 real.launch.py 가 T-48 부터 false 를 넘김. FleetCore 기본값은
         # 그대로(오프라인 도구가 씀)
         self.robot_ids = p('robot_ids', ['pinky1']).value  # 관제할 AMR 이름
         self.core = FleetCore(self, robot_ids=self.robot_ids, scheduler=p('scheduler', 'min_cost_eta_rh').value,
@@ -52,7 +54,10 @@ class TaskManager(Node, FleetIO):
                               route_retries=p('route_retries', 2).value,
                               # [수정 2026-11-17] 기동 후 출발 노드 자동 이동
                               # (실측 지도에서만 동작)
-                              # [수정 2026-11-18] P1: 기본 켬(실기기 값)
+                              # [수정 2026-11-18] P1: 기본 켬
+                              # [수정 2026-12-01] 작업 지시 24 C: 주석 정정:
+                              # 실기기는 real.launch.py
+                              # 기본 false(T-48)
                               auto_home=p('auto_home', True).value,
                               # [수정 2026-11-18] W6: 계획의 구간 지연(초)
                               plan_overhead=p('plan_overhead', 0.0).value,
@@ -61,7 +66,13 @@ class TaskManager(Node, FleetIO):
                               serving_robots=[
                                   s.strip() for s in
                                   p('serving_robots', '').value.split(',')
-                                  if s.strip()])
+                                  if s.strip()],
+                              # [수정 2026-12-01] 실측 지도에서도 COOK 을
+                              # 받음(매장 시뮬만 켬, 기본 거절)
+                              cooking=p('cooking', False).value,
+                              # [수정 2026-12-01] 작업 지시 20: 볶음밥을
+                              # 양팔 조리 셀 공정으로(기본 예전 공정)
+                              cook_cell=p('cook_cell', False).value)
         self.session = f'{int(time.time()):x}'       # tells the robots when the Task Manager has been restarted
         # 로봇마다 경로 실행 액션 클라이언트(/<robot>/navigate_route)
         self.nav = {r: ActionClient(self, NavigateRoute, f'/{r}/navigate_route') for r in self.robot_ids}
@@ -71,7 +82,10 @@ class TaskManager(Node, FleetIO):
         self.arm = {r: ActionClient(self, ArmJob, f'/{r}/arm_job')
                     for r in self.robot_ids}
         cook = ActionClient(self, ArmJob, '/frybot_arm/arm_job')
-        self.arm.update({a: cook for a in ('cook_arm_a', 'cook_arm_b')})
+        # [수정 2026-12-01] 작업 지시 20: 양팔 셀 작업(arm_id cook_cell)도
+        # 같은 Master 로
+        self.arm.update({a: cook for a in ('cook_arm_a', 'cook_arm_b',
+                                           'cook_cell')})
         self.nav_goal = {}  # 로봇 -> (plan_version, 수락된 목표 핸들)
         self.nav_sent, self.nav_void = {}, set()     # newest plan version sent per robot / goals canceled before acceptance
         self.arm_goal = {}  # 팔 이름 -> 진행 중인 팔 작업 목표 핸들
@@ -189,7 +203,8 @@ class TaskManager(Node, FleetIO):
         """진행 중인 팔 작업을 취소한다(FleetIO). 수락 전이면 아무것도 안 한다.
 
         Args:
-            arm_id: 팔 이름(로봇 이름 또는 cook_arm_a, cook_arm_b).
+            arm_id: 팔 이름(로봇 이름 또는 cook_arm_a, cook_arm_b,
+                cook_cell. [수정 2026-12-01] 작업 지시 24 C: 주석 정정).
         """
         gh = self.arm_goal.pop(arm_id, None)
         if gh is not None:
@@ -208,7 +223,9 @@ class TaskManager(Node, FleetIO):
     def arm_job(self, arm_id, task_id, job, duration, params):
         """팔 작업을 ArmJob 목표로 보낸다(FleetIO).
 
-        서빙 팔은 /<robot>/arm_job, 조리 팔 둘은 /frybot_arm/arm_job 으로 간다.
+        서빙 팔은 /<robot>/arm_job, 조리 팔(cook_arm_a/b)과 양팔 셀
+        작업(cook_cell)은 /frybot_arm/arm_job 으로 간다([수정 2026-12-01] 작업
+        지시 24 C: 주석 정정).
         거절·결과는 코어의 on_arm_result 로 알린다.
 
         Args:

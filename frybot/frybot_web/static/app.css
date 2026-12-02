@@ -12,11 +12,8 @@ table{border-collapse:collapse;width:100%;font-size:13px}th,td{border-bottom:1px
 /* 상태 꼬리표(.tag, .t-ok 등) */
 th{color:var(--mute);font-weight:600}.tag{display:inline-block;border-radius:999px;padding:1px 9px;font-size:12px;font-weight:700;background:#eee}
 .t-ok{background:#dcfce7;color:var(--ok)}.t-warn{background:#fef3c7;color:var(--warn)}.t-bad{background:#fee2e2;color:var(--bad)}.t-blue{background:#dbeafe;color:var(--blue)}
-/* [수정 2026-11-20] 삭제: .big, .center — 쓰는 곳 없음 */
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .qty{display:flex;align-items:center;gap:10px}.qty b{min-width:24px;text-align:center;font-size:18px}
 select{font:inherit;padding:6px;border-radius:8px;border:1px solid var(--line)}canvas{width:100%;height:auto;display:block;background:#fff;border-radius:8px}
 #msg{min-height:24px;font-weight:700}
 
-/* [수정 2026-11-17] 옛 관리자 화면용 .admin-grid, #mapStations,
-   .map-stations 삭제. 관리자 화면은 admin.css 를 씀 */

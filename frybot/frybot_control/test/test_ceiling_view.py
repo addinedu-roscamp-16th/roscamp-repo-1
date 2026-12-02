@@ -4,6 +4,7 @@
 """
 import cv2
 import numpy as np
+import pytest
 
 from frybot_control import ceiling_view as cv
 from frybot_control.map_catalog import profile
@@ -103,3 +104,20 @@ def test_update_reference_keeps_robot_spot():
     out = cv.update_reference(ref, new, keep)
     assert (out[keep > 0] == ref[keep > 0]).all()
     assert (out[keep == 0] == new[keep == 0]).all()
+
+
+# [수정 2026-12-01] 작업 지시 24 F5: 천장 카메라가 아닌 장치로는 판정 안 함
+def test_grab_refuses_internal_webcam(monkeypatch):
+    """장치 이름이 내장 웹캠(HD Webcam)이면 열지 않고 CameraFailError."""
+    opened = []
+    monkeypatch.setattr(cv, 'device_name', lambda d: 'HD Webcam: HD Webcam')
+    monkeypatch.setattr(cv.cv2, 'VideoCapture',
+                        lambda *a, **k: opened.append(a) or None)
+    with pytest.raises(cv.CameraFailError, match='천장 카메라가 아님'):
+        cv.grab('/dev/video0')
+    assert not opened
+
+
+def test_default_device_is_by_id_path():
+    """기본 장치는 /dev/videoN 이 아니라 바뀌지 않는 by-id 경로."""
+    assert cv.CEILING_DEVICE.startswith('/dev/v4l/by-id/')

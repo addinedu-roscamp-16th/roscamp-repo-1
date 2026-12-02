@@ -76,13 +76,16 @@ class FakeArmClient:
         return _Done(child)
 
 
-def _ctrl(arm, pose='REST'):
+# [수정 2026-12-01] link: 실물 팔 자세 연동(serving_arm:=real). 팔 액션
+# 클라이언트가 늘 있게 되어 연동 여부를 arm_link 로 가림
+def _ctrl(arm, pose='REST', link=True):
     """경로 실행과 팔 연동에 필요한 것만 채운 MobileController."""
     c = mcm.MobileController.__new__(mcm.MobileController)
     log = _Log()
     c.get_logger = lambda: log
     c.rid, c.home_node = 'pinky1', 'H1'
-    c.arm_cli, c.arm_pose, c.arm_state = arm, pose, 'IDLE'
+    c.arm_cli, c.arm_posture, c.arm_state = arm, pose, 'IDLE'
+    c.arm_link = link
     c.arm_lock, c.arm_preempt = threading.Lock(), False
     c.arm_wait, c.arm_home_delay = 0.5, 0.05
     c.estop, c.void, c.cur = False, None, None
@@ -138,7 +141,7 @@ def test_arm_call_home_ok_sets_rest():
     arm = FakeArmClient()
     c, _ = _ctrl(arm, pose='UNKNOWN')
     assert c._arm_call('REST', lambda: False) == 'OK'
-    assert arm.jobs == ['REST'] and c.arm_pose == 'REST'
+    assert arm.jobs == ['REST'] and c.arm_posture == 'REST'
 
 
 def test_arm_call_offline_and_failure():
@@ -147,7 +150,7 @@ def test_arm_call_offline_and_failure():
     assert c._arm_call('REST', lambda: False) == 'ARM_OFFLINE'
     c, _ = _ctrl(FakeArmClient(reason='ARM_TIMEOUT'), pose='HOME')
     assert c._arm_call('REST', lambda: False) == 'ARM_TIMEOUT'
-    assert c.arm_pose == 'UNKNOWN'
+    assert c.arm_posture == 'UNKNOWN'
 
 
 def test_route_folds_before_driving_when_not_rest():
@@ -159,7 +162,7 @@ def test_route_folds_before_driving_when_not_rest():
     _stop_counter(c, gh, cancel_at=2)     # 1: 접기 전 정지, 2: 허가 대기
     res = c._navigate(gh)
     assert arm.jobs == ['REST']
-    assert c.arm_pose == 'REST'
+    assert c.arm_posture == 'REST'
     assert res.reason == 'CANCELED'
 
 
@@ -205,7 +208,7 @@ def test_home_pose_after_home_arrival():
     gh = FakeRouteGoal()
     c.cur = gh
     c._arm_home_later(gh)
-    assert arm.jobs == ['HOME'] and c.arm_pose == 'HOME'
+    assert arm.jobs == ['HOME'] and c.arm_posture == 'HOME'
 
 
 def test_no_home_pose_when_new_route_came():
@@ -217,7 +220,7 @@ def test_no_home_pose_when_new_route_came():
     threading.Timer(0.01, lambda: setattr(c, 'cur', object())).start()
     c._arm_home_later(gh)
     time.sleep(0.02)
-    assert arm.jobs == [] and c.arm_pose == 'REST'
+    assert arm.jobs == [] and c.arm_posture == 'REST'
 
 
 def test_forwarded_job_updates_pose():
@@ -233,8 +236,54 @@ def test_forwarded_job_updates_pose():
         c._arm_relay = lambda g: types.SimpleNamespace(
             success=ok, reason='OK' if ok else 'E_STOP')
         c._arm_forward(gh)
-        return c.arm_pose
+        return c.arm_posture
 
     assert run('LOAD', True) == 'REST'
     assert run('HOME', True) == 'HOME'
     assert run('LOAD', False) == 'UNKNOWN'
+
+
+# [수정 2026-12-01] 대역(serving_arm_sim)으로 넘길 때(serving_arm 비움)는
+# 자세 연동을 하지 않음: 예전 내부 대역과 같은 시간에 출발
+def test_no_fold_without_link():
+    """arm_link 가 꺼져 있으면 팔이 HOME 이어도 접지 않고 진행."""
+    arm = FakeArmClient()
+    c, _ = _ctrl(arm, pose='HOME', link=False)
+    gh = FakeRouteGoal()
+    c.cur = gh
+    _stop_counter(c, gh, cancel_at=1)     # 1: 허가 대기
+    res = c._navigate(gh)
+    assert arm.jobs == []
+    assert res.reason == 'CANCELED'
+
+
+def test_no_arm_busy_without_link():
+    """arm_link 가 꺼져 있으면 팔 작업 중에 온 경로도 받음(예전 대역)."""
+    c, _ = _ctrl(FakeArmClient(), pose='REST', link=False)
+    c.arm_state = 'LOAD'
+    gh = FakeRouteGoal()
+    c.cur = gh
+    _stop_counter(c, gh, cancel_at=1)
+    res = c._navigate(gh)
+    assert res.reason == 'CANCELED'
+
+
+# [수정 2026-12-01] 작업 지시 24 mobile A-5: _arm_job 을 지워 _arm_forward 가
+# 작업 상태
+# (arm_state, arm_task)를 직접 적는지 봄
+def test_arm_forward_sets_job_state():
+    """팔 작업은 연동 여부와 상관없이 넘기고, 넘기는 동안 작업 중으로 보고."""
+    c, _ = _ctrl(FakeArmClient(), pose='REST', link=False)
+    seen = []
+
+    def relay(g):
+        seen.append((c.arm_state, c.arm_task))
+        return types.SimpleNamespace(success=True, reason='OK')
+    c._arm_relay = relay
+    c.arm_q = []
+    gh = types.SimpleNamespace(
+        request=types.SimpleNamespace(job='LOAD', task_id='S0001'),
+        is_cancel_requested=False, succeed=lambda: None,
+        abort=lambda: None, canceled=lambda: None)
+    c._arm_forward(gh)
+    assert seen == [('LOAD', 'S0001')] and c.arm_state == 'IDLE'

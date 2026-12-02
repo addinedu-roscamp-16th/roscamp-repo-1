@@ -44,14 +44,21 @@ class Restaurant:
         qr_vacant_sec: 의자 QR 이 모두 보인 뒤 이용 종료로 보기까지의
             시간(초).
         max_qty: 한 주문에서 메뉴 하나의 최대 수량.
+        tables: 테이블 번호 -> {'seats': 좌석 수}. None 이면 예전처럼
+            가상 매장은 layout.TABLES, 실측 지도는 빈 표.
     """
 
-    def __init__(self, io: RestaurantIO, qr_vacant_sec=8.0, max_qty=5):
+    # [수정 2026-12-01] tables 인자: 실측 지도 매장 시뮬(store_ops)에서 그
+    # 지도의 테이블 표로 접수·주문을 받음. 없으면(None) 예전 동작
+    def __init__(self, io: RestaurantIO, qr_vacant_sec=8.0, max_qty=5,
+                 tables: dict | None = None):
         self.io = io
         self.qr_vacant_sec, self.max_qty = qr_vacant_sec, max_qty
         # 테이블 번호 -> 상태. 실측 지도(active_map_id 있음)면 빈 표
+        if tables is None:
+            tables = {} if active_map_id() else TABLES
         self.tables = {tid: dict(id=tid, seats=t['seats'], state='AVAILABLE', visit=0, vacant_since=None, t_end=0.0)
-                       for tid, t in ({} if active_map_id() else TABLES).items()}
+                       for tid, t in tables.items()}
         self.visits, self.orders, self.items = {}, {}, {}
         self.incidents = []
         self.seq = dict(visit=0, order=0, item=0)  # 마지막으로 쓴 번호

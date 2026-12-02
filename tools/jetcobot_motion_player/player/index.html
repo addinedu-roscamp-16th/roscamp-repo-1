@@ -240,6 +240,11 @@
       </div>
       <div class="box">
         <h4>실제 로봇</h4>
+        <div class="row">
+          <button class="primary" id="bwok" disabled>로봇2 웍질 실행 · 1×</button>
+          <span id="wokstate" class="hint" role="status">로봇2 연결 대기</span>
+        </div>
+        <div class="hint">웍 공구 장착과 주변이 비어 있는지 확인한 뒤 실행하세요.</div>
         <div class="hint">시작 자세로 천천히 이동한 다음 재생</div>
         <div class="row">
           <button class="primary" id="breal">▶ 실제 로봇 재생</button>
@@ -361,10 +366,18 @@ function drawGraph(m) {
 function niceStep(r) { const p = Math.pow(10, Math.floor(Math.log10(r))); return [1, 2, 5, 10].map(k => k * p).find(v => v >= r); }
 function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c])); }
 
+let wokSubmitting = false;
+function updateWok(r) {
+  const ready = r.connected && r.host === "jetcobot_aab4";
+  $("bwok").disabled = !ready || !!r.busy || wokSubmitting;
+  $("wokstate").textContent = ready ? (r.busy || r.play_result || "실행 가능") : "로봇2 연결 대기";
+}
+
 async function poll() {
   try {
     st = await api('/api/status?since=' + logSince);
     const r = st.robot;
+    updateWok(r);
     if ($('scene').options.length === 2 && st.scenes.length) {
       st.scenes.forEach(x => $('scene').insertAdjacentHTML('beforeend', `<option value="${x.name}">${esc(x.label || x.name)}</option>`));
     }
@@ -414,6 +427,17 @@ $('bviz').onclick = () => {
 };
 $('bvizstop').onclick = () => (st && st.local) ? api('/api/rviz/stop', {}) : openLink('jetcobot-rviz://stop');
 $('bcopy').onclick = () => navigator.clipboard.writeText($('installcmd').textContent);
+$('bwok').onclick = async () => {
+  wokSubmitting = true;
+  updateWok(st.robot);
+  try {
+    await api('/api/robot/play', {preset: 'robot2_wok'});
+    await poll();
+  } finally {
+    wokSubmitting = false;
+    updateWok(st.robot);
+  }
+};
 $('breal').onclick = () => {
   const l = playList(); if (!l.length) return;
   const names = motions.filter(m => l.includes(m.file)).map(m => m.name).join('\n');

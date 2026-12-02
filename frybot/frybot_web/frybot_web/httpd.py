@@ -66,7 +66,11 @@ def serve(port, static_dir, get_routes, post_routes, pages=None,
                         # 글자 파일(html·css·js)은 UTF-8 로 알림
                         if ctype.startswith('text/') or ctype.endswith('javascript'):
                             ctype += '; charset=utf-8'
-                        return self._send(200, open(path, 'rb').read(), ctype)
+                        # [수정 2026-12-01] 작업 지시 24 리뷰 D: 파일을
+                        # with 로 닫음
+                        with open(path, 'rb') as stream:
+                            body = stream.read()
+                        return self._send(200, body, ctype)
                 self._send(404, {'ok': False, 'message': 'not found'})
             # 처리 중 예외는 500 과 예외 메시지로 돌려줌
             except Exception as e:  # noqa

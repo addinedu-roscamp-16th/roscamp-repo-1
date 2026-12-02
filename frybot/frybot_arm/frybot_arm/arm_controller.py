@@ -3,19 +3,28 @@
 ArmJob 액션(/<arm_id>/arm_job)을 받아 팔을 움직이고, Camera Streamer 로
 AI 서버에 영상을 보냅니다. 작업은 FrybotArm Master Controller 가 넘겨줍니다.
 
-팔 구동 방식이 아직 정해지지 않아 지금은 대역입니다: 작업 시간 동안 관절
+이 노드는 대역입니다(실물은 cook_arm_driver): 작업 시간 동안 관절
 애니메이션만 내보내고(/<arm_id>/joint_states), 팔 A 는 가상의 튀김기도
 맡아 카메라 프레임에 바구니의 '황금색 비율'을 실어 보냅니다.
 
 [수정 2026-11-17] frybot_sim/cook_arm_node.py 를 옮겨 옴 (동작은 같음).
-취소는 아직 받지 않습니다.
+[수정 2026-12-01] 작업 지시 24 C: 주석 정정: 취소는 아래 키프레임 하위 작업만
+받습니다.
+[수정 2026-12-01] import 에 math, CancelResponse, GoalResponse,
+choreography 추가. 양팔 조리 셀: params_json 에 keyframes 가 있는 하위
+작업(Master Controller 가 보냄)은 키프레임을 관절 공간 직선 보간으로
+재생하고 취소를 받습니다(취소되면 그 자리에 멈춤). keyframes 가 없는
+기존 작업은 예전과 같습니다(애니메이션, 취소 거절).
 """
 import json
+import math
 import random
 import time
 
 import rclpy
 from rclpy.action import ActionServer
+from rclpy.action import CancelResponse
+from rclpy.action import GoalResponse
 from rclpy.action.server import ServerGoalHandle
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
@@ -26,7 +35,16 @@ from frybot_interfaces.action import ArmJob
 from frybot_interfaces.msg import ArmStatus
 
 from frybot_arm.arm_motion import JOINTS, REST, arm_pose
+from frybot_arm.arm_motion import cook_status_state
 from frybot_arm.camera_streamer import CameraStreamer
+from frybot_arm.choreography import first_segment_sec
+from frybot_arm.choreography import interpolate
+
+# [수정 2026-12-01] 키프레임 재생 주기(초)와 관절값 발행 최소 간격(초)
+_PLAY_SEC = 0.02
+_PLAY_PUB_SEC = 1.0 / 30.0
+# 첫 키프레임까지 지금 자세에서 움직일 때 쓰는 관절 속도(도/초)
+_FIRST_SPEED_DPS = 40.0
 
 
 class ArmController(Node):
@@ -41,15 +59,23 @@ class ArmController(Node):
         self.p_under = p('undercooked_prob', 0.25).value
         # 지금 관절값과 작업 이름('IDLE' = 쉬는 중), 그 작업의 임무 id
         self.q, self.job = list(REST), 'IDLE'
+        # [수정 2026-12-01] start_pose_deg: 시작 자세(도). 비면 휴식 자세
+        # (양팔 조리 셀 런치가 웍 팔 0도, 오른팔 대기 자세를 줌)
+        start = list(p('start_pose_deg', [0.0]).value)
+        if len(start) == 6:
+            self.q = [math.radians(v) for v in start]
         self.task_id = ''
         self.basket = None                 # dict(task, t0, need)
         cb = ReentrantCallbackGroup()
         # 관절값(RViz 모델용)
         self.pub_js = self.create_publisher(
             JointState, f'/{self.arm_id}/joint_states', 10)
-        # 작업 액션. goal·cancel 콜백이 없어 목표는 모두 받고 취소는 거절됨
+        # [수정 2026-12-01] 작업 액션. 목표는 모두 받고, 취소는 키프레임
+        # 하위 작업만 받음(기존 작업은 예전처럼 거절)
         ActionServer(self, ArmJob, f'/{self.arm_id}/arm_job',
-                     execute_callback=self._job, callback_group=cb)
+                     execute_callback=self._job, callback_group=cb,
+                     goal_callback=lambda _: GoalResponse.ACCEPT,
+                     cancel_callback=self._on_cancel)
         # 카메라 대역: ai_host:ai_udp_port 로 JSON 프레임 전송
         self.cam = CameraStreamer(self.arm_id,
                                   host=p('ai_host', '127.0.0.1').value,
@@ -63,10 +89,29 @@ class ArmController(Node):
         self.create_timer(0.5, self._status, callback_group=cb)  # 2 Hz
         self.get_logger().info(f'{self.arm_id} ready')
 
+    # [수정 2026-12-01] 키프레임 하위 작업만 취소를 받음
+    @staticmethod
+    def _on_cancel(gh: ServerGoalHandle) -> CancelResponse:
+        try:
+            params = json.loads(gh.request.params_json or '{}')
+        except json.JSONDecodeError:
+            return CancelResponse.REJECT
+        return (CancelResponse.ACCEPT if 'keyframes' in params
+                else CancelResponse.REJECT)
+
     def _job(self, gh: ServerGoalHandle) -> ArmJob.Result:
         """작업 하나를 duration 초 동안 수행한다(대역: 관절 애니메이션)."""
         g = gh.request
-        params = json.loads(g.params_json or '{}')
+        # [수정 2026-12-01] 작업 지시 24 리뷰 D: 깨진 params_json 이면 예외로
+        # 액션이 끝나지 않게 실패(BAD_PARAMS)로 돌려줌
+        try:
+            params = json.loads(g.params_json or '{}')
+        except json.JSONDecodeError:
+            gh.abort()
+            return ArmJob.Result(success=False, reason='BAD_PARAMS')
+        # [수정 2026-12-01] 양팔 조리 셀의 하위 작업은 키프레임 재생
+        if 'keyframes' in params:
+            return self._play(gh, params)
         # 보고용 임무 id: 조리 임무 id(params), 없으면 목표의 task_id
         self.job = g.job
         self.task_id = params.get('cook_task_id', '') or g.task_id
@@ -95,12 +140,65 @@ class ArmController(Node):
         gh.succeed()
         return ArmJob.Result(success=True, reason='OK')
 
+    # [수정 2026-12-01] 새 메서드: 양팔 조리 셀 하위 작업의 키프레임 재생
+    def _play(self, gh: ServerGoalHandle, params: dict) -> ArmJob.Result:
+        """키프레임(도)을 관절 공간 직선 보간으로 재생한다.
+
+        첫 키프레임이 지금 자세에서 멀면 그만큼 시간을 늦춰 전체를 밉니다.
+        취소되면 그 자리에 멈추고 CANCELED 로 끝냅니다.
+
+        Args:
+            gh: 목표 핸들(job 은 하위 작업 이름).
+            params: params_json(keyframes: [{t, q, label}], cell_job 등).
+
+        Returns:
+            ArmJob.Result.
+        """
+        g = gh.request
+        kfs = params['keyframes']
+        self.job = g.job
+        self.task_id = params.get('cook_task_id', '') or g.task_id
+        start = [math.degrees(v) for v in self.q]
+        shift = 0.0
+        if kfs:
+            need = first_segment_sec(start, kfs[0]['q'], _FIRST_SPEED_DPS)
+            shift = max(0.0, need - kfs[0]['t'])
+        frames = [dict(k, t=k['t'] + shift) for k in kfs]
+        total = frames[-1]['t'] if frames else 0.0
+        t0 = time.time()
+        last_pub = 0.0
+        while rclpy.ok():
+            t = time.time() - t0
+            if gh.is_cancel_requested:
+                gh.canceled()
+                self.job = 'IDLE'
+                self.get_logger().info(f'{g.job} canceled at {t:.1f} s')
+                return ArmJob.Result(success=False, reason='CANCELED')
+            q = interpolate(start, frames, t)
+            self.q = [math.radians(v) for v in q]
+            label = next((k['label'] for k in reversed(frames)
+                          if k['t'] <= t), 'start')
+            gh.publish_feedback(ArmJob.Feedback(
+                phase=f'{g.job}:{label}',
+                progress=float(min(1.0, t / total) if total else 1.0)))
+            if t - last_pub >= _PLAY_PUB_SEC:
+                self._publish()
+                last_pub = t
+            if t >= total:
+                break
+            time.sleep(_PLAY_SEC)
+        # 끝난 자세를 유지(기존 작업과 달리 휴식 자세로 돌아가지 않음)
+        self.job = 'IDLE'
+        self._publish()
+        gh.succeed()
+        return ArmJob.Result(success=True, reason='OK')
+
     def _status(self) -> None:
         """팔의 상태를 /fleet/arm_status 로 보낸다 (대역: 오류 없음)."""
         busy = self.job != 'IDLE'
-        # 완성된 음식을 받는 곳에 올리는 작업은 조리가 아닌 팔 작업
-        state = ('IDLE' if not busy else
-                 'ARM_OPERATING' if self.job == 'PLACE_HANDOFF' else 'COOKING')
+        # [수정 2026-12-01] 작업 지시 24 arm B-8: 상태 이름은
+        # arm_motion.cook_status_state 로
+        state = cook_status_state(self.job)
         self.pub_status.publish(ArmStatus(
             stamp=self.get_clock().now().to_msg(), arm_id=self.arm_id,
             state=state, job=self.job if busy else '',

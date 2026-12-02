@@ -1,0 +1,58 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 0.05
+      Plane Cell Count: 20
+      Reference Frame: cook_cell
+      Value: true
+    - Class: rviz_default_plugins/RobotModel
+      Name: cook_arm_b (wok)
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /cook_arm_b/robot_description
+        Durability Policy: Transient Local
+      TF Prefix: cook_arm_b
+      Value: true
+    - Class: rviz_default_plugins/RobotModel
+      Name: cook_arm_a (right)
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /cook_arm_a/robot_description
+        Durability Policy: Transient Local
+      TF Prefix: cook_arm_a
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: cell
+      Enabled: true
+      Topic:
+        Value: /frybot_arm/cell_markers
+      Value: true
+  Global Options:
+    Fixed Frame: cook_cell
+    Background Color: 48; 48; 48
+    Frame Rate: 30
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 0.95
+      Focal Point:
+        X: 0.12
+        Y: -0.06
+        Z: 0.06
+      Pitch: 0.6
+      Yaw: 0.35
+    Saved: ~
+Window Geometry:
+  Width: 1280
+  Height: 800

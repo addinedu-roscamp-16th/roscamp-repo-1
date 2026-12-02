@@ -40,6 +40,8 @@ from .db import Store
 from .restaurant import Restaurant, RestaurantIO
 from .runlog import RunLogger
 from .map_catalog import active_map_id
+# [수정 2026-12-01] 실측 지도 매장 시뮬의 테이블 표
+from .layout import store_tables
 # [수정 2026-11-18] P1(D1): 지도 이름 없이 뜨지 않음
 from .map_catalog import require_map_id
 
@@ -85,7 +87,15 @@ class CentralControl(Node, RestaurantIO):
         self.ai_latest = {}  # 종류별 최신 AI 결과. 상태 JSON 의 'ai'
         # 업무 모델. qr_vacant_sec: 의자 QR 이 모두 보인 뒤 이용 종료로
         # 보기까지의 시간(초)
-        self.rest = Restaurant(self, qr_vacant_sec=p('qr_vacant_sec', 8.0).value)
+        # [수정 2026-12-01] store_ops: 실측 지도의 store 테이블로 접수·주문을
+        # 받음(기본 False = 예전처럼 실측 지도는 빈 표. 실기기는 켜지 않음)
+        tables = None
+        if p('store_ops', False).value and active_map_id():
+            tables = store_tables(active_map_id())
+            self.get_logger().info(
+                f'store ops on {active_map_id()}: tables {sorted(tables)}')
+        self.rest = Restaurant(
+            self, qr_vacant_sec=p('qr_vacant_sec', 8.0).value, tables=tables)
         self.rest.now = time.time()
         # 콜백 그룹. 서비스(g_srv)·클라이언트(g_cli)는 재진입이라
         # [수정 2026-11-26] I/F v0.3 최종 판 이름:
@@ -158,6 +168,8 @@ class CentralControl(Node, RestaurantIO):
         self.guides_sent = (None, 0.0)  # (마지막으로 보낸 목록, 시각)
         self.guides_thread = None
         self.guides_warned = False
+        # [수정 2026-12-01] 작업 지시 24 C: 주석 정정: 아래 로그의
+        # 127.0.0.1 은 실제로는 0.0.0.0 에 엶(문자열은 바꾸지 않음)
         self.get_logger().info(f'central control up. run folder: {self.runlog.dir}  (AI ingest http://127.0.0.1:{port}/ai/result)')
 
     # ---------------------------------------------------------------- RestaurantIO

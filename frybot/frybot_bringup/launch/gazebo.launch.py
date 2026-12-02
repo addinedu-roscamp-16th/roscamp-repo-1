@@ -6,6 +6,9 @@
 
 The Task Manager still decides routes and the order at shared nodes; every granted segment is a Nav2 goal.
 Arms, guests and food stay simulated by the lightweight nodes.
+[수정 2026-12-01] serving_arm, serving_robots 를 sim.launch.py 에 넘김. 비우면
+로봇마다 서빙 팔 대역(serving_arm_sim), serving_arm:=real 이면 그 로봇은 대역을
+띄우지 않고 /<robot>/serving_arm/arm_job 을 받을 구동부를 따로 띄워 시험.
 """
 import os
 import shutil
@@ -123,7 +126,10 @@ def setup(context):
                           'robots': LC('robots'), 'net': LC('net'),
                           'sim_domain': LC('sim_domain'),
                           # [수정 2026-11-18] W6: 계획 구간 지연 전달
-                          'plan_overhead': LC('plan_overhead')}.items()))
+                          'plan_overhead': LC('plan_overhead'),
+                          # [수정 2026-12-01] 서빙 팔을 받는 쪽 고르기 전달
+                          'serving_arm': LC('serving_arm'),
+                          'serving_robots': LC('serving_robots')}.items()))
     return acts
 
 
@@ -142,7 +148,10 @@ def generate_launch_description():
             ('sim_domain', '74'),
             # [수정 2026-11-18] W6: 계획의 구간 지연(초).
             # 기본 0.0(보정 전과 같음)
-            ('plan_overhead', '0.0')]
+            ('plan_overhead', '0.0'),
+            # [수정 2026-12-01] 서빙 팔: '' = 대역(serving_arm_sim),
+            # real = 구동부를 따로 띄움. sim.launch.py 와 같은 뜻
+            ('serving_arm', ''), ('serving_robots', '')]
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in args] + [
         # Gazebo 메시 검색 경로 앞에 frybot_description 설치 폴더의 상위를 붙임
         SetEnvironmentVariable('IGN_GAZEBO_RESOURCE_PATH', res + ':' + os.environ.get('IGN_GAZEBO_RESOURCE_PATH', '')),

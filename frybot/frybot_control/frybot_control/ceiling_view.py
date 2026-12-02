@@ -379,6 +379,34 @@ def save_reference(store_dir: str, map_id: str, img: np.ndarray,
     return png
 
 
+# [수정 2026-12-01] 작업 지시 24 F5: 천장 카메라 기본 장치. /dev/videoN 번호는
+# 꽂는 순서에 따라 바뀌어(이 PC 는 video0·1 이 노트북 내장 웹캠, 천장 USB
+# 카메라는 video2) 바뀌지 않는 by-id 경로를 씀
+CEILING_DEVICE = ('/dev/v4l/by-id/'
+                  'usb-LKZC_USB_Camera_200901010001-video-index0')
+# 천장 카메라가 아닌 장치 이름(/sys/class/video4linux/<videoN>/name). 이런
+# 장치로는 판정하지 않음(다른 화면으로 점수를 내지 않게)
+NOT_CEILING_NAMES = ('HD Webcam',)
+
+
+# [수정 2026-12-01] 작업 지시 24 F5: 신규
+def device_name(device: str) -> str:
+    """V4L2 장치의 이름(sysfs). 알 수 없으면 ''.
+
+    Args:
+        device: 장치 경로(/dev/videoN 또는 /dev/v4l/by-id/... 링크).
+
+    Returns:
+        장치 이름(예: 'USB Camera: USB Camera'). 없으면 ''.
+    """
+    node = os.path.basename(os.path.realpath(device))
+    try:
+        with open(f'/sys/class/video4linux/{node}/name') as stream:
+            return stream.read().strip()
+    except OSError:
+        return ''
+
+
 def grab(device: str, latest: str = '', max_age: float = 2.0,
          n: int = 3) -> tuple[np.ndarray, str]:
     """카메라에서 프레임 n 장의 중앙값을 받는다(장치는 바로 닫음).
@@ -387,7 +415,7 @@ def grab(device: str, latest: str = '', max_age: float = 2.0,
     최신 프레임 파일(latest)이 max_age 초 안의 것이면 그것을 씀.
 
     Args:
-        device: 장치 경로(/dev/video0).
+        device: 장치 경로(기본 CEILING_DEVICE).
         latest: 최신 프레임 파일 경로('' 이면 쓰지 않음).
         max_age: 최신 프레임 파일의 허용 나이(s).
         n: 중앙값을 낼 프레임 수.
@@ -397,8 +425,13 @@ def grab(device: str, latest: str = '', max_age: float = 2.0,
 
     Raises:
         CameraBusyError: 장치를 열 수 없고 쓸 만한 최신 프레임 파일도 없을 때.
-        CameraFailError: 장치를 열었지만 읽지 못할 때.
+        CameraFailError: 장치를 열었지만 읽지 못할 때, 또는 장치 이름이
+            천장 카메라가 아닐 때(NOT_CEILING_NAMES).
     """
+    # [수정 2026-12-01] 작업 지시 24 F5: 내장 웹캠 등으로는 판정하지 않음
+    name = device_name(device)
+    if name and any(bad in name for bad in NOT_CEILING_NAMES):
+        raise CameraFailError(f'{device} 는 천장 카메라가 아님({name})')
     cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
     if not cap.isOpened():
         cap.release()
@@ -428,13 +461,5 @@ def grab(device: str, latest: str = '', max_age: float = 2.0,
     return np.median(np.stack(frames), axis=0).astype(np.uint8), 'device'
 
 
-def write_latest(path: str, frame: np.ndarray) -> None:
-    """최신 프레임 파일을 쓴다(읽는 쪽이 반쪽 파일을 보지 않게 바꿔 끼움)."""
-    path = os.path.expanduser(path)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    ok, buf = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
-    if ok:
-        tmp = path + '.tmp'
-        with open(tmp, 'wb') as stream:
-            stream.write(buf.tobytes())
-        os.replace(tmp, path)
+# [수정 2026-12-01] 작업 지시 24 control A-01 삭제: write_latest(호출 0건.
+# scripts/cam_record.py 는 자기 _write_latest 를 씀)

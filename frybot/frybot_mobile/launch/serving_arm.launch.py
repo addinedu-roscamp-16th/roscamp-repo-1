@@ -9,6 +9,9 @@
 
 [수정 2026-11-20] 신규. 팔 Pi 의 pymycobot 은 가상 환경에만 있어, ROS 설정을
 불러온 셸에서 가상 환경의 Python 으로 모듈을 직접 실행함.
+[수정 2026-12-01] 같은 액션을 받는 대역은 serving_arm_sim(팔 없는 로봇은
+robot.launch.py 가, 시뮬은 sim.launch.py 가 띄움). 로봇 런치에
+serving_arm:=real 을 줄 때만 이 런치의 구동부가 받음.
 """
 import os
 
