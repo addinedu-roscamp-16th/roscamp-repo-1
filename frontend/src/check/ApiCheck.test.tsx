@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiCheck } from './ApiCheck'
 
@@ -26,6 +26,32 @@ describe('백엔드 연결 점검', () => {
     // 접수는 로봇이 움직일 수 있어 자동으로 보내지 않음
     expect(within(step('4단계 입구 접수')).getByText('화면에서 확인')).toBeInTheDocument()
     expect(within(step('4단계 입구 접수')).getByRole('link', { name: '목업에서 보기' })).toHaveAttribute('href', '/mock/kiosk')
+  })
+
+  it('5초마다 진단을 갱신하고 연결 실패와 복구를 표시한다', async () => {
+    vi.useFakeTimers()
+    let available = true
+    const fetchHealth = vi.fn(() => available
+      ? json(200, { ok: true, schema_version: 1 })
+      : Promise.reject(new TypeError('offline')))
+    vi.stubGlobal('fetch', vi.fn((url: string) => url === '/api/health' ? fetchHealth() : json(404, {})))
+    const view = render(<ApiCheck />)
+    try {
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      const health = within(screen.getByRole('listitem', { name: '1단계 서버 켜짐' }))
+      expect(health.getByText('됨 · 모양 맞음')).toBeInTheDocument()
+      available = false
+      await act(() => vi.advanceTimersByTimeAsync(4999))
+      expect(fetchHealth).toHaveBeenCalledTimes(1)
+      await act(() => vi.advanceTimersByTimeAsync(1))
+      expect(health.getByText('서버 꺼짐')).toBeInTheDocument()
+      available = true
+      await act(() => vi.advanceTimersByTimeAsync(5000))
+      expect(health.getByText('됨 · 모양 맞음')).toBeInTheDocument()
+    } finally {
+      view.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('서버가 꺼져 있으면 서버 꺼짐', async () => {

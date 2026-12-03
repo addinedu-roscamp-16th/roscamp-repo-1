@@ -167,7 +167,7 @@ flowchart TB
 | Camera Streamer → AI 서버 | UDP :9100 | 영상 대신 작은 JSON 프레임 (대역) |
 | central_control → AI 서버(`guest_tracker`) | HTTP :8095 | `POST /guides` 안내 중인 (로봇 → 방문) 목록, 손님 고정용(2026-11-24) |
 | Pinky 카메라 → AI 서버(`guest_tracker`) | TCP :8554 | `rpicam-vid` MJPEG 640×480 15 fps·품질 70 (`frybot_mobile/launch/camera_streamer.launch.py`). AI 서버가 로봇에 직접 붙음, 한 번에 하나만(2026-11-24) |
-| AI 서버 → central_control | HTTP :8100 | `POST /ai/result` (`kind`: `SEAT_QR`, `DONENESS`, `GUEST_TRACK`) |
+| AI 서버 → central_control | HTTP :8100 | `POST /ai/result` (`kind`: `SEAT_QR`, `DONENESS`, `GUEST_TRACK`, `TABLE_OCCUPANCY`(2026-12-02)) |
 | 손님 시뮬레이터 | HTTP :8090 | 가상 매장 시험용 UI |
 
 영상은 ROS로 보내지 않습니다.
@@ -230,6 +230,7 @@ ros2 run frybot_sim scenario --scenario demo        # 다른 터미널: 자동 �
 | `cook_time_scale` | `20` | 조리 시간 축소 (튀김 10분 → 30초) |
 | `undercooked_prob` | `0.25` | 덜 익음 판정 확률 (시뮬) |
 | `qr_vacant_sec` | `8` | 의자 QR이 보인 뒤 빈자리로 판단하기까지의 시간(초) |
+| `occupancy_gate`, `occupancy_valid_sec` | `false`, `5` | central_control 노드 파라미터(런치 인자 아님, 2026-12-02). 켜면 식기 회수 요청 전과 테이블을 비우기 전에 `TABLE_OCCUPANCY`의 사람 없음(유효 시간 안)을 확인하고, 확인될 때까지 `WAIT_EMPTY_COLLECT`/`WAIT_EMPTY_RELEASE`로 기다림(타임아웃 없음, 관리자 `SET_TABLE AVAILABLE`로 해제) |
 | `drive` | `nav2` (Gazebo), `kinematic` (경량 시뮬) | `kinematic`은 자세를 직접 움직임. `cmd_vel`은 costmap 없는 예전 직선 주행 (비교용) |
 | `speed`, `guide_speed` | `0.08`, `0.05` | 일반 주행 속도와 손님 안내 속도(m/s). 실험으로 고른 값이 아니라 첫 시뮬 코드(2026-11-12)의 초기 값이며, 0.05·0.08·0.135 m/s 정지 거리 측정으로 0.08이 기준(최악 1.0 cm 이하)을 만족하는 가장 빠른 값임을 확인함(0.135는 무부하에서 최악 1.4 cm, 0.10은 미측정). 안내 0.05의 근거와 후진 0.08의 측정은 없음([HW 검증 결과](../../docs/2026-11-26_HW_VERIFICATION_REPORT.md) 2.4절, 2026-11-28) |
 | `serving_arm` | 없음 | `real`이면 서빙 팔 작업을 실물 구동부(`/{pinky}/serving_arm/arm_job`)로 넘김. 비우면 런치가 그 로봇의 대역 노드 `serving_arm_sim`(시간만 지나면 성공)을 띄워 같은 액션을 받게 함(2026-12-01, `robot.launch.py`·`sim.launch.py`·`gazebo.launch.py`). 로봇 런치·경량 시뮬. 실기기 원격 기동은 등록부 `arms`로 자동 지정(2026-11-20). 경량 시뮬은 `serving_robots`를 주면 그 로봇에만 넘김(2026-11-26: 팔 없는 로봇이 주행 전 접기에서 `ARM_OFFLINE`으로 서지 않게) |

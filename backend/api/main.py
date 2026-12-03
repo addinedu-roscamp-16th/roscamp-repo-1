@@ -1,15 +1,18 @@
 # FryBot API: the only door between ROS (laptop) and MySQL. ROS never touches the DB directly.
+import hashlib
 import json
 import os
 import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from typing import Literal
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pymysql
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 app = FastAPI(title='FryBot API')
 # intent_matcher menu key -> menu.name in DB (SR-009 seed: 치킨, 볶음밥)
@@ -40,6 +43,7 @@ class VoiceCommand(BaseModel):
     normalized: str = ''
 
 
+@app.get('/api/health')
 @app.get('/health')
 def health():
     with db() as c, c.cursor() as cur:
@@ -144,7 +148,7 @@ def web_visit_status(visit_id: int, order_id: str | None = None):
         if order_id is not None:
             orders = [item for item in orders if item['order_id'] == order_id]
         return {
-            **visit, 'visit_id': str(visit_id), 'guide': None, 'can_end': can_end,
+            **visit, 'visit_id': str(visit_id), 'guide': web_visit_guide(visit), 'can_end': can_end,
             'orders': orders, 'version': time.time_ns() // 1000,
         }
 
@@ -174,6 +178,202 @@ def web_admin_overview():
             'tables': table_rows, 'orders': orders, 'robots': [], 'tasks': [],
             'alarms': [], 'version': time.time_ns() // 1000,
         }
+
+
+
+class WebError(Exception):
+    def __init__(self, status, code):
+        self.status = status
+        self.code = code
+
+
+@app.exception_handler(WebError)
+def web_error_response(request, error):
+    return JSONResponse(status_code=error.status, content={'error': {'code': error.code}})
+
+
+class WebRequest(BaseModel):
+    request_key: str = Field(min_length=1, max_length=128)
+
+
+class VisitRequest(WebRequest):
+    party_size: int = Field(ge=1, le=4)
+
+
+class OrderLine(BaseModel):
+    menu_id: int = Field(gt=0, le=2147483647)
+    qty: int = Field(gt=0, le=2147483647)
+
+
+class OrderRequest(WebRequest):
+    visit_id: str = Field(pattern=r'^[1-9][0-9]{0,18}$')
+    table_id: int = Field(gt=0, le=2147483647)
+    items: list[OrderLine] = Field(min_length=1)
+
+
+class AdminOperationRequest(WebRequest):
+    kind: Literal['PAUSE', 'RESUME', 'REASSIGN', 'E_STOP', 'SET_TABLE_STATUS',
+                  'INCIDENT_RETRY', 'INCIDENT_STOP', 'ACK_ALARM']
+    target_id: str = Field(min_length=1, max_length=128)
+    params: dict = Field(default_factory=dict)
+
+
+def web_request(cur, operation, request, extra=None):
+    payload = request.model_dump(exclude={'request_key'})
+    if extra is not None:
+        payload.update(extra)
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).digest()
+    cur.execute(
+        'INSERT INTO web_request (operation, request_key, request_hash) VALUES (%s,%s,%s) '
+        'ON DUPLICATE KEY UPDATE request_key=request_key',
+        (operation, request.request_key, digest),
+    )
+    cur.execute(
+        'SELECT request_hash, response FROM web_request WHERE operation=%s AND request_key=%s FOR UPDATE',
+        (operation, request.request_key),
+    )
+    record = cur.fetchone()
+    if record['request_hash'] != digest:
+        raise WebError(409, 'REQUEST_KEY_CONFLICT')
+    return json.loads(record['response']) if record['response'] is not None else None
+
+
+def web_save_request(cur, operation, request, response, result=None):
+    cur.execute(
+        'UPDATE web_request SET response=%s, operation_id=%s, operation_result=%s '
+        'WHERE operation=%s AND request_key=%s',
+        (json.dumps(response), response.get('operation_id'), json.dumps(result) if result else None,
+         operation, request.request_key),
+    )
+    return response
+
+
+def web_simulation():
+    return (os.environ.get('FRYBOT_WEB_SIMULATION') == '1'
+            and os.environ.get('DB_NAME') == 'frybot_ui_test')
+
+
+@app.post('/api/visits', status_code=201)
+def web_create_visit(request: VisitRequest):
+    with db() as c, c.cursor() as cur:
+        cached = web_request(cur, 'visit', request)
+        if cached is not None:
+            return cached
+        cur.execute(
+            "SELECT table_id FROM dining_table WHERE status='AVAILABLE' AND seats >= %s "
+            'ORDER BY seats, table_id LIMIT 1 FOR UPDATE', (request.party_size,),
+        )
+        table = cur.fetchone()
+        table_id = table['table_id'] if table else None
+        queue_no = None
+        status = 'ASSIGNED' if table else 'WAITING'
+        seated_status = 'IN_USE' if table and web_simulation() else status
+        cur.execute('INSERT INTO visit (party_size, table_id, status) VALUES (%s,%s,%s)',
+                    (request.party_size, table_id, seated_status))
+        visit_id = cur.lastrowid
+        if table is not None:
+            cur.execute('UPDATE dining_table SET status=%s WHERE table_id=%s', (seated_status, table_id))
+        else:
+            queue_no = visit_id
+            cur.execute('UPDATE visit SET queue_no=%s WHERE visit_id=%s', (queue_no, visit_id))
+        return web_save_request(cur, 'visit', request, {
+            'visit_id': str(visit_id), 'status': status, 'table_id': table_id, 'queue_no': queue_no,
+        })
+
+
+@app.post('/api/orders')
+def web_create_order(request: OrderRequest):
+    with db() as c, c.cursor() as cur:
+        cached = web_request(cur, 'order', request)
+        if cached is not None:
+            return cached
+        cur.execute('SELECT table_id, status FROM visit WHERE visit_id=%s FOR UPDATE', (int(request.visit_id),))
+        visit = cur.fetchone()
+        if visit is None or visit['status'] != 'IN_USE' or visit['table_id'] != request.table_id:
+            raise WebError(409, 'VISIT_NOT_ALLOWED')
+        menu_ids = [item.menu_id for item in request.items]
+        if len(set(menu_ids)) != len(menu_ids):
+            raise WebError(400, 'INVALID_INPUT')
+        markers = ','.join('%s' for _ in menu_ids)
+        cur.execute(f'SELECT menu_id FROM menu WHERE is_available=TRUE AND menu_id IN ({markers}) FOR SHARE', menu_ids)
+        if len(cur.fetchall()) != len(menu_ids):
+            raise WebError(409, 'MENU_UNAVAILABLE')
+        cur.execute('INSERT INTO orders (visit_id, table_id) VALUES (%s,%s)', (int(request.visit_id), request.table_id))
+        order_id = cur.lastrowid
+        cur.executemany('INSERT INTO order_item (order_id, menu_id, qty) VALUES (%s,%s,%s)',
+                        [(order_id, item.menu_id, item.qty) for item in request.items])
+        return web_save_request(cur, 'order', request, {'order_id': str(order_id), 'status': 'ORDERED'})
+
+
+@app.post('/api/visits/{visit_id}/end')
+def web_end_visit(visit_id: int, request: WebRequest):
+    with db() as c, c.cursor() as cur:
+        cached = web_request(cur, 'end', request, {'visit_id': visit_id})
+        if cached is not None:
+            return cached
+        cur.execute('SELECT table_id, status FROM visit WHERE visit_id=%s FOR UPDATE', (visit_id,))
+        visit = cur.fetchone()
+        if visit is None:
+            raise WebError(404, 'NOT_FOUND')
+        if visit['status'] != 'IN_USE':
+            raise WebError(409, 'VISIT_NOT_ALLOWED')
+        cur.execute("SELECT status FROM orders WHERE visit_id=%s AND status<>'CANCELED' FOR UPDATE", (visit_id,))
+        orders = cur.fetchall()
+        if any(order['status'] != 'COMPLETED' for order in orders):
+            raise WebError(409, 'VISIT_NOT_ALLOWED')
+        cur.execute("UPDATE visit SET status='END_OF_USE', ended_at=NOW(3) WHERE visit_id=%s", (visit_id,))
+        cur.execute("UPDATE dining_table SET status='CLEANING' WHERE table_id=%s", (visit['table_id'],))
+        return web_save_request(cur, 'end', request, {'result': 'ACCEPTED', 'collect_required': bool(orders)})
+
+
+def simulate_admin_operation(cur, request):
+    if request.kind != 'SET_TABLE_STATUS':
+        return 'FAILED', '이 시뮬레이션에서 지원하지 않는 조작입니다'
+    status = request.params.get('status')
+    if status not in ('AVAILABLE', 'CLEANING') or not request.target_id.isascii() or not request.target_id.isdecimal() or len(request.target_id) > 10:
+        return 'FAILED', '테이블 또는 상태가 올바르지 않습니다'
+    cur.execute('SELECT table_id FROM dining_table WHERE table_id=%s FOR UPDATE', (int(request.target_id),))
+    if cur.fetchone() is None:
+        return 'FAILED', '테이블을 찾을 수 없습니다'
+    cur.execute('SELECT visit_id FROM visit WHERE active_table_id=%s', (int(request.target_id),))
+    if cur.fetchone() is not None:
+        return 'FAILED', '이용 중인 테이블은 변경할 수 없습니다'
+    cur.execute('UPDATE dining_table SET status=%s WHERE table_id=%s', (status, int(request.target_id)))
+    return 'SUCCEEDED', None
+
+
+@app.post('/api/admin/operations')
+def web_request_admin_operation(request: AdminOperationRequest):
+    if not web_simulation():
+        raise WebError(503, 'RESULT_UNCONFIRMED')
+    with db() as c, c.cursor() as cur:
+        cached = web_request(cur, 'admin', request)
+        if cached is not None:
+            return cached
+        operation_id = str(uuid4())
+        status, message = simulate_admin_operation(cur, request)
+        return web_save_request(cur, 'admin', request,
+                                {'operation_id': operation_id, 'result': 'ACCEPTED', 'reason': None},
+                                {'operation_id': operation_id, 'status': status, 'message': message})
+
+
+@app.get('/api/admin/operations/{operation_id}')
+def web_admin_operation_result(operation_id: str):
+    if not web_simulation():
+        raise WebError(503, 'RESULT_UNCONFIRMED')
+    with db() as c, c.cursor() as cur:
+        cur.execute('SELECT operation_result FROM web_request WHERE operation_id=%s', (operation_id,))
+        record = cur.fetchone()
+        if record is None:
+            return {'operation_id': operation_id, 'status': 'UNKNOWN', 'message': None}
+        return json.loads(record['operation_result'])
+
+
+def web_visit_guide(visit):
+    if web_simulation() and visit['status'] == 'IN_USE':
+        return {'state': 'ARRIVED', 'robot_id': None, 'queue_position': None,
+                'eta_sec': None, 'progress': 1}
+    return None
 
 
 def log(cur, entity, entity_id, to_state, message, detail):

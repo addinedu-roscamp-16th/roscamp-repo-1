@@ -8,6 +8,8 @@ v0.3 최종 판 이름: 다시 /fms/submit_task), 임무 이벤트와 실행 로
 받아 runs/<run_id>/ 의 events.csv·frybot.db 에 기록한다. AI 서버 결과는
 HTTP(:8100 POST)로 받아 SEAT_QR 은 업무 모델에, DONENESS 는
 /ai/results 로, GUEST_TRACK 은 /frybot/guest_track 으로 넘긴다.
+[수정 2026-12-02] TABLE_OCCUPANCY(테이블 착석 인원)는 업무 모델에 넘겨
+식기 회수 전·테이블 비우기 전 사람 없음 확인에 쓴다(occupancy_gate).
 """
 import json
 import os
@@ -94,8 +96,13 @@ class CentralControl(Node, RestaurantIO):
             tables = store_tables(active_map_id())
             self.get_logger().info(
                 f'store ops on {active_map_id()}: tables {sorted(tables)}')
+        # [수정 2026-12-02] occupancy_gate: 식기 회수 전·테이블 비우기 전에
+        # TABLE_OCCUPANCY 의 사람 없음을 확인(기본 꺼짐 = 예전 동작).
+        # occupancy_valid_sec: 사람 없음 관측의 유효 시간(초)
         self.rest = Restaurant(
-            self, qr_vacant_sec=p('qr_vacant_sec', 8.0).value, tables=tables)
+            self, qr_vacant_sec=p('qr_vacant_sec', 8.0).value, tables=tables,
+            occupancy_gate=p('occupancy_gate', False).value,
+            occupancy_valid_sec=p('occupancy_valid_sec', 5.0).value)
         self.rest.now = time.time()
         # 콜백 그룹. 서비스(g_srv)·클라이언트(g_cli)는 재진입이라
         # [수정 2026-11-26] I/F v0.3 최종 판 이름:
@@ -428,6 +435,24 @@ class CentralControl(Node, RestaurantIO):
             self.ai_latest['doneness'] = d
             self.store.event(time.time(), 'VISION_DONENESS', d) if d.get('changed') else None
             self.pub_ai.publish(String(data=json.dumps(d)))
+        # [수정 2026-12-02] 천장 카메라 테이블 사람 유무. 잘못된 값은
+        # ValueError -> 400, 매장에 없는 테이블(1~6 안)은 무시(200).
+        # 있음/없음이 바뀔 때만 DB 에 남김. 대기 진입·해제 기록은
+        # Restaurant 가 log() 로 남김
+        elif kind == 'TABLE_OCCUPANCY':
+            tid, seats, occ = d['table_id'], d['seats'], d['occupied_seats']
+            # 검증 먼저(ValueError -> 400). 이전 관측은 그 뒤에 읽어 둠
+            # (on_table_occupancy 가 새 값으로 덮어쓰므로 호출 전에)
+            self.rest.check_occupancy_input(tid, seats, occ)
+            with self.lock:
+                self.rest.now = time.time()
+                prev = self.rest.occupancy.get(tid)
+                self.rest.on_table_occupancy(tid, seats, occ)
+                known = tid in self.rest.tables
+            if known:
+                self.ai_latest[f'occ_T{tid}'] = d
+                if prev is None or (prev[0] == 0) != (occ == 0):
+                    self.store.event(time.time(), 'VISION_TABLE_OCCUPANCY', d)
 
 
 def main():

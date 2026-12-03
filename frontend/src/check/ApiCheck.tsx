@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { MOCK_BASE } from '../api'
+import { poll } from '../api/poll'
 import { checkList, checkShape } from '../api/schemaCheck'
 
 /**
@@ -30,9 +31,9 @@ interface Step {
 
 const API = '/api'
 
-async function getJson(path: string): Promise<{ status: number; body: unknown } | null> {
+async function getJson(path: string, signal?: AbortSignal): Promise<{ status: number; body: unknown } | null> {
   try {
-    const res = await fetch(API + path)
+    const res = await fetch(API + path, signal ? { signal } : undefined)
     let body: unknown = null
     try {
       body = await res.json()
@@ -69,7 +70,7 @@ const STEPS: Step[] = [
   {
     no: 1,
     title: '서버 켜짐',
-    iface: 'GET /health (진단 상태 조회)',
+    iface: 'I/F 09 GET /api/health',
     screen: null,
     auto: async () => judge(await getJson('/health'), objectOf('Health')),
     how: '서버를 켜고 이 화면의 "다시 확인"을 누르세요.',
@@ -162,13 +163,14 @@ const BADGE: Record<Result['kind'], { text: string; bg: string; fg: string }> = 
 export function ApiCheck() {
   const [results, setResults] = useState<Record<number, Result>>({})
 
-  const runAll = useCallback(async () => {
-    setResults(Object.fromEntries(STEPS.filter((s) => s.auto).map((s) => [s.no, { kind: 'running' }])))
+  const runAll = useCallback(async (manual = false) => {
+    const steps = STEPS.filter((s) => s.auto && (manual || s.no !== 1))
+    setResults((prev) => ({ ...prev, ...Object.fromEntries(steps.map((s) => [s.no, { kind: 'running' }])) }))
     // 방문 상태 확인용: 손님이 있는 테이블의 visit_id
     const tables = await getJson('/tables')
     const visitId =
       Array.isArray(tables?.body) ? ((tables.body as { visit_id?: string | null }[]).find((t) => t.visit_id)?.visit_id ?? null) : null
-    for (const s of STEPS) {
+    for (const s of steps) {
       if (!s.auto) continue
       const r = await s.auto({ visitId })
       setResults((prev) => ({ ...prev, [s.no]: r }))
@@ -178,6 +180,11 @@ export function ApiCheck() {
   useEffect(() => {
     void runAll()
   }, [runAll])
+
+  useEffect(() => poll(async (active, signal) => {
+    const result = judge(await getJson('/health', signal), objectOf('Health'))
+    if (active()) setResults((prev) => ({ ...prev, 1: result }))
+  }, 5000), [])
 
   const autoSteps = STEPS.filter((s) => s.auto)
   const okCount = autoSteps.filter((s) => results[s.no]?.kind === 'ok').length
@@ -194,7 +201,7 @@ export function ApiCheck() {
         자동 확인 {okCount}/{autoSteps.length} 됨 · 백엔드 주소는 <code>frontend/.env</code>의 <code>BACKEND_URL</code>
       </p>
       <button
-        onClick={() => void runAll()}
+        onClick={() => void runAll(true)}
         style={{ margin: '16px 0 24px', height: 44, padding: '0 20px', border: 0, borderRadius: 12, background: 'var(--c-accent)', color: '#fff', fontWeight: 700 }}
       >
         다시 확인

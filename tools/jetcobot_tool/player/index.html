@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>젯코봇 동작 플레이어</title>
+<title>젯코봇 도구</title>
 <style>
   :root {
     --bg: #f6f7f9; --panel: #ffffff; --line: #e3e6eb; --text: #1d2330; --muted: #687385;
@@ -21,6 +21,9 @@
   header h1 { font-size: 16px; margin: 0 12px 0 0; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; margin-right: 6px; }
   .dot.on { background: var(--ok); } .dot.mid { background: var(--warn); }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { display: inline-flex; align-items: center; padding: 3px 9px; border: 1px solid var(--line); border-radius: 14px; background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+  .chip.sel { border-color: var(--accent, #2f6fed); box-shadow: 0 0 0 1px var(--accent, #2f6fed) inset; font-weight: 600; }
   .grow { flex: 1; }
   button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 6px 12px; border-radius: 7px; cursor: pointer; }
   button:hover:not(:disabled) { border-color: var(--accent); }
@@ -50,8 +53,23 @@
   .box h4 { margin: 0 0 4px; font-size: 14px; }
   .hint { color: var(--muted); font-size: 12px; }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-  #log { font: 12px/1.45 ui-monospace, "D2Coding", monospace; height: 150px; overflow: auto; padding: 8px 12px; white-space: pre-wrap; margin: 0 18px 18px; max-width: 1364px; }
-  #log .err { color: var(--stop); } #log .ok { color: var(--ok); } #log .send { color: var(--accent); } #log .code { color: var(--muted); }
+  #logwrap { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 0 18px 18px; max-width: 1364px; }
+  @media (max-width: 900px) { #logwrap { grid-template-columns: 1fr; } }
+  #log, #termout { font: 12px/1.45 ui-monospace, "D2Coding", monospace; height: 190px; overflow: auto; padding: 8px 12px; white-space: pre-wrap; margin: 0; }
+  #log .err, #termout .err { color: var(--stop); } #log .ok, #termout .ok { color: var(--ok); } #log .send, #termout .send { color: var(--accent); } #log .code { color: var(--muted); }
+  #termbox { display: flex; flex-direction: column; }
+  .ptab { display: flex; align-items: flex-end; gap: 8px; }
+  .ptab b { font: 600 12px/1 ui-monospace, monospace; letter-spacing: .06em; padding: 7px 14px 6px; border: 1px solid var(--line);
+            border-bottom: none; border-radius: 8px 8px 0 0; background: var(--panel); position: relative; top: 1px; }
+  .ptab .hint { padding-bottom: 5px; font-size: 11.5px; }
+  #log { border-top-left-radius: 0; }
+  #termout { height: 158px; background: #0c0c0c; color: #d4d4d4; border-color: #0c0c0c; border-radius: 0 10px 10px 10px; }
+  #termout .send { color: #6cb6ff; } #termout .err { color: #ff6b6b; } #termout .ok { color: #7ee787; } #termout .info { color: #9a9a9a; }
+  #termbox .ptab b { background: #0c0c0c; color: #e6e6e6; border-color: #0c0c0c; }
+  #termline { display: flex; gap: 6px; align-items: center; background: #0c0c0c; border-radius: 0 0 10px 10px; padding: 4px 10px 8px; margin-top: -6px; }
+  #termline #termhost { color: #7ee787; font: 12px ui-monospace, monospace; white-space: nowrap; }
+  #term { flex: 1; background: transparent; color: #f0f0f0; border: none; outline: none; font: 12.5px ui-monospace, "D2Coding", monospace; caret-color: #f0f0f0; padding: 4px 0; }
+  #term::placeholder { color: #666; }
   .warn { background: color-mix(in srgb, var(--warn) 14%, transparent); border-radius: 8px; padding: 8px 12px; font-size: 13px; margin-top: 10px; }
   .dlbtn { display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px; border-radius: 8px; font-weight: 600;
     background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent); text-decoration: none; }
@@ -82,9 +100,10 @@
 </head>
 <body>
 <header>
-  <h1>젯코봇 동작 플레이어</h1>
+  <h1>젯코봇 도구</h1>
+  <span class="chips" id="fleet" title="로봇을 누르면 그 로봇을 조작합니다"></span>
   <span><span class="dot" id="rdot"></span><span id="rstate">로봇 연결 안 됨</span></span>
-  <select id="host" title="로봇"></select>
+  <select id="host" title="조작할 로봇"></select>
   <button id="bconn">연결</button>
   <button id="bregOpen" title="처음 쓰는 로봇을 목록에 추가">＋ 로봇 등록</button>
   <span class="grow"></span>
@@ -201,6 +220,7 @@
         <input type="range" id="v3time" min="0" max="1000" value="0" style="flex:1">
         <span id="v3lab" class="hint" style="min-width:110px;text-align:right">0.0 / 0.0초</span>
         <label><input type="checkbox" id="v3loop" checked> 반복</label>
+        <label title="실제 로봇 재생이 출발하면 3D 미리보기도 0초부터 같은 속도로 같이 재생 (비교용)"><input type="checkbox" id="v3follow" checked> 실제 로봇과 같이</label>
       </div>
       <div class="hint" id="v3msg"></div>
     </div>
@@ -212,6 +232,9 @@
           <option value="0.5">0.5배</option>
           <option value="0.75">0.75배</option>
           <option value="1" selected>1배 (원래 속도)</option>
+          <option value="1.5">1.5배</option>
+          <option value="2">2배 (실제 로봇 최대)</option>
+          <option value="4">4배 (미리보기만)</option>
         </select></label>
       <label>RViz 맵
         <select id="scene"><option value="">동작에 맞는 맵 (기본)</option><option value="robot">맵 없이 로봇 + 그리퍼</option></select></label>
@@ -250,6 +273,12 @@
           <button class="primary" id="breal">▶ 실제 로봇 재생</button>
           <button class="stop" id="bstop">■ 정지</button>
         </div>
+        <div id="coopbox" style="display:none;margin-top:8px;padding:8px;border:1px dashed var(--line, #888);border-radius:8px">
+          <b>두 로봇 같이 재생</b> <span class="hint">(협동 동작: 두 로봇이 시작 자세에 서면 같은 순간 출발)</span><br>
+          <label>로봇1 자리 (주걱) <select id="coop1"></select></label>
+          <label>로봇2 자리 (웍) <select id="coop2"></select></label>
+          <button class="primary" id="bcoop">▶ 두 로봇 같이 재생</button>
+        </div>
       </div>
     </div>
     <div class="warn" id="toolwarn">⚠️ 웍 로봇 동작은 <b>세로 꽂기 웍 공구</b>가 손목에 달려 있어야 합니다. 그리퍼 상태로 재생하면 화구·테이블에 부딪힐 수 있어요.</div>
@@ -266,7 +295,10 @@
     </div>
 
     <div class="box">
-      <h4>상태 · 메모</h4>
+      <h4>이름 · 상태 · 메모</h4>
+      <div class="row">
+        <input id="mname" placeholder="동작 이름" style="flex:1 1 100%;min-width:200px" title="목록에 보이는 이름 (파일 이름은 그대로)">
+      </div>
       <div class="row">
         <select id="status"><option>시험</option><option>확정</option><option>보류</option></select>
         <input id="notes" placeholder="메모" style="flex:1;min-width:200px">
@@ -276,11 +308,20 @@
     </div>
   </section>
 </main>
-<div class="panel" id="log" style="margin-top:0"></div>
+<div id="logwrap">
+  <div id="logbox"><div class="ptab"><b>LOG</b></div><div class="panel" id="log"></div></div>
+  <div id="termbox"><div class="ptab"><b>TERMINAL</b><span class="hint">mc. 으로 시작 = 팔 명령 (mc.get_angles()) · 그 외 = 로봇 라즈베리파이 셸 (ls, ip a) · ↑↓ 이전 명령</span></div>
+    <div class="panel" id="termout"></div>
+    <div id="termline">
+      <span id="termhost"></span>
+      <input id="term" autocomplete="off" spellcheck="false" placeholder="명령 입력 → Enter">
+    </div>
+  </div>
+</div>
 
 <script type="importmap">{"imports": {"three": "/vendor/three.module.js"}}</script>
 <script type="module">
-  import { Viewer } from '/viewer3d.js';
+  import { Viewer } from '/viewer3d.js?v=20261201b';   // 바꾸면 예전에 캐시된 뷰어를 안 씀
   window.Viewer3D = Viewer;
   window.dispatchEvent(new Event('viewer3d-ready'));
 </script>
@@ -289,7 +330,10 @@ const $ = id => document.getElementById(id);
 const COLORS = [1,2,3,4,5,6].map(i => getComputedStyle(document.documentElement).getPropertyValue('--c' + i).trim());
 let motions = [], sel = null, checked = new Set(), logSince = 0, st = null;
 
+const ROBOT_PATHS = ['/api/robot/', '/api/pose/save', '/api/motion/from_poses'];
+function curHost() { const v = $('host').value; return v && v !== '__other' ? v : ''; }
 async function api(path, body) {
+  if (body && !('host' in body) && ROBOT_PATHS.some(x => path.startsWith(x))) body = {...body, host: curHost()};   // 고른 로봇에 보냄
   const r = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
   if (r.status === 401) { location.reload(); return {}; }
   const j = await r.json();
@@ -339,6 +383,7 @@ function renderDetail() {
     + (m.author ? ` · ${esc(m.author)}` : '') + (m.created ? ` · ${esc(m.created)}` : '');
   $('status').value = ['시험', '확정', '보류'].includes(m.status) ? m.status : '시험';
   $('notes').value = m.notes || '';
+  $('mname').value = m.name;
   $('toolwarn').style.display = /웍|로봇2|aab4/.test(m.name + m.robot) ? '' : 'none';
   $('dl').href = '/motions/' + encodeURIComponent(m.file);
   drawGraph(m); updatePlayWhat(); prep3d();
@@ -366,36 +411,53 @@ function drawGraph(m) {
 function niceStep(r) { const p = Math.pow(10, Math.floor(Math.log10(r))); return [1, 2, 5, 10].map(k => k * p).find(v => v >= r); }
 function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c])); }
 
-let wokSubmitting = false;
-function updateWok(r) {
-  const ready = r.connected && r.host === "jetcobot_aab4";
-  $("bwok").disabled = !ready || !!r.busy || wokSubmitting;
-  $("wokstate").textContent = ready ? (r.busy || r.play_result || "실행 가능") : "로봇2 연결 대기";
+let wokSubmitting = false;                              // '로봇2 웍질 실행' 버튼 (팀 626a816)
+function updateWok() {
+  const w = st && st.fleet ? st.fleet.find(f => f.host === 'jetcobot_aab4') : null, ready = !!(w && w.connected);
+  $('bwok').disabled = !ready || !!w.busy || wokSubmitting;
+  $('wokstate').textContent = ready ? (w.busy || w.play_result || '실행 가능') : '로봇2 연결 대기';
 }
 
 async function poll() {
   try {
-    st = await api('/api/status?since=' + logSince);
+    st = await api('/api/status?since=' + logSince + '&host=' + encodeURIComponent(curHost()));
+    followReal(st.sync);
+    updateWok();
     const r = st.robot;
-    updateWok(r);
+    const fresh = !$('host').options.length;
     if ($('scene').options.length === 2 && st.scenes.length) {
       st.scenes.forEach(x => $('scene').insertAdjacentHTML('beforeend', `<option value="${x.name}">${esc(x.label || x.name)}</option>`));
     }
     if (!$('host').options.length) {
-      $('host').innerHTML = st.robots.map(x => `<option value="${x.alias}">${x.alias}${x.alias.includes('aab4') ? ' (웍 로봇)' : ''}</option>`).join('')
+      $('host').innerHTML = st.robots.map(x => `<option value="${x.alias}">${x.alias}${x.alias.includes('aab4') ? ' (웍 로봇)' : x.alias.includes('aa85') ? ' (주걱 로봇)' : ''}</option>`).join('')
         + '<option value="__other">다른 주소…</option>';
     }
+    if (fresh) {                                       // 처음 열면 연결된 로봇을 고름
+      const on = st.fleet.find(f => f.link);
+      $('host').value = on ? on.host : r.host;
+      if (on && on.host !== r.host) return poll();
+    }
+    const fs = Object.fromEntries(st.fleet.map(f => [f.host, f]));
+    $('fleet').innerHTML = [...new Set([...st.robots.map(x => x.alias), ...st.fleet.map(f => f.host)])].map(h => {
+      const f = fs[h] || {}, cls = f.connected ? 'on' : f.link ? 'mid' : '';
+      return `<button class="chip${h === r.host ? ' sel' : ''}" data-host="${esc(h)}" title="${esc(h)}${f.connected ? ' 연결됨' : f.link ? ' 접속 중' : ' 연결 안 됨'}${f.busy ? ' · ' + esc(f.busy) : ''}"><span class="dot ${cls}"></span>${esc(h.replace(/^jetcobot_/, ''))}${f.busy ? ' ⋯' : ''}</button>`;
+    }).join('');
     $('rdot').className = 'dot ' + (r.connected ? 'on' : r.link ? 'mid' : '');
     const hn = r.host;
     $('rstate').textContent = r.connected ? `${hn} 연결됨${r.busy ? ' · ' + r.busy : ''}` : r.link ? `${hn} 접속 중…` : '로봇 연결 안 됨';
-    $('bconn').textContent = r.link ? '연결 끊기' : '연결';
+    $('bconn').textContent = (r.link || r.busy === '재연결 기다림') ? '연결 끊기' : '연결';
     $('breal').disabled = !r.connected || !!r.busy;
     $('brec').disabled = !r.connected || !!r.busy;
     $('brecstop').disabled = !r.recording;
     $('bvizstop').disabled = st.local && !st.rviz;
     const box = $('log'), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
-    st.log.forEach(([n, k, t]) => { const d = document.createElement('div'); d.className = k; d.textContent = t; box.appendChild(d); logSince = n + 1; });
+    const tbox = $('termout'), tEnd = tbox.scrollTop + tbox.clientHeight >= tbox.scrollHeight - 4;
+    st.log.forEach(([n, k, t]) => {                    // 터미널 명령·결과(term_…)는 오른쪽 창, 나머지는 로그
+      const d = document.createElement('div'), isT = k.startsWith('term_');
+      d.className = isT ? k.slice(5) : k; d.textContent = t; (isT ? tbox : box).appendChild(d); logSince = n + 1;
+    });
     if (atEnd) box.scrollTop = box.scrollHeight;
+    if (tEnd) tbox.scrollTop = tbox.scrollHeight;
     if (st.log.some(l => /저장했습니다|고침:|지움 \(/.test(l[2]))) loadMotions();
     if (st.log.some(l => /자세 (저장|지움)/.test(l[2]))) loadPoses();
     updateCtl();
@@ -409,12 +471,18 @@ async function poll() {
 }
 
 $('bconn').onclick = () => {
-  if (st && st.robot.link) return api('/api/robot/disconnect', {});
+  if (st && (st.robot.link || st.robot.busy === '재연결 기다림')) return api('/api/robot/disconnect', {});
   let h = $('host').value;
-  if (h === '__other') { h = prompt('로봇 주소 (ssh 별칭 또는 user@IP)', 'jetcobot@192.168.0.21'); if (!h) return; }
+  if (h === '__other') {
+    h = prompt('로봇 주소 (ssh 별칭 또는 user@IP)', 'jetcobot@192.168.0.21'); if (!h) return;
+    if (![...$('host').options].some(o => o.value === h)) $('host').insertAdjacentHTML('afterbegin', `<option>${esc(h)}</option>`);
+    $('host').value = h;
+  }
   api('/api/robot/connect', {host: h});
 };
-const stop = () => api('/api/robot/stop', {});
+const stop = () => api('/api/robot/stop', {all: true});      // 정지는 연결된 모든 로봇에
+$('host').onchange = () => { if (curHost()) { $('readout').innerHTML = ''; poll(); } };
+$('fleet').onclick = e => { const b = e.target.closest('[data-host]'); if (!b) return; $('host').value = b.dataset.host; $('readout').innerHTML = ''; poll(); };
 $('bstop').onclick = stop; $('bstopTop').onclick = stop;
 document.addEventListener('keydown', e => { if (e.key === 'Escape') stop(); });
 function getCode() { const m = document.cookie.match(/player_code=([^;]+)/); return m ? m[1] : ''; }
@@ -428,29 +496,63 @@ $('bviz').onclick = () => {
 $('bvizstop').onclick = () => (st && st.local) ? api('/api/rviz/stop', {}) : openLink('jetcobot-rviz://stop');
 $('bcopy').onclick = () => navigator.clipboard.writeText($('installcmd').textContent);
 $('bwok').onclick = async () => {
-  wokSubmitting = true;
-  updateWok(st.robot);
-  try {
-    await api('/api/robot/play', {preset: 'robot2_wok'});
-    await poll();
-  } finally {
-    wokSubmitting = false;
-    updateWok(st.robot);
-  }
+  wokSubmitting = true; updateWok();
+  try { await api('/api/robot/play', {preset: 'robot2_wok', host: 'jetcobot_aab4'}); await poll(); }
+  finally { wokSubmitting = false; updateWok(); }
 };
 $('breal').onclick = () => {
   const l = playList(); if (!l.length) return;
   const names = motions.filter(m => l.includes(m.file)).map(m => m.name).join('\n');
-  if (confirm(`실제 로봇으로 재생합니다 (×${$('rate').value})\n\n${names}\n\n주변을 비웠나요?`))
-    api('/api/robot/play', {files: l, rate: +$('rate').value});
+  const rr = +$('rate').value > 2 ? 1 : +$('rate').value;   // 실제 로봇은 2배까지(2026-12-02). 미리보기 전용 4배를 골라 두면 1배로
+  const over = +$('rate').value > 2 ? `\n(4배는 미리보기 전용 — 로봇은 1배로)` : (rr > 1 ? `\n⚠ ${rr}배속: 모터가 따라가지 못하면 동작이 어긋날 수 있어요` : '');
+  if (confirm(`실제 로봇으로 재생합니다 (×${rr})${over}\n\n${names}\n\n주변을 비웠나요?`))
+    api('/api/robot/play', {files: l, rate: rr});
 };
+function coopSync() {                                // 협동 동작 하나만 고르면 두 로봇 재생 칸 보이기
+  const l = playList(), m = l.length === 1 ? motions.find(x => x.file === l[0]) : null;
+  const on = !!(m && m.partner);
+  $('coopbox').style.display = on ? '' : 'none';
+  if (!on) return;
+  const opts = [...$('host').options].filter(o => o.value && o.value !== '__other').map(o => o.value);
+  for (const [id, def] of [['coop1', 'jetcobot_aa85'], ['coop2', 'jetcobot_aab4']]) {
+    const cur = $(id).value || def;
+    $(id).innerHTML = opts.map(h => `<option${h === cur ? ' selected' : ''}>${esc(h)}</option>`).join('');
+  }
+}
+setInterval(coopSync, 1000);
+$('bcoop').onclick = () => {
+  const l = playList(); if (l.length !== 1) return;
+  const m = motions.find(x => x.file === l[0]); if (!m || !m.partner) return;
+  const h1 = $('coop1').value, h2 = $('coop2').value;
+  if (h1 === h2) return alert('로봇1·로봇2 자리에 서로 다른 로봇을 고르세요.');
+  const rr = +$('rate').value > 2 ? 1 : +$('rate').value;
+  if (confirm(`두 로봇을 같이 재생합니다 (×${rr})${rr > 1 ? ' ⚠ 빠른 재생' : ''}\n\n${m.name}\n로봇1 자리 = ${h1}\n로봇2 자리 = ${h2}\n\n두 로봇이 먼저 시작 자세로 천천히 움직인 뒤 같이 출발합니다.\n두 팔 주변을 비웠나요? (Esc = 둘 다 정지)`))
+    api('/api/robot/play_coop', {file: l[0], rate: rr, hosts: {robot1: h1, robot2: h2}});
+};
+const termHist = JSON.parse(localStorage.getItem('termHist') || '[]'); let termIdx = termHist.length;
+setInterval(() => { $('termhost').textContent = (curHost() || '로봇 없음') + ' $'; }, 1000);
+$('term').addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    const line = $('term').value.trim(); if (!line) return;
+    if (!curHost()) return alert('위쪽에서 로봇을 먼저 고르세요.');
+    if (termHist[termHist.length - 1] !== line) { termHist.push(line); if (termHist.length > 100) termHist.shift(); localStorage.setItem('termHist', JSON.stringify(termHist)); }
+    termIdx = termHist.length; $('term').value = '';
+    api('/api/robot/term', {host: curHost(), line}).then(poll);
+  } else if (e.key === 'ArrowUp') { if (termIdx > 0) $('term').value = termHist[--termIdx]; e.preventDefault(); }
+  else if (e.key === 'ArrowDown') { termIdx = Math.min(termHist.length, termIdx + 1); $('term').value = termHist[termIdx] || ''; e.preventDefault(); }
+});
 $('brec').onclick = () => {
   if (!$('recname').value.trim()) return alert('새 동작 이름을 적어 주세요.');
   if (confirm('서보가 풀립니다. 팔을 손으로 받치고 있나요?'))
     api('/api/robot/record_start', {name: $('recname').value, author: $('recby').value});
 };
 $('brecstop').onclick = () => { api('/api/robot/record_stop', {}); $('recname').value = ''; };
-$('bsave').onclick = () => api('/api/motion/update', {file: sel, status: $('status').value, notes: $('notes').value});
+$('bsave').onclick = () => {
+  const name = $('mname').value.trim();
+  if (!name) return alert('동작 이름을 적어 주세요.');
+  api('/api/motion/update', {file: sel, name, status: $('status').value, notes: $('notes').value});
+};
+$('mname').addEventListener('keydown', e => { if (e.key === 'Enter') $('bsave').click(); });
 $('upload').onchange = async e => {
   for (const f of e.target.files) {
     const j = await api('/api/motion/upload', {filename: f.name, content: await f.text()});
@@ -570,6 +672,7 @@ loadPoses();
 
 // ───── 브라우저 3D ─────
 const JN = ['joint2_to_joint1', 'joint3_to_joint2', 'joint4_to_joint3', 'joint5_to_joint4', 'joint6_to_joint5', 'joint6output_to_joint6'];
+let v3info = null;
 let v3 = null, v3key = '', v3names = JN, v3rest = {}, tl = null, v3t = 0, v3on = false, v3last = 0, v3busy = false;
 function buildTimeline() {             // 체크한 동작들을 이어 붙임 (사이 0.5초 머무름 + 1초 이동)
   const ms = playList().map(f => motions.find(m => m.file === f)).filter(Boolean);
@@ -580,7 +683,17 @@ function buildTimeline() {             // 체크한 동작들을 이어 붙임 (
     if (t.length) { t.push(off - 1.0); a.push(a[a.length - 1]); }
     m.points.forEach(p => { t.push(off + p[0]); a.push(p.slice(1)); });
   });
-  return {t, a, dur: t[t.length - 1], first: ms[0]};
+  const pa = ms.length === 1 && ms[0].partner ? ms[0].partner : null;   // 협동 동작 하나만 고르면 다른 로봇도 같이
+  const ob = ms.length === 1 && ms[0].objects ? ms[0].objects : {};   // 움직이는 물체 [[시간, x, y, z, 롤, 피치, 요], ...]
+  return {t, a, dur: t[t.length - 1], first: ms[0], partner: pa ? {mount: pa.mount, t: pa.points.map(p => p[0]), a: pa.points.map(p => p.slice(1))} : null,
+          objects: Object.entries(ob).map(([k, v]) => ({name: k, t: v.map(p => p[0]), a: v.map(p => p.slice(1))}))};
+}
+function interpAt(tr, time) {
+  const {t, a} = tr; if (time <= t[0]) return a[0]; if (time >= t[t.length - 1]) return a[a.length - 1];
+  let lo = 0, hi = t.length - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (t[mid] <= time) lo = mid; else hi = mid; }
+  const f = (time - t[lo]) / Math.max(t[hi] - t[lo], 1e-6);
+  return a[lo].map((x, i) => x + (a[hi][i] - x) * f);
 }
 function poseAt(time) {
   const {t, a} = tl; if (time <= t[0]) return a[0]; if (time >= tl.dur) return a[a.length - 1];
@@ -593,7 +706,11 @@ function show3d() {
   if (!v3 || !tl) return;
   const p = poseAt(v3t), vals = {...v3rest};
   v3names.forEach((n, i) => vals[n] = p[i] * Math.PI / 180);
+  if (tl.partner && v3info && v3info.joints[tl.partner.mount] && v3info.joints[tl.partner.mount] !== v3names) {
+    const q = interpAt(tl.partner, v3t); v3info.joints[tl.partner.mount].forEach((n, i) => vals[n] = q[i] * Math.PI / 180);
+  }
   v3.setJoints(vals);
+  if (v3info) { v3.resetObjects((tl.objects || []).map(o => o.name)); (tl.objects || []).forEach(o => v3.setObject(o.name, interpAt(o, v3t))); }
   $('v3time').value = Math.round(1000 * v3t / Math.max(tl.dur, 1e-6));
   $('v3lab').textContent = `${v3t.toFixed(1)} / ${tl.dur.toFixed(1)}초`;
   const cur = $('graph').querySelector('#gcur');
@@ -612,12 +729,13 @@ async function prep3d() {
     try {
       if (scene === 'robot') {
         await v3.load('/model/robot/mycobot280_gripper.urdf', '/model/robot/');
-        v3names = JN; v3rest = {};
+        v3names = JN; v3rest = {}; v3info = null;
       } else {
-        const info = await (await fetch(`/model/scenes/${scene}/scene.json`)).json();
-        await v3.load(`/model/scenes/${scene}/scene.urdf`, `/model/scenes/${scene}/`, {target: [0.55, 0.38, 0.05], eye: [0.25, -0.62, 0.78]});
+        const sv = ((await (await fetch('/api/scenes', {cache: 'no-store'})).json()).find(s => s.name === scene) || {}).hash || Date.now();   // 장면이 바뀌면 새로 받음
+        const info = await (await fetch(`/model/scenes/${scene}/scene.json?v=${sv}`)).json();
+        await v3.load(`/model/scenes/${scene}/scene.urdf`, `/model/scenes/${scene}/`, {target: [0.55, 0.38, 0.05], eye: [0.25, -0.62, 0.78]}, sv);
         if (!info.joints[mount]) mount = info.mounts[info.mounts.length - 1];
-        v3names = info.joints[mount]; v3rest = {};
+        v3names = info.joints[mount]; v3rest = {}; v3info = info;
         Object.entries(info.joints).forEach(([k, js]) => { if (k !== mount) js.forEach(j => v3rest[j] = 0); });
       }
       v3key = key; $('v3msg').textContent = scene === 'robot' ? '로봇 + 그리퍼' : `맵: ${scene} · ${mount}`;
@@ -628,8 +746,24 @@ async function prep3d() {
   if (qt !== null && !window._qtUsed) { window._qtUsed = true; v3t = +qt; }
   v3t = Math.min(v3t, tl.dur); show3d();
 }
+let follow = null, syncSeen = 0;                       // 실제 로봇 재생을 따라가는 3D 미리보기 {t0: performance.now 기준 출발, rate}
+function followReal(sy) {                              // poll() 에서 부름: 실제 로봇이 출발하면 3D 도 0초부터 같은 속도로
+  if (!sy) return;
+  if (!syncSeen) { syncSeen = sy.id; return; }          // 페이지 처음 열 때 지난 재생은 무시
+  if (sy.id !== syncSeen && sy.live && tl && $('v3follow').checked) {
+    syncSeen = sy.id;
+    follow = {t0: performance.now() - sy.age * 1000, rate: sy.rate};
+    v3on = true; $('v3play').textContent = '❚❚ 멈춤';
+  } else if (sy.id !== syncSeen) syncSeen = sy.id;
+  if (follow && !sy.live) follow = null;                // 로봇이 끝나거나 정지 → 따라가기 끝
+  if (follow && sy.id === syncSeen) follow.t0 = Math.min(follow.t0, performance.now() - sy.age * 1000);
+}
 function v3frame(now) {
-  if (v3on && tl) {
+  if (follow && tl) {
+    v3t = Math.min(tl.dur, (now - follow.t0) / 1000 * follow.rate);
+    if (v3t >= tl.dur) { follow = null; v3on = false; $('v3play').textContent = '▶ 재생'; }
+    show3d();
+  } else if (v3on && tl) {
     v3t += (now - v3last) / 1000 * +$('rate').value;
     if (v3t >= tl.dur) { if ($('v3loop').checked) v3t = 0; else { v3t = tl.dur; v3on = false; $('v3play').textContent = '▶ 재생'; } }
     show3d();
@@ -637,8 +771,8 @@ function v3frame(now) {
   v3last = now; requestAnimationFrame(v3frame);
 }
 requestAnimationFrame(v3frame);
-$('v3play').onclick = () => { if (!tl) return; v3on = !v3on; if (v3on && v3t >= tl.dur) v3t = 0; $('v3play').textContent = v3on ? '❚❚ 멈춤' : '▶ 재생'; };
-$('v3time').oninput = () => { if (!tl) return; v3on = false; $('v3play').textContent = '▶ 재생'; v3t = tl.dur * $('v3time').value / 1000; show3d(); };
+$('v3play').onclick = () => { if (!tl) return; follow = null; v3on = !v3on; if (v3on && v3t >= tl.dur) v3t = 0; $('v3play').textContent = v3on ? '❚❚ 멈춤' : '▶ 재생'; };
+$('v3time').oninput = () => { if (!tl) return; follow = null; v3on = false; $('v3play').textContent = '▶ 재생'; v3t = tl.dur * $('v3time').value / 1000; show3d(); };
 ['scene', 'mount'].forEach(id => $(id).addEventListener('change', prep3d));
 window.addEventListener('viewer3d-ready', prep3d);
 $('tabBtnMotion').addEventListener('click', () => setTimeout(prep3d, 50));
