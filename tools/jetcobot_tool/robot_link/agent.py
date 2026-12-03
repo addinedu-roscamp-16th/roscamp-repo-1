@@ -378,11 +378,26 @@ def do_play_traj(c):
     def to_enc(a):
         return [int(round(o + s * x)) for x, s, o in zip(a, cal["slope"], cal["offset"])]
 
+    # 그리퍼 명령 [[궤적 시각 s, 값 0(닫힘)~100(열림)], ...] — 그 시각을 지나면 set_gripper_value (2026-12-03)
+    grips = sorted([float(g[0]), int(g[1])] for g in (c.get("gripper") or []))
+    GRIP_SPEED = int(c.get("grip_speed", 50))
+
+    def fire_grips(t, pending):
+        while pending and pending[0][0] <= t:
+            gt, gv = pending.pop(0)
+            print(f"  그리퍼 {gv} ({'닫기' if gv <= 10 else '열기'}) @ {gt:.2f}s")
+            try:
+                mc.set_gripper_value(gv, GRIP_SPEED)
+            except Exception as e:
+                print(f"  그리퍼 명령 실패: {e}")
+
     call("focus_all_servos")
     time.sleep(0.3)
     if not limits_ok(angs[0]):
         raise Abort("시작 자세가 관절 범위를 벗어났습니다.")
     go_event.clear()
+    if grips and grips[0][0] <= 0:                   # 시작 때 그리퍼 상태 (예: 열기) — 시작 자세로 가기 전에
+        fire_grips(0.0, [g for g in grips if g[0] <= 0])
     print("시작 자세로 이동 (속도 20)")
     call("send_angles", angs[0], 20)
     if wait_done(angs[0]) == "stopped":
@@ -423,6 +438,7 @@ def do_play_traj(c):
             print(f"▶ {rep + 1}회차 재생")
             t_start = time.time()
             sent, late = 0, 0.0
+            pend = [g for g in grips if g[0] > 0] if rep == 0 else list(grips)
             if mode == "queue":
                 for tk, a in zip(ts, angs):
                     if stop_flag.is_set():
@@ -431,6 +447,7 @@ def do_play_traj(c):
                     wait = t_start + tk / rate - time.time()
                     if wait > 0:
                         time.sleep(wait)
+                    fire_grips(tk, pend)
                     send_fast(a, speed)
                     sent += 1
             else:
@@ -448,12 +465,14 @@ def do_play_traj(c):
                         mc.set_encoders_drag(to_enc(angle_at(tl)), sp)
                     else:
                         send_fast(angle_at(tl), speed)
+                    fire_grips(t, pend)                # 그리퍼는 앞당기지 않음 (도착한 뒤 닫기)
                     sent += 1
                     if meas_every and sent % meas_every == 0:
                         a = mc.get_angles()
                         if isinstance(a, list) and len(a) == 6:
                             meas.append([rep, round((time.time() - t_start) * rate, 3)] + a)
                     if t >= dur:
+                        fire_grips(float("inf"), pend)
                         break
                     nxt += period                      # 정해진 박자로 (보내는 데 걸린 시간만큼 밀리지 않게)
                     wait = nxt - time.time()

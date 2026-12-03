@@ -12,7 +12,7 @@ GRAPH_DIR = os.path.join(ml.ROOT, "graphs")
 INTRO = """# 젯코봇 동작 공유
 
 동작 파일 하나 = `motions/` 안의 JSON 하나. 형식은 ROS2 `trajectory_msgs/JointTrajectory` 구조
-(`joint_names`, `points[].positions` 라디안, `points[].time_from_start`) + 이름·로봇·상태 같은 정보.
+(`joint_names`, `points[].positions` 라디안, `points[].time_from_start`) + 이름·로봇 같은 정보.
 
 **가장 쉬운 방법: `젯코봇도구.sh` (처음 한 번 우클릭 → 프로그램으로 실행, 다음부터 바탕화면 아이콘)**
 → 브라우저에 목록·그래프, 버튼으로 RViz 재생 / 실제 로봇 재생 / 정지 / 손으로 따기.
@@ -63,19 +63,19 @@ def make_index(quiet=False):
     for i, p in enumerate(ml._files(), 1):
         m, pts = ml.load(p)
         fn = os.path.relpath(p, ml.ROOT)
-        rows.append(f"| {i} | {m.get('status', '')} | [{m['name']}](#{i}) | {m.get('robot', '')} | "
+        rows.append(f"| {i} | [{m['name']}](#{i}) | {m.get('robot', '')} | "
                     f"{pts[-1][0]:.1f}초 | {m.get('made_by', '')} | {m.get('author', '')} |")
         g = graph(p, m, pts)
         hint = m.get("play_hint", {})
         details.append(
             f"<a id=\"{i}\"></a>\n### {i}. {m['name']}\n\n"
             f"- 파일: [`{fn}`]({fn.replace(' ', '%20')})\n"
-            f"- 상태: **{m.get('status', '')}** · 로봇: {m.get('robot', '')} · 길이 {pts[-1][0]:.1f}초 ({len(pts)}점)\n"
+            f"- 로봇: {m.get('robot', '')} · 길이 {pts[-1][0]:.1f}초 ({len(pts)}점)\n"
             f"- 만든 방법: {m.get('made_by', '')}\n"
             f"- 재생 권장: 속도 {hint.get('speed', '')}, 앞당김 {hint.get('lead', '')}초, {hint.get('hz', '')}Hz\n"
             + (f"- 메모: {m['notes']}\n" if m.get("notes") else "")
             + f"\n![{m['name']}]({g})\n")
-    md = (INTRO + "## 동작 목록\n\n| # | 상태 | 이름 | 로봇 | 길이 | 만든 방법 | 만든 사람 |\n|---|---|---|---|---|---|---|\n"
+    md = (INTRO + "## 동작 목록\n\n| # | 이름 | 로봇 | 길이 | 만든 방법 | 만든 사람 |\n|---|---|---|---|---|---|\n"
           + "\n".join(rows) + "\n\n## 동작별 자세히\n\n" + "\n".join(details))
     with open(os.path.join(ml.ROOT, "MOTIONS.md"), "w", encoding="utf-8") as f:
         f.write(md)

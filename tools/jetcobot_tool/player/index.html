@@ -40,6 +40,12 @@
   .item input { margin-top: 4px; }
   .item .nm { font-weight: 500; }
   .item .sub { color: var(--muted); font-size: 12px; }
+  .item > div { flex: 1; min-width: 0; }
+  .ren { border: 0; background: none; color: var(--muted); padding: 0 4px; cursor: pointer; font-size: 13px; visibility: hidden; }
+  .item:hover .ren, .item.sel .ren, #dname:hover .ren { visibility: visible; }
+  .ren:hover { color: var(--accent); }
+  .renin { width: 100%; font: inherit; font-weight: 500; padding: 2px 6px; }
+  #dname .renin { font-size: inherit; font-weight: 600; }
   .badge { font-size: 11px; padding: 1px 7px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); margin-left: 4px; white-space: nowrap; }
   .badge.t { background: transparent; border: 1px solid var(--line); color: var(--muted); }
   .detail { padding: 4px 18px 18px; }
@@ -87,6 +93,12 @@
   .jg label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
   .jg input[type=number] { width: 100%; }
   .jg input[type=range] { width: 100%; }
+  .ratebox { display: inline-flex; align-items: center; gap: 6px; }
+  .ratebox input[type=range] { width: 150px; }
+  .ratebox input[type=number] { width: 70px; }
+  .ratebox button { padding: 2px 7px; font-size: 12px; }
+  .ratebox .warn { color: var(--stop); font-size: 12px; background: none; padding: 0; margin: 0; }
+  .ratebox .warn:empty { display: none; }
   .readout { font: 12px/1.6 ui-monospace, "D2Coding", monospace; background: var(--bg); border-radius: 8px; padding: 8px 10px; margin-top: 10px; }
   .readout th { text-align: left; font-weight: 600; padding-right: 4px; } .readout td { padding-left: 4px; }
   .poses { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; margin-top: 8px; }
@@ -105,6 +117,7 @@
   <span><span class="dot" id="rdot"></span><span id="rstate">로봇 연결 안 됨</span></span>
   <select id="host" title="조작할 로봇"></select>
   <button id="bconn">연결</button>
+  <button id="bconnAll" title="등록된 로봇(젯코봇)을 한꺼번에 연결">모두 연결</button>
   <button id="bregOpen" title="처음 쓰는 로봇을 목록에 추가">＋ 로봇 등록</button>
   <span class="grow"></span>
   <span class="hint" id="share"></span>
@@ -226,16 +239,11 @@
     </div>
 
     <div class="row">
-      <label>재생 속도
-        <select id="rate">
-          <option value="0.25">0.25배 (아주 천천히)</option>
-          <option value="0.5">0.5배</option>
-          <option value="0.75">0.75배</option>
-          <option value="1" selected>1배 (원래 속도)</option>
-          <option value="1.5">1.5배</option>
-          <option value="2">2배 (실제 로봇 최대)</option>
-          <option value="4">4배 (미리보기만)</option>
-        </select></label>
+      <span class="ratebox" title="슬라이더를 끌거나 숫자를 입력 (0.1~4배). 3D 미리보기는 재생 중에도 바로 바뀜. 실제 로봇은 3배까지, 재생 시작할 때의 값으로 끝까지 재생">재생 속도
+        <input type="range" id="rateR" min="0.1" max="4" step="0.05" value="1">
+        <input type="number" id="rate" min="0.1" max="4" step="0.05" value="1">배
+        <button type="button" data-rate="0.5">0.5</button><button type="button" data-rate="1">1</button><button type="button" data-rate="1.5">1.5</button><button type="button" data-rate="2">2</button><button type="button" data-rate="3">3</button>
+        <span class="warn" id="ratewarn"></span></span>
       <label>RViz 맵
         <select id="scene"><option value="">동작에 맞는 맵 (기본)</option><option value="robot">맵 없이 로봇 + 그리퍼</option></select></label>
       <label>로봇 자리
@@ -295,12 +303,11 @@
     </div>
 
     <div class="box">
-      <h4>이름 · 상태 · 메모</h4>
+      <h4>이름 · 메모</h4>
       <div class="row">
         <input id="mname" placeholder="동작 이름" style="flex:1 1 100%;min-width:200px" title="목록에 보이는 이름 (파일 이름은 그대로)">
       </div>
       <div class="row">
-        <select id="status"><option>시험</option><option>확정</option><option>보류</option></select>
         <input id="notes" placeholder="메모" style="flex:1;min-width:200px">
         <button id="bsave">저장</button>
         <button id="bdel" title="motions_trash 폴더로 옮김">🗑 삭제</button>
@@ -349,22 +356,55 @@ async function loadMotions() {
 }
 
 function renderList() {
-  const groups = [['확정', motions.filter(m => m.status === '확정')], ['시험 · 기타', motions.filter(m => m.status !== '확정')]];
-  $('items').innerHTML = groups.filter(g => g[1].length).map(([g, ms]) =>
-    `<h2>${g}</h2>` + ms.map(m => `
+  if (renaming) return;                              // 이름 바꾸는 중엔 다시 그리지 않음 (입력칸 유지)
+  // 2026-12-02 사용자 요청: 확정·시험 구분 없이 한 목록(번호 순)
+  $('items').innerHTML = motions.map(m => `
       <div class="item ${m.file === sel ? 'sel' : ''}" data-f="${m.file}">
         <input type="checkbox" ${checked.has(m.file) ? 'checked' : ''} data-c="${m.file}" title="이어서 재생에 넣기">
-        <div><div class="nm">${esc(m.name)}<span class="badge ${m.status === '확정' ? '' : 't'}">${esc(m.status)}</span></div>
+        <div><div class="nm" title="더블클릭 = 이름 바꾸기">${esc(m.name)}<button class="ren" data-r="${m.file}" title="이름 바꾸기">✎</button></div>
         <div class="sub">${m.dur.toFixed(1)}초 · ${esc(m.robot)}</div></div>
-      </div>`).join('')).join('');
+      </div>`).join('');
   document.querySelectorAll('.item').forEach(el => el.onclick = e => {
-    if (e.target.dataset.c) return;
+    if (e.target.dataset.c || e.target.closest('.renin')) return;
+    if (e.target.dataset.r) { e.stopPropagation(); return startRename(e.target.dataset.r, el.querySelector('.nm')); }
     sel = el.dataset.f; renderList(); renderDetail();
+  });
+  document.querySelectorAll('.item .nm').forEach(el => el.ondblclick = e => {
+    e.stopPropagation(); startRename(el.closest('.item').dataset.f, el);
   });
   document.querySelectorAll('[data-c]').forEach(el => el.onchange = () => {
     el.checked ? checked.add(el.dataset.c) : checked.delete(el.dataset.c); updatePlayWhat(); prep3d();
   });
 }
+
+// 동작 이름 바로 바꾸기 (목록·제목에서 ✎ 또는 더블클릭 → Enter 저장, Esc 취소) — 2026-12-02 팀 요청
+let renaming = null;
+function startRename(file, el) {
+  const m = motions.find(x => x.file === file); if (!m || renaming) return;
+  renaming = file;
+  const box = document.createElement('input');
+  box.className = 'renin'; box.value = m.name; box.maxLength = 120;
+  el.replaceChildren(box); box.focus(); box.select();
+  let done = false;
+  const finish = async save => {
+    if (done) return; done = true; renaming = null;
+    const name = box.value.replace(/\s+/g, ' ').trim();
+    const old = m.name;
+    if (save && name && name !== old) m.name = name;    // 바로 새 이름으로 보이고, 저장 실패하면 되돌림
+    renderList(); renderDetail();
+    if (m.name !== old) {
+      const j = await api('/api/motion/update', {file, name});
+      if (j.ok === false) { m.name = old; renderList(); renderDetail(); }
+    }
+  };
+  box.onkeydown = e => {
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') finish(false);       // Esc 는 그대로 위로 전달 → 로봇 정지도 함께 (안전 우선)
+  };
+  box.onblur = () => finish(true);
+  box.onclick = e => e.stopPropagation();
+}
+$('dname').ondblclick = () => sel && startRename(sel, $('dname'));
 
 function playList() {
   if (checked.size) return motions.filter(m => checked.has(m.file)).map(m => m.file);
@@ -376,12 +416,13 @@ function updatePlayWhat() {
 }
 
 function renderDetail() {
+  if (renaming) return;
   const m = motions.find(x => x.file === sel);
   if (!m) { $('dname').textContent = '동작이 없습니다'; return; }
-  $('dname').textContent = m.name;
+  $('dname').innerHTML = `${esc(m.name)}<button class="ren" title="이름 바꾸기 (더블클릭도 됨)">✎</button>`;
+  $('dname').querySelector('.ren').onclick = () => startRename(m.file, $('dname'));
   $('dmeta').innerHTML = `${m.dur.toFixed(1)}초 · ${m.n}점 · ${esc(m.robot)}` + (m.scene ? ` · 맵: ${esc(m.scene)} (${esc(m.mount)})` : '') + ` · 만든 방법: ${esc(m.made_by)}`
     + (m.author ? ` · ${esc(m.author)}` : '') + (m.created ? ` · ${esc(m.created)}` : '');
-  $('status').value = ['시험', '확정', '보류'].includes(m.status) ? m.status : '시험';
   $('notes').value = m.notes || '';
   $('mname').value = m.name;
   $('toolwarn').style.display = /웍|로봇2|aab4/.test(m.name + m.robot) ? '' : 'none';
@@ -446,6 +487,7 @@ async function poll() {
     const hn = r.host;
     $('rstate').textContent = r.connected ? `${hn} 연결됨${r.busy ? ' · ' + r.busy : ''}` : r.link ? `${hn} 접속 중…` : '로봇 연결 안 됨';
     $('bconn').textContent = (r.link || r.busy === '재연결 기다림') ? '연결 끊기' : '연결';
+    $('bconnAll').disabled = st.robots.length > 0 && st.robots.every(x => (fs[x.alias] || {}).link);
     $('breal').disabled = !r.connected || !!r.busy;
     $('brec').disabled = !r.connected || !!r.busy;
     $('brecstop').disabled = !r.recording;
@@ -480,6 +522,7 @@ $('bconn').onclick = () => {
   }
   api('/api/robot/connect', {host: h});
 };
+$('bconnAll').onclick = () => api('/api/robot/connect_all', {});
 const stop = () => api('/api/robot/stop', {all: true});      // 정지는 연결된 모든 로봇에
 $('host').onchange = () => { if (curHost()) { $('readout').innerHTML = ''; poll(); } };
 $('fleet').onclick = e => { const b = e.target.closest('[data-host]'); if (!b) return; $('host').value = b.dataset.host; $('readout').innerHTML = ''; poll(); };
@@ -489,7 +532,7 @@ function getCode() { const m = document.cookie.match(/player_code=([^;]+)/); ret
 function openLink(u) { const a = document.createElement('a'); a.href = u; document.body.appendChild(a); a.click(); a.remove(); }
 $('bviz').onclick = () => {
   const l = playList(); if (!l.length) return;
-  if (st && st.local) return api('/api/rviz/play', {files: l, rate: +$('rate').value, loop: $('loop').checked, scene: $('scene').value, mount: $('mount').value});
+  if (st && st.local) return api('/api/rviz/play', {files: l, rate: rateNow(), loop: $('loop').checked, scene: $('scene').value, mount: $('mount').value});
   openLink('jetcobot-rviz://play?' + new URLSearchParams([['rate', $('rate').value], ['loop', $('loop').checked ? 1 : 0], ['scene', $('scene').value], ['mount', $('mount').value], ...l.map(f => ['f', f])]));
   api('/api/rviz/note', {files: l});
 };
@@ -500,12 +543,29 @@ $('bwok').onclick = async () => {
   try { await api('/api/robot/play', {preset: 'robot2_wok', host: 'jetcobot_aab4'}); await poll(); }
   finally { wokSubmitting = false; updateWok(); }
 };
+// 재생 속도: 슬라이더·숫자 입력·빠른 버튼 (2026-12-02 팀 요청: 값을 자유롭게)
+const REAL_MAX = 3;   // 2026-12-02 사용자 요청: 실제 로봇 3배까지
+function rateNow() { const v = +$('rate').value; return isFinite(v) && v > 0 ? Math.min(4, Math.max(0.1, v)) : 1; }
+function realRate() { return Math.round(Math.min(REAL_MAX, rateNow()) * 100) / 100; }
+function setRate(v, from) {
+  v = Math.round(Math.min(4, Math.max(0.1, +v || 1)) * 100) / 100;
+  if (from !== 'num') $('rate').value = v;
+  if (from !== 'range') $('rateR').value = v;
+  $('ratewarn').textContent = v > REAL_MAX ? `실제 로봇은 ${REAL_MAX}배로` : '';
+  localStorage.setItem('playRate', v);
+}
+$('rateR').addEventListener('input', e => setRate(e.target.value, 'range'));
+$('rate').addEventListener('input', e => { if (e.target.value !== '' && +e.target.value > 0) setRate(e.target.value, 'num'); });
+$('rate').addEventListener('change', e => setRate(e.target.value));
+document.querySelectorAll('[data-rate]').forEach(b => b.onclick = () => setRate(b.dataset.rate));
+setRate(localStorage.getItem('playRate') || 1);
 $('breal').onclick = () => {
   const l = playList(); if (!l.length) return;
   const names = motions.filter(m => l.includes(m.file)).map(m => m.name).join('\n');
-  const rr = +$('rate').value > 2 ? 1 : +$('rate').value;   // 실제 로봇은 2배까지(2026-12-02). 미리보기 전용 4배를 골라 두면 1배로
-  const over = +$('rate').value > 2 ? `\n(4배는 미리보기 전용 — 로봇은 1배로)` : (rr > 1 ? `\n⚠ ${rr}배속: 모터가 따라가지 못하면 동작이 어긋날 수 있어요` : '');
-  if (confirm(`실제 로봇으로 재생합니다 (×${rr})${over}\n\n${names}\n\n주변을 비웠나요?`))
+  const rr = realRate();   // 실제 로봇은 REAL_MAX 배까지. 그보다 빠른 값은 미리보기 전용 — 로봇은 REAL_MAX 배로
+  const over = rateNow() > REAL_MAX ? `\n(${rateNow()}배는 미리보기 전용 — 로봇은 ${REAL_MAX}배로)` : '';
+  const warn = rr > 1 ? `\n⚠ ${rr}배속: 모터가 따라가지 못하면 동작이 어긋날 수 있어요` : '';
+  if (confirm(`실제 로봇으로 재생합니다 (×${rr})${over}${warn}\n\n${names}\n\n주변을 비웠나요?`))
     api('/api/robot/play', {files: l, rate: rr});
 };
 function coopSync() {                                // 협동 동작 하나만 고르면 두 로봇 재생 칸 보이기
@@ -525,8 +585,8 @@ $('bcoop').onclick = () => {
   const m = motions.find(x => x.file === l[0]); if (!m || !m.partner) return;
   const h1 = $('coop1').value, h2 = $('coop2').value;
   if (h1 === h2) return alert('로봇1·로봇2 자리에 서로 다른 로봇을 고르세요.');
-  const rr = +$('rate').value > 2 ? 1 : +$('rate').value;
-  if (confirm(`두 로봇을 같이 재생합니다 (×${rr})${rr > 1 ? ' ⚠ 빠른 재생' : ''}\n\n${m.name}\n로봇1 자리 = ${h1}\n로봇2 자리 = ${h2}\n\n두 로봇이 먼저 시작 자세로 천천히 움직인 뒤 같이 출발합니다.\n두 팔 주변을 비웠나요? (Esc = 둘 다 정지)`))
+  const rr = realRate();
+  if (confirm(`두 로봇을 같이 재생합니다 (×${rr})${rateNow() > REAL_MAX ? ` (${rateNow()}배는 미리보기 전용)` : ''}${rr > 1 ? ' ⚠ 빠른 재생' : ''}\n\n${m.name}\n로봇1 자리 = ${h1}\n로봇2 자리 = ${h2}\n\n두 로봇이 먼저 시작 자세로 천천히 움직인 뒤 같이 출발합니다.\n두 팔 주변을 비웠나요? (Esc = 둘 다 정지)`))
     api('/api/robot/play_coop', {file: l[0], rate: rr, hosts: {robot1: h1, robot2: h2}});
 };
 const termHist = JSON.parse(localStorage.getItem('termHist') || '[]'); let termIdx = termHist.length;
@@ -550,7 +610,7 @@ $('brecstop').onclick = () => { api('/api/robot/record_stop', {}); $('recname').
 $('bsave').onclick = () => {
   const name = $('mname').value.trim();
   if (!name) return alert('동작 이름을 적어 주세요.');
-  api('/api/motion/update', {file: sel, name, status: $('status').value, notes: $('notes').value});
+  api('/api/motion/update', {file: sel, name, notes: $('notes').value});
 };
 $('mname').addEventListener('keydown', e => { if (e.key === 'Enter') $('bsave').click(); });
 $('upload').onchange = async e => {
@@ -764,7 +824,7 @@ function v3frame(now) {
     if (v3t >= tl.dur) { follow = null; v3on = false; $('v3play').textContent = '▶ 재생'; }
     show3d();
   } else if (v3on && tl) {
-    v3t += (now - v3last) / 1000 * +$('rate').value;
+    v3t += (now - v3last) / 1000 * rateNow();
     if (v3t >= tl.dur) { if ($('v3loop').checked) v3t = 0; else { v3t = tl.dur; v3on = false; $('v3play').textContent = '▶ 재생'; } }
     show3d();
   }

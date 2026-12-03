@@ -591,6 +591,17 @@ class H(BaseHTTPRequestHandler):
         elif path == "/api/rviz/stop":
             RVIZ.stop()
             log(who + "RViz 닫음")
+        elif path == "/api/robot/connect_all":          # 등록된 로봇을 한꺼번에 연결 (2026-12-02)
+            hosts = [x["alias"] for x in robots()]
+            todo = [h for h in hosts if not robot(h).linked()]
+            if not todo:
+                raise RuntimeError("등록된 로봇이 모두 이미 연결되어 있습니다." if hosts else "등록된 로봇이 없습니다.")
+            log(f"{who}모두 연결 요청: {', '.join(todo)}", "send")
+            for h in todo:                               # SSH 접속은 로봇마다 따로 돌아서 동시에 진행됨
+                err = robot(h).start(h)
+                if err:
+                    log(f"{h}: {err}", "err")
+            return {"hosts": todo}
         elif path == "/api/robot/connect":
             log(f"{who}연결 요청", "send")
             err = R.start(R.host)
@@ -738,22 +749,24 @@ class H(BaseHTTPRequestHandler):
             if preset and R.host != "jetcobot_aab4":
                 raise RuntimeError("로봇2를 연결하세요.")
             items = ["2_로봇2_크랭크_웍질_1.2초x5.json"] if preset else c["files"]
-            pts_all = []
+            pts_all, grip_all = [], []
             for f in items:                                     # 여러 동작은 시간을 이어 붙여 한 번에
                 m, pts = ml.load(mfile(f))
                 ml._check_limits(pts)
                 off = pts_all[-1][0] + 1.0 if pts_all else 0.0
                 if pts_all:
                     pts_all.append([off - 0.5] + pts_all[-1][1:])   # 0.5초 머무름 후 다음 동작 첫 자세로 1초
-                pts_all += [[round(p[0] + off + (0.5 if off else 0), 4)] + p[1:] for p in pts]
+                sh = off + (0.5 if off else 0)
+                pts_all += [[round(p[0] + sh, 4)] + p[1:] for p in pts]
+                grip_all += [[round(float(g[0]) + sh, 3), int(g[1])] for g in (m.get("gripper") or [])]
                 hint = m.get("play_hint", {})
             speed = int(hint.get("speed", 80) if preset else c.get("speed") or hint.get("speed", 80))
             R.play_result = ""
             R.busy = "시작 자세로 이동 중"
-            rate = 1.0 if preset else min(2.0, float(c.get("rate", 1.0)))   # 실제 로봇은 2배까지 (4배는 미리보기 전용, 2026-12-02 사용자 요청으로 2배 허용)
+            rate = 1.0 if preset else max(0.1, min(3.0, float(c.get("rate", 1.0))))   # 실제 로봇은 0.1~3배 (4배는 미리보기 전용, 2026-12-02 사용자 요청으로 3배 허용)
             R.play_rate = rate
             R.send(cmd="play_traj", points=pts_all, speed=speed, mode="lead", lead=float(hint.get("lead", 0.12)),
-                       hz=30, rate=rate, repeat=1)
+                       hz=30, rate=rate, repeat=1, gripper=grip_all)
             log(f"{who}▶ 실제 로봇 재생: {', '.join(items)} (속도 {speed}, ×{rate})", "send")
         elif path == "/api/robot/play_coop":            # 협동 동작: 동작 로봇 + 짝 로봇을 같은 순간에 출발
             m, pts = ml.load(mfile(c["file"]))
@@ -761,36 +774,37 @@ class H(BaseHTTPRequestHandler):
             if not pa or m.get("mount") not in ("robot1", "robot2"):
                 raise RuntimeError("두 로봇 궤적이 함께 들어 있는 협동 동작이 아닙니다.")
             hosts = c.get("hosts") or {}
-            plan = [(m["mount"], pts), (pa["mount"], pa["points"])]
+            pa_full = m.get("partner") or {}
+            plan = [(m["mount"], pts, m.get("gripper") or []), (pa["mount"], pa["points"], pa_full.get("gripper") or [])]
             rs = []
-            for mount, p in plan:
+            for mount, p, g in plan:
                 h = hosts.get(mount)
                 if not h or h not in ROBOTS or not ROBOTS[h].connected:
                     raise RuntimeError(f"{'로봇1' if mount == 'robot1' else '로봇2'} 자리 로봇({h or '선택 안 함'})이 연결되어 있지 않습니다.")
                 ml._check_limits(p)
-                rs.append((ROBOTS[h], p))
+                rs.append((ROBOTS[h], p, g))
             if rs[0][0] is rs[1][0]:
                 raise RuntimeError("로봇1·로봇2 자리에 서로 다른 로봇을 고르세요.")
-            if any(r.busy for r, _ in rs):
+            if any(r.busy for r, _, _ in rs):
                 raise RuntimeError("한 로봇이 아직 다른 일을 하고 있습니다.")
             hint = m.get("play_hint", {})
             speed = int(c.get("speed") or hint.get("speed", 80))
-            rate = min(2.0, float(c.get("rate", 1.0)))
-            for r, p in rs:
+            rate = max(0.1, min(3.0, float(c.get("rate", 1.0))))
+            for r, p, g in rs:
                 r.armed, r.failed, r.busy, r.play_result = False, False, "협동 재생", ""
                 r.send(cmd="play_traj", points=p, speed=speed, mode="lead", lead=float(hint.get("lead", 0.12)),
-                       hz=30, rate=rate, repeat=1, sync=True)
+                       hz=30, rate=rate, repeat=1, sync=True, gripper=g)
 
             def _go(rs=rs, who=who, rate=rate):
                 t0 = time.time()
                 while time.time() - t0 < 90:
-                    if all(r.armed for r, _ in rs):
-                        for r, _ in rs:                 # 두 로봇에 연달아 (몇 ms 차이)
+                    if all(r.armed for r, *_ in rs):
+                        for r, *_ in rs:                 # 두 로봇에 연달아 (몇 ms 차이)
                             r.send(cmd="go")
-                        sync_start([r.host for r, _ in rs], rate)
-                        log(f"{who}▶ 협동 재생 출발 ({', '.join(r.host for r, _ in rs)})", "ok")
-                        while any(r.busy for r, _ in rs):       # 재생 중 한쪽이 실패·끊김 → 다른 쪽도 바로 정지
-                            if any(r.failed or not r.linked() for r, _ in rs):
+                        sync_start([r.host for r, *_ in rs], rate)
+                        log(f"{who}▶ 협동 재생 출발 ({', '.join(r.host for r, *_ in rs)})", "ok")
+                        while any(r.busy for r, *_ in rs):       # 재생 중 한쪽이 실패·끊김 → 다른 쪽도 바로 정지
+                            if any(r.failed or not r.linked() for r, *_ in rs):
                                 for r2, _ in rs:
                                     try:
                                         r2.send(cmd="stop")
@@ -800,10 +814,10 @@ class H(BaseHTTPRequestHandler):
                                 return
                             time.sleep(0.05)
                         return
-                    if any(not r.busy or not r.linked() for r, _ in rs):     # 한쪽이 실패·정지 → 둘 다 멈춤
+                    if any(not r.busy or not r.linked() for r, *_ in rs):     # 한쪽이 실패·정지 → 둘 다 멈춤
                         break
                     time.sleep(0.02)
-                for r, _ in rs:
+                for r, *_ in rs:
                     try:
                         r.send(cmd="stop")
                     except Exception:
@@ -871,7 +885,7 @@ class H(BaseHTTPRequestHandler):
             json.dump(m, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
             from make_index import make_index
             make_index(quiet=True)
-            log(f"{who}고침: " + (f"{old} → 이름 '{m['name']}', " if m["name"] != old else f"{m['name']} → ") + f"상태 {m.get('status')}", "ok")
+            log(f"{who}고침: " + (f"{old} → 이름 '{m['name']}'" if m["name"] != old else f"{m['name']} 메모"), "ok")
         else:
             raise ValueError("모르는 요청: " + path)
 
