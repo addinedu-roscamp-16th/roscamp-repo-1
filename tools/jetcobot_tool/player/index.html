@@ -4,17 +4,24 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>젯코봇 도구</title>
+<script>document.documentElement.dataset.theme = localStorage.getItem('theme') === 'dark' ? 'dark' : 'light';</script>
 <style>
   :root {
     --bg: #f6f7f9; --panel: #ffffff; --line: #e3e6eb; --text: #1d2330; --muted: #687385;
     --accent: #2f6fed; --accent-soft: #e8efff; --ok: #1a7f37; --warn: #b26b00; --stop: #d1242f;
     --c1: #2f6fed; --c2: #e8710a; --c3: #1a9e5c; --c4: #c2185b; --c5: #7b4ddb; --c6: #8a6d3b;
+    --sel: #dff1ff; --sel-hover: #d2eaff; --sel-edge: #3a9be0; color-scheme: light;
   }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #14171c; --panel: #1c2027; --line: #2c323c; --text: #e6e9ef; --muted: #98a2b3;
+  /* 테마: 맨 위 오른쪽 Light/Dark (2026-12-04) — html[data-theme] */
+  :root[data-theme="dark"] {
+    color-scheme: dark; --sel: #17324d; --sel-hover: #1c3c5c; --sel-edge: #4aa3ec;
+    --bg: #14171c; --panel: #1c2027; --line: #2c323c; --text: #e6e9ef; --muted: #98a2b3;
       --accent: #6b9bff; --accent-soft: #1f2b45; --ok: #4cc276; --warn: #e0a33a; --stop: #ff5c5c;
-      --c1: #6b9bff; --c2: #ff9d4d; --c3: #4cc276; --c4: #f06292; --c5: #a98bff; --c6: #c9a56b; }
+      --c1: #6b9bff; --c2: #ff9d4d; --c3: #4cc276; --c4: #f06292; --c5: #a98bff; --c6: #c9a56b;
   }
+  .themesw { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .themesw button { border: none; border-radius: 0; padding: 5px 10px; font-size: 12px; background: var(--panel); color: var(--muted); }
+  .themesw button.on { background: var(--accent); color: #fff; font-weight: 600; }
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.5 system-ui, "Noto Sans KR", "NanumGothic", sans-serif; background: var(--bg); color: var(--text); }
   header { display: flex; align-items: center; gap: 12px; padding: 10px 18px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
@@ -101,11 +108,128 @@
   .ratebox .warn:empty { display: none; }
   .readout { font: 12px/1.6 ui-monospace, "D2Coding", monospace; background: var(--bg); border-radius: 8px; padding: 8px 10px; margin-top: 10px; }
   .readout th { text-align: left; font-weight: 600; padding-right: 4px; } .readout td { padding-left: 4px; }
-  .poses { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; margin-top: 8px; }
+  .poses { overflow: visible; border: 1px solid var(--line); border-radius: 8px; margin-top: 8px; }
   .poses div { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
   .poses div:last-child { border-bottom: none; }
+  .poses .drag { cursor: grab; color: var(--muted); user-select: none; padding: 0 2px; }
+  .poses div.dragging { opacity: .4; }
+  .poses div.dropabove { box-shadow: inset 0 2px 0 var(--accent); }
+  .poses div.dropbelow { box-shadow: inset 0 -2px 0 var(--accent); }
+  .poses .mv { padding: 1px 6px; font-size: 11px; }
+  .poses .prow { flex-wrap: wrap; row-gap: 4px; min-width: 0; cursor: pointer; }
+  .poses .prow.psel { background: var(--sel); box-shadow: inset 3px 0 0 var(--sel-edge); }
+  .poses .pname code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .poses .hidebot { display: none !important; }
+  .botfilter button { padding: 2px 9px; font-size: 12px; border-radius: 12px; }
+  .botfilter button.on { color: #fff; }
+  .poses .pnum { min-width: 18px; text-align: center; }
+  .poses .pname { flex: 1 1 160px; min-width: 120px; display: flex; flex-direction: column; }
+  .poses .pname b { cursor: text; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .poses .pname code { flex: none; }
+  .poses .pbtns { display: flex; gap: 4px; flex-shrink: 0; align-items: center; margin-left: auto; flex-wrap: wrap; }
+  .poses .pbtns button { padding: 3px 8px; font-size: 12px; }
+  .poses .pdel { color: var(--stop); border-color: color-mix(in srgb, var(--stop) 55%, var(--line)); font-weight: 600; }
+  .poses .pdel:hover:not(:disabled) { background: var(--stop); color: #fff; border-color: var(--stop); }
+  .pdelall:not(:disabled) { color: var(--stop); border-color: color-mix(in srgb, var(--stop) 55%, var(--line)); font-weight: 600; }
+  .pdelall:hover:not(:disabled) { background: var(--stop); color: #fff; border-color: var(--stop); }
+  .rtag { font-size: 11px; padding: 1px 6px; border-radius: 9px; color: #fff; flex-shrink: 0; }
+  .poses div.pgrip { background: color-mix(in srgb, var(--warn) 9%, transparent); }
+  .poses div.seqnow { background: color-mix(in srgb, var(--accent) 22%, transparent); box-shadow: inset 4px 0 0 var(--accent); }
+  .poses div.seqdone { opacity: .55; }
+  .poses div.seqnext { box-shadow: inset 4px 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
   .poses code { color: var(--muted); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .needbot:disabled { cursor: not-allowed; }
+  /* 동작 녹화 탭 (2026-12-04) */
+  .poselay { display: grid; grid-template-columns: 1fr 310px; gap: 14px; padding: 0 18px 14px; max-width: 1400px; margin: 0 auto; align-items: start; }
+  .poselay .panel { padding: 12px 14px; }
+  .poselay h4 { margin: 0 0 8px; font-size: 14px; }
+  .poseside { display: flex; flex-direction: column; gap: 12px; }
+  .posemain { padding: 0 !important; }
+  .ptool { position: sticky; top: 0; z-index: 5; background: var(--panel); padding: 8px 14px 6px; border-bottom: 1px solid var(--line); border-radius: 10px 10px 0 0; }
+  .ptool .row { margin: 4px 0; }
+  .poses .pnum:empty { display: none; }
+  .ptool #poseSaveBtns button { padding: 6px 9px; }
+  .vsep { width: 1px; align-self: stretch; background: var(--line); margin: 0 2px; }
+  .posemain .poses { border: none; border-radius: 0 0 10px 10px; margin: 0; }
+  .poses .prow { flex-wrap: nowrap !important; padding: 3px 10px !important; min-height: 34px; }
+  .poses .pname { flex-direction: row !important; align-items: baseline; gap: 10px; min-width: 0; }
+  .poses .pname b { flex: none; max-width: 55%; }
+  .poses .pname code { flex: 1 1 auto !important; min-width: 0; }
+  .poses .pmore { padding: 2px 9px !important; font-weight: 700; letter-spacing: 1px; }
+  #pmenu { position: fixed; z-index: 50; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.18); padding: 4px; display: none; flex-direction: column; min-width: 150px; }
+  #pmenu button { border: none; text-align: left; padding: 6px 10px; border-radius: 6px; background: none; }
+  #pmenu button:hover { background: var(--accent-soft); }
+  .pickall { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; font-size: 13px; user-select: none; }
+  .pickall input { margin: 0; }
+  #pmenu .pdel2 { color: var(--stop); font-weight: 600; }
+  /* 타임라인 탭 (2026-12-04) */
+  .tllay { padding: 0 18px 14px; max-width: 1400px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+  .tllay .panel { padding: 8px 14px; }
+  .tltop .row { margin: 4px 0; }
+  .tlmid { display: grid; grid-template-columns: 1fr 330px; gap: 12px; }
+  #tlv3 { width: 100%; height: 360px; display: block; border-radius: 8px; touch-action: none; }
+  .tlstate { font-size: 12px; font-weight: 600; }
+  .tlside { display: flex; flex-direction: column; max-height: 420px; }
+  .tlside h4 { margin: 0; font-size: 14px; }
+  .tlpal { flex: 1; overflow: auto; border: 1px solid var(--line); border-radius: 8px; min-height: 90px; }
+  .tlpi { display: flex; align-items: center; gap: 6px; padding: 3px 8px; border-bottom: 1px solid var(--line); font-size: 12.5px; cursor: grab; }
+  .tlpi:hover { background: var(--accent-soft); }
+  .tlpi .tlpn { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tlpi button { padding: 0 7px; font-size: 12px; }
+  .tldetail { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; font-size: 13px; }
+  .tldetail h4 { font-size: 13px; }
+  .tldetail .row { margin: 5px 0; }
+  .tldetail .tdang { font-size: 11.5px; color: var(--muted); display: block; }
+  .tlctl { margin: 2px 0 8px; }
+  .tlscroll { overflow-x: auto; overflow-y: hidden; border: 1px solid var(--line); border-radius: 8px; }
+  .tllanes { position: relative; min-width: 100%; width: max-content; }
+  .tlrow { display: flex; border-bottom: 1px solid var(--line); }
+  .tlrow:last-of-type { border-bottom: none; }
+  .tllab { position: sticky; left: 0; z-index: 3; width: 118px; flex: none; background: var(--panel); border-right: 1px solid var(--line); padding: 6px 8px; font-size: 12px; display: flex; flex-direction: column; gap: 3px; align-items: flex-start; }
+  .tllab select { padding: 1px 4px; font-size: 12px; }
+  .tlrow.lanesel .tllab { box-shadow: inset 5px 0 0 var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
+  .tllanepick { display: inline-flex; gap: 0; }
+  .tlgrp { font-size: 12px; margin-right: 2px; }
+  .tlseq { position: absolute; top: 9px; height: 10px; border-radius: 3px; cursor: grab; opacity: .85;
+    background: repeating-linear-gradient(135deg, var(--c) 0 6px, color-mix(in srgb, var(--c) 45%, transparent) 6px 12px); }
+  .tlseq.on { opacity: 1; outline: 3px solid var(--accent); outline-offset: 1px; }
+  .tlrec { background: #7b4fd6; border-color: #7b4fd6; color: #fff; font-weight: 600; }
+  .tlrec:hover { background: #6840bd; border-color: #6840bd; }
+  .tlgo { background: #2fa35a; border-color: #2fa35a; color: #fff; font-weight: 600; }
+  .tlgo:hover { background: #268a4b; border-color: #268a4b; }
+  .tllanepick button { border-radius: 0; margin: 0 -1px 0 0; }
+  .tllanepick button:first-child { border-radius: 8px 0 0 8px; }
+  .tllanepick button:last-child { border-radius: 0 8px 8px 0; }
+  .tlrow.lanesel .tltrack { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  .tltrack { position: relative; flex: none; cursor: crosshair; }
+  .tlruler { height: 24px; background: var(--bg); }
+  .tlrulerrow .tllab { padding: 3px 8px; color: var(--muted); }
+  .tltick { position: absolute; top: 14px; height: 10px; border-left: 1px solid var(--line); font-size: 10px; color: var(--muted); padding-left: 2px; line-height: 1; }
+  .tltick.big { top: 2px; height: 22px; border-left-color: var(--muted); }
+  .tllane { height: 74px; }
+  .tlbar { position: absolute; top: 30px; height: 10px; border-radius: 5px 0 0 5px; opacity: .55; cursor: grab; }
+  .tlbar:hover { opacity: .85; }
+  .tlbar.on { opacity: 1; outline: 3px solid var(--accent); outline-offset: 1px; }
+  .tlbar.tight { outline: 2px dashed var(--stop); }
+  .tlh { position: absolute; left: -3px; top: -4px; width: 8px; height: 18px; border-radius: 3px; background: var(--text); opacity: .0; cursor: ew-resize; }
+  .tlbar:hover .tlh, .tlbar.on .tlh { opacity: .6; }
+  .tlkey { position: absolute; top: 26px; width: 16px; height: 16px; margin-left: -8px; transform: rotate(45deg); background: var(--panel); border: 3px solid; border-radius: 3px; cursor: grab; z-index: 2; }
+  .tlkey.on { background: var(--accent); border-color: var(--accent) !important; box-shadow: 0 0 0 2px var(--panel), 0 0 0 5px var(--accent); z-index: 3; }
+  .tlname.on { color: var(--accent); font-weight: 700; }
+  .tlname { position: absolute; top: 48px; margin-left: -4px; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: grab; color: var(--text); }
+  .tlgrip { position: absolute; top: 3px; transform: translateX(-50%); height: 20px; padding: 0 5px; font-size: 11px; white-space: nowrap; text-align: center; line-height: 16px; border-radius: 10px; border: 2px solid; cursor: grab; z-index: 2; background: var(--panel); }
+  .tlgrip.open { border-color: #2fa35a; } .tlgrip.close { border-color: #8c4fa6; }
+  .tlgrip.on { background: var(--accent); border-color: var(--accent) !important; color: #fff; font-weight: 700; box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); z-index: 3; }
+  .tlempty { position: absolute; left: 140px; top: 40px; right: 16px; padding: 10px 14px; border: 1px dashed var(--line); border-radius: 8px; background: var(--panel); color: var(--muted); font-size: 13px; pointer-events: none; z-index: 5; }
+  .tlbox { position: absolute; border: 2px dashed var(--accent); background: color-mix(in srgb, var(--accent) 22%, transparent); pointer-events: none; z-index: 6; }
+  .tlplay { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--stop); pointer-events: none; z-index: 4; }
+  /* 마우스 올리면 끌기 안내 (2026-12-04) */
+  .poses .prow:hover { background-color: color-mix(in srgb, var(--accent) 7%, transparent); }
+  .poses .prow.psel:hover { background-color: var(--sel-hover); }
+  .poses .prow:hover .drag { color: var(--accent); font-weight: 700; transform: scale(1.25); }
+  .poses .dhint { display: none; font-size: 11px; color: var(--accent); white-space: nowrap; margin-right: 4px; pointer-events: none; }
+  .poses:not(.isdrag) .prow:hover .dhint { display: inline; }
+  @media (max-width: 1000px) { .poselay { grid-template-columns: 1fr; } }
   @media (max-width: 900px) { .ctl { grid-template-columns: 1fr; } .jg { grid-template-columns: repeat(3, 1fr); } }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; } .grid2 { grid-template-columns: 1fr; } }
 </style>
@@ -120,6 +244,7 @@
   <button id="bconnAll" title="등록된 로봇(젯코봇)을 한꺼번에 연결">모두 연결</button>
   <button id="bregOpen" title="처음 쓰는 로봇을 목록에 추가">＋ 로봇 등록</button>
   <span class="grow"></span>
+  <span class="themesw" title="화면 테마"><button data-theme-set="light">Light</button><button data-theme-set="dark">Dark</button></span>
   <span class="hint" id="share"></span>
   <span class="hint">Esc = 정지</span>
   <button class="stop" id="bstopTop">■ 정지</button>
@@ -138,7 +263,8 @@
   <div class="hint">로봇 이름은 보통 핫스팟 이름 끝 4자리로 (jetcobot_xxxx). IP 는 로봇 화면이나 공유기에서 확인. 로봇이 켜져 있고 같은 와이파이여야 해요.</div>
 </div>
 
-<nav class="tabs"><button id="tabBtnCtl" class="on">조작</button><button id="tabBtnMotion">애니메이션</button></nav>
+<nav class="tabs"><button id="tabBtnCtl" class="on">조작</button><button id="tabBtnPose">동작 녹화</button><button id="tabBtnMotion">애니메이션</button><button id="tabBtnTL">타임라인</button></nav>
+<div id="pmenu"></div>
 
 <div id="tabCtl" class="ctl">
   <section style="display:flex;flex-direction:column;gap:14px">
@@ -164,23 +290,7 @@
         <input type="range" id="gval" min="0" max="100" value="100" style="flex:1"> <b id="gvalv" style="width:30px">100</b>
         <button class="needbot" id="gApply">값 적용</button>
       </div>
-      <div class="hint">0 = 닫힘, 100 = 열림 · 웍 공구를 단 로봇은 그리퍼가 없어요</div>
-    </div>
-    <div class="panel">
-      <h4>자세 기록 <span class="hint">· 팀 공용</span></h4>
-      <div class="row"><input id="poseName" placeholder="자세 이름 (예: 웍 위)" style="flex:1"><button class="needbot" id="bPoseSave">현재 자세 저장</button></div>
-      <div class="poses" id="poseList"></div>
-      <div class="row"><button id="bPoseCode">파이썬 코드로 복사</button><span class="hint">주피터에 붙여넣기용</span></div>
-      <div class="box" style="margin-top:10px">
-        <h4>자세 → 동작으로 저장</h4>
-        <div class="hint">위 목록에서 체크한 순서대로 이어요 (번호 표시). 저장하면 애니메이션 탭에서 RViz·실제 로봇 재생.</div>
-        <div class="row">
-          <label>자세 사이 <input type="number" id="pSeg" value="2" min="0.3" max="30" step="0.5" style="width:60px">초</label>
-          <label>머무름 <input type="number" id="pHold" value="0.5" min="0" max="10" step="0.5" style="width:60px">초</label>
-        </div>
-        <div class="row"><input id="pMotion" placeholder="새 동작 이름" style="flex:1"><button class="primary" id="bPoseMotion">동작으로 저장</button></div>
-        <div class="hint" id="pOrder"></div>
-      </div>
+      <div class="hint">0 = 닫힘, 100 = 열림 · 웍 공구를 단 로봇은 그리퍼가 없어요 · 녹화 중엔 누른 시각도 동작에 기록</div>
     </div>
   </section>
   <section style="display:flex;flex-direction:column;gap:14px">
@@ -204,6 +314,77 @@
     </div>
     <div class="warn">⚠️ 조작 전에 주변을 비워 주세요. 웍 로봇(로봇2)은 웍 공구가 달려 있으면 테이블·화구에 부딪히지 않게 속도를 낮춰서 움직이세요. 멈추기: 위쪽 ■ 정지 또는 Esc.</div>
   </section>
+</div>
+
+<div id="tabPose" class="poselay" style="display:none">   <!-- 동작 녹화 탭 (2026-12-04 UI 정리) -->
+  <section class="panel posemain">
+    <div class="ptool">                               <!-- 위에 붙어 있는 버튼 막대 -->
+      <div class="row">
+        <input id="poseName" placeholder="자세 이름 (비우면 자세 1, 2…)" title="비워 두면 자동 이름. 나중에 ⋯ → 이름 바꾸기 또는 이름 더블클릭" style="width:150px">
+        <span id="poseSaveBtns" style="display:flex;gap:6px;flex-wrap:wrap"></span>
+        <span class="vsep"></span>
+        <button id="bAddGc" title="그리퍼 닫기 단계 넣기 (고른 줄 아래 · 체크한 마지막 자세 아래 · 없으면 맨 아래)">+ 그리퍼 닫기</button>
+        <button id="bAddGo" title="그리퍼 열기 단계 넣기">+ 그리퍼 열기</button>
+        <span class="vsep"></span>
+        <button class="needbot" id="bSeqPlay" title="체크한 자세가 있으면 체크 순서대로, 없으면 목록에 보이는 그대로 위에서부터 실제 로봇이 차례로 이동">▶ 순서대로 이동</button>
+        <button id="bSeqStop" disabled>■ 멈춤</button>
+      </div>
+      <div class="row">
+        <label class="pickall" title="누르면 보이는 자세 모두 체크 / 하나라도 체크돼 있으면 모두 해제"><input type="checkbox" id="cPickAll"> 전체</label>
+        <span class="hint" id="pickCount"></span>
+        <button id="bPickDel" class="pdelall" title="체크한 자세를 한꺼번에 지우기" style="display:none">선택 삭제</button>
+        <span class="vsep"></span>
+        <input id="pMotion" placeholder="새 애니메이션 이름" style="flex:1;min-width:150px">
+        <button class="primary" id="bPoseMotion" title="체크 안 하면 목록에 보이는 그대로, 체크하면 체크한 순서대로 이어서 애니메이션 목록에 저장">애니메이션 저장</button>
+        <button id="bPoseMotionDl" title="서버 동작 목록에는 넣지 않고, 동작 파일만 내 컴퓨터(다운로드 폴더)로 받아요">⬇ 다운로드</button>
+      </div>
+      <div class="row" style="margin:2px 0 0">
+        <span class="hint" id="selHint"></span>
+        <span class="botfilter" id="botFilter" style="margin-left:auto;display:flex;gap:4px" title="이 로봇 자세만 보기"></span>
+      </div>
+      <div class="hint" id="pOrder"></div>
+      <div class="hint" id="seqMsg"></div>
+    </div>
+    <div class="poses" id="poseList"></div>
+  </section>
+  <aside class="poseside">
+    <div class="panel">
+      <h4>지금 로봇 <span class="hint" id="pbotName"></span></h4>
+      <div class="readout" id="readout2" style="margin-top:0">각도: -</div>
+      <div class="btns" style="margin-top:8px">
+        <button class="needbot" data-cmd="release" title="손으로 움직이기">서보 풀기</button>
+        <button class="needbot" data-cmd="focus">서보 고정</button>
+        <button class="needbot" data-cmd="home">기본자세</button>
+        <button class="needbot" data-cmd="state">상태 읽기</button>
+      </div>
+      <div class="row">그리퍼 <button class="needbot" id="gOpen2">열기</button><button class="needbot" id="gClose2">닫기</button>
+        <span class="hint">녹화 중엔 시각도 기록</span></div>
+    </div>
+    <div class="panel">
+      <h4>연속 녹화 <span class="hint">· 손으로 움직이는 동안</span></h4>
+      <div class="row"><input id="recname" placeholder="동작 이름 (비우면 녹화 1, 2…)" style="flex:1;min-width:0"><input id="recby" placeholder="만든 사람" style="width:80px"></div>
+      <div class="row"><button id="brec" title="서보가 풀립니다. 팔을 손으로 받친 채 시작 · 3초 뒤부터 0.1초마다 기록">● 녹화 시작</button><button id="brecstop" disabled>■ 녹화 끝</button></div>
+      <div class="hint" id="recgrips"></div>
+    </div>
+    <div class="panel">
+      <h4>동작 불러오기 <span class="hint">· 자세로 나눠 목록에</span></h4>
+      <select id="loadMotionSel" style="width:100%"></select>
+      <div class="row"><select id="loadDetail" title="녹화한 동작을 자세 몇 개로 나눌지">
+          <option value="rough">간단히 (20°)</option><option value="normal" selected>보통 (10°)</option><option value="fine">자세히 (3°)</option></select>
+        <button id="bLoadMotion" title="저장된 동작을 자세들로 풀어 목록에 넣어요">자세로 불러오기</button></div>
+      <div class="hint" id="loadMsg">자세로 만든 동작은 그 자세 그대로, 녹화·계산한 동작은 멈춘 곳을 자세로 넣어요.</div>
+    </div>
+    <div class="panel">
+      <h4>설정</h4>
+      <div class="row"><label>이동 후 머무름 <input type="number" id="seqHold" value="0.5" min="0" max="10" step="0.5" style="width:55px">초</label>
+        <label><input type="checkbox" id="seqLoop"> 반복</label></div>
+      <div class="hint">▶ 순서대로 이동 (실제 로봇)</div>
+      <div class="row"><label>자세 사이 <input type="number" id="pSeg" value="2" min="0.3" max="30" step="0.5" style="width:55px">초</label>
+        <label>머무름 <input type="number" id="pHold" value="0.5" min="0" max="10" step="0.5" style="width:55px">초</label></div>
+      <div class="hint">애니메이션 저장·다운로드할 때. 로봇이 섞이면 줄 순서대로 그 로봇만 움직이고 다른 로봇은 기다려요.</div>
+      <div class="row"><button id="bPoseCode">파이썬 코드로 복사</button><span class="hint">주피터용</span></div>
+    </div>
+  </aside>
 </div>
 
 <main id="tabMotion" style="display:none">
@@ -291,16 +472,7 @@
     </div>
     <div class="warn" id="toolwarn">⚠️ 웍 로봇 동작은 <b>세로 꽂기 웍 공구</b>가 손목에 달려 있어야 합니다. 그리퍼 상태로 재생하면 화구·테이블에 부딪힐 수 있어요.</div>
 
-    <div class="box">
-      <h4>손으로 따기 → 공유 폴더에 저장</h4>
-      <div class="hint">서보가 풀립니다. 팔을 손으로 받친 채 시작 · 3초 뒤부터 기록</div>
-      <div class="row">
-        <input id="recname" placeholder="새 동작 이름" style="flex:1;min-width:200px">
-        <input id="recby" placeholder="만든 사람" style="width:110px">
-        <button id="brec">● 녹화 시작</button>
-        <button id="brecstop" disabled>■ 녹화 끝</button>
-      </div>
-    </div>
+    <div class="hint" style="margin:0 0 4px">손으로 움직여 녹화하기(연속 녹화)는 <b>동작 녹화</b> 탭 오른쪽에 있어요.</div>
 
     <div class="box">
       <h4>이름 · 메모</h4>
@@ -315,6 +487,57 @@
     </div>
   </section>
 </main>
+
+<div id="tabTL" class="tllay" style="display:none">   <!-- 타임라인 탭 (2026-12-04): 로봇마다 시간 막대, 동시에 움직임 -->
+  <section class="panel tltop">
+    <div class="row">
+      <select id="tlSel" title="저장해 둔 타임라인 (팀 공용)"></select><button id="tlNew">새로</button>
+      <input id="tlName" placeholder="타임라인 이름" style="width:170px"><button id="tlSave">💾 타임라인 저장</button><button id="tlDel" class="pdelall">지우기</button>
+      <span id="tlDirty" class="hint" style="color:var(--warn)"></span>
+      <span class="vsep"></span>
+      <select id="tlMotionSel" style="max-width:230px"></select>
+      <select id="tlDetailSel" title="자세를 얼마나 촘촘히 뽑을지"><option value="fine">자세히</option><option value="normal" selected>보통</option><option value="rough">대강</option></select>
+      <button id="tlFromMotion" title="애니메이션을 로봇별 시간 막대로 풀기 (동시에 움직이는 시각 그대로)">애니메이션에서 불러오기</button>
+      <button id="tlUpBtn" title="내 컴퓨터의 애니메이션 .json(또는 타임라인 .json)을 올려서 바로 타임라인으로 불러오기">📂 내 컴퓨터에서 불러오기</button><input type="file" id="tlUpFile" accept=".json" style="display:none">
+    </div>
+    <div class="row">
+      <input id="tlAnim" placeholder="새 애니메이션 이름" style="flex:1;min-width:200px">
+      <button id="tlAnimSave" class="primary" title="타임라인 그대로 애니메이션 목록에 저장 (두 로봇이면 협동 재생용)">애니메이션 저장</button>
+      <button id="tlAnimDl" title="서버 목록엔 넣지 않고 파일만 내 컴퓨터로">⬇ 다운로드</button>
+      <span class="hint" id="tlMsg"></span>
+    </div>
+  </section>
+  <div class="tlmid">
+    <section class="panel tl3d">
+      <canvas id="tlv3"></canvas>
+      <div class="row" style="margin:6px 0 0"><span class="hint" id="tlv3msg"></span><span class="grow"></span><span id="tlState" class="tlstate"></span></div>
+    </section>
+    <aside class="panel tlside">
+      <h4>자세 <span class="hint">· 시간 막대로 끌어다 놓기</span></h4>
+      <div class="botfilter row" id="tlPalBots" style="margin:4px 0"></div>
+      <div id="tlPal" class="tlpal"></div>
+      <div id="tlDetail" class="tldetail"></div>
+    </aside>
+  </div>
+  <section class="panel tlbottom">
+    <div class="row tlctl tlbotrow">   <!-- 로봇 조작 (2026-12-04): 고른 로봇에 바로 명령. 아래 + 버튼도 이 로봇 줄에 넣음 -->
+      <span class="hint">로봇</span><span id="tlLanePick" class="tllanepick"></span>
+      <span class="vsep"></span><b class="tlgrp">실제 로봇 움직이기</b>
+      <button data-tlcmd="home" title="모든 관절 0도 [0,0,0,0,0,0]">기본자세</button><button data-tlcmd="front" title="이 로봇의 정면 대기 자세">정면 대기</button>
+      <button data-tlcmd="release" title="손으로 움직이기 (팔을 받치고)">서보 풀기</button><button data-tlcmd="focus" title="지금 자세에서 고정">서보 고정</button>
+      <button data-tlgrip="100" title="실제 그리퍼를 지금 열어요">그리퍼 열기</button><button data-tlgrip="0" title="실제 그리퍼를 지금 닫아요">그리퍼 닫기</button>
+      <span class="vsep"></span><span class="hint" id="tlBotState"></span>
+    </div>
+    <div class="row tlctl">
+      <button id="tlPlay" class="primary">▶ 재생</button><button id="tlReal" class="tlgo" title="지금 타임라인을 저장 없이 실제 로봇으로 재생 (두 로봇이면 같이 출발, Esc = 정지)">🤖 실제 로봇 재생</button><button id="tlRealStop" class="pdelall" title="연결된 모든 로봇 정지 (Esc)">■ 정지</button><button id="tlHome" title="처음으로">⏮</button><b id="tlTime" style="min-width:110px"></b>
+      <label class="hint">속도 <select id="tlRate"><option value="0.5">0.5×</option><option value="1">1×</option><option value="1.5" selected>1.5×</option><option value="2">2×</option></select></label>
+      <span class="grow"></span><button id="tlUndo" title="Ctrl+Z">↶ 되돌리기</button>
+      <label class="hint">확대 <input type="range" id="tlZoom" min="8" max="120" value="40" style="width:110px;vertical-align:middle"></label>
+      <button id="tlAddNow" class="tlrec" title="실제 로봇의 지금 관절 각도를 빨간 선 위치에 ◆ 자세로 저장해요 (로봇은 안 움직임). 그리퍼가 바뀌었으면 그리퍼 열기/닫기도 같이 넣어요. 서보 풀기 → 손으로 자세 잡기 → 서보 고정 → 이 버튼">◆ 자세 저장</button>
+    </div>
+    <div id="tlScroll" class="tlscroll"><div id="tlLanes" class="tllanes"></div></div>
+  </section>
+</div>
 <div id="logwrap">
   <div id="logbox"><div class="ptab"><b>LOG</b></div><div class="panel" id="log"></div></div>
   <div id="termbox"><div class="ptab"><b>TERMINAL</b><span class="hint">mc. 으로 시작 = 팔 명령 (mc.get_angles()) · 그 외 = 로봇 라즈베리파이 셸 (ls, ip a) · ↑↓ 이전 명령</span></div>
@@ -328,7 +551,7 @@
 
 <script type="importmap">{"imports": {"three": "/vendor/three.module.js"}}</script>
 <script type="module">
-  import { Viewer } from '/viewer3d.js?v=20261201b';   // 바꾸면 예전에 캐시된 뷰어를 안 씀
+  import { Viewer } from '/viewer3d.js?v=20261204b';   // 바꾸면 예전에 캐시된 뷰어를 안 씀
   window.Viewer3D = Viewer;
   window.dispatchEvent(new Event('viewer3d-ready'));
 </script>
@@ -339,6 +562,12 @@ let motions = [], sel = null, checked = new Set(), logSince = 0, st = null;
 
 const ROBOT_PATHS = ['/api/robot/', '/api/pose/save', '/api/motion/from_poses'];
 function curHost() { const v = $('host').value; return v && v !== '__other' ? v : ''; }
+function motionSlug(n) { return String(n).replace(/[()\[\]{}]/g, '').replace(/[\s/\\:*?"<>|,]+/g, '_').replace(/^_+|_+$/g, '').replace(/×/g, 'x'); }   // = motion_lib.slug
+async function askOverwrite(name) {                  // 같은 이름 애니메이션 → 덮어쓸지 묻기. 돌려줌: false(없음) / true(덮어씀) / null(취소)
+  const f = motionSlug(name.trim()) + '.json', ls = await api('/api/motions');
+  if (!(ls || []).some(m => m.file === f)) return false;
+  return confirm(`같은 이름의 애니메이션이 있습니다: ${name.trim()}\n덮어쓰시겠습니까?`) ? true : null;
+}
 async function api(path, body) {
   if (body && !('host' in body) && ROBOT_PATHS.some(x => path.startsWith(x))) body = {...body, host: curHost()};   // 고른 로봇에 보냄
   const r = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
@@ -353,6 +582,9 @@ async function loadMotions() {
   if (!sel || !motions.find(m => m.file === sel)) sel = motions.length ? motions[0].file : null;
   checked = new Set([...checked].filter(f => motions.find(m => m.file === f)));
   renderList(); renderDetail();
+  const ls = $('loadMotionSel'), keep = ls.value;   // 조작 탭 '불러오기' 목록
+  ls.innerHTML = '<option value="">동작 고르기…</option>' + motions.map(m => `<option value="${esc(m.file)}">${esc(m.name)}</option>`).join('');
+  if (motions.some(m => m.file === keep)) ls.value = keep;
 }
 
 function renderList() {
@@ -491,6 +723,8 @@ async function poll() {
     $('breal').disabled = !r.connected || !!r.busy;
     $('brec').disabled = !r.connected || !!r.busy;
     $('brecstop').disabled = !r.recording;
+    if (!r.recording) recGrips = [];
+    $('recgrips').textContent = r.recording ? '● 녹화 중' + (recGrips.length ? ' · 그리퍼 ' + recGrips.map(g => g >= 50 ? '열기' : g <= 10 ? '닫기' : g).join(' → ') : ' · 그리퍼 버튼을 누르면 시각이 기록돼요') : '';
     $('bvizstop').disabled = st.local && !st.rviz;
     const box = $('log'), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
     const tbox = $('termout'), tEnd = tbox.scrollTop + tbox.clientHeight >= tbox.scrollHeight - 4;
@@ -501,7 +735,7 @@ async function poll() {
     if (atEnd) box.scrollTop = box.scrollHeight;
     if (tEnd) tbox.scrollTop = tbox.scrollHeight;
     if (st.log.some(l => /저장했습니다|고침:|지움 \(/.test(l[2]))) loadMotions();
-    if (st.log.some(l => /자세 (저장|지움)/.test(l[2]))) loadPoses();
+    if (st.log.some(l => /자세 (저장|지움|순서|이름|불러옴)/.test(l[2]))) loadPoses();
     updateCtl();
     if (st.local && st.urls.length) {
       $('share').innerHTML = '팀원: ' + st.urls.filter(u => !u.dev.startsWith('tailscale')).map(u => `<code>${u.url}</code>`).join(' ') + ` · 코드 <b>${esc(st.code)}</b>`;
@@ -602,10 +836,11 @@ $('term').addEventListener('keydown', e => {
   else if (e.key === 'ArrowDown') { termIdx = Math.min(termHist.length, termIdx + 1); $('term').value = termHist[termIdx] || ''; e.preventDefault(); }
 });
 $('brec').onclick = () => {
-  if (!$('recname').value.trim()) return alert('새 동작 이름을 적어 주세요.');
   if (confirm('서보가 풀립니다. 팔을 손으로 받치고 있나요?'))
     api('/api/robot/record_start', {name: $('recname').value, author: $('recby').value});
 };
+let recGrips = [];
+const recGrip = v => api('/api/robot/record_gripper', {value: v}).then(j => { if (j.ok) recGrips.push(v); });
 $('brecstop').onclick = () => { api('/api/robot/record_stop', {}); $('recname').value = ''; };
 $('bsave').onclick = () => {
   const name = $('mname').value.trim();
@@ -619,6 +854,15 @@ $('upload').onchange = async e => {
     if (j.ok) sel = null;
   }
   e.target.value = ''; loadMotions();
+};
+$('bLoadMotion').onclick = async () => {        // 동작 불러오기 → 자세 목록 (2026-12-04, 조작 탭)
+  const f = $('loadMotionSel').value;
+  if (!f) return alert('불러올 동작을 고르세요.');
+  const j = await api('/api/motion/to_poses', {file: f, detail: $('loadDetail').value});
+  if (j.ok === false) return;
+  await loadPoses();
+  $('loadMsg').textContent = (j.added.length ? `자세 ${j.added.length}개 넣음 (목록 맨 아래): ${j.added.join(', ')}` : '새로 넣은 자세 없음')
+    + (j.same.length ? ` · 이미 있음: ${j.same.join(', ')}` : '');
 };
 $('bdel').onclick = async () => {
   const m = motions.find(x => x.file === sel); if (!m) return;
@@ -642,11 +886,15 @@ $('breg').onclick = async () => {
 function showTab(t) {
   $('tabMotion').style.display = t === 'm' ? '' : 'none';
   $('tabCtl').style.display = t === 'c' ? '' : 'none';
-  $('tabBtnMotion').classList.toggle('on', t === 'm'); $('tabBtnCtl').classList.toggle('on', t === 'c');
-  location.hash = t === 'm' ? 'anim' : '';
+  $('tabPose').style.display = t === 'p' ? '' : 'none';
+  $('tabTL').style.display = t === 't' ? '' : 'none';
+  $('tabBtnMotion').classList.toggle('on', t === 'm'); $('tabBtnCtl').classList.toggle('on', t === 'c'); $('tabBtnPose').classList.toggle('on', t === 'p');
+  $('tabBtnTL').classList.toggle('on', t === 't');
+  location.hash = t === 'm' ? 'anim' : t === 'p' ? 'pose' : t === 't' ? 'timeline' : '';
+  if (t === 't' && window.tlOpen) window.tlOpen();
 }
-$('tabBtnMotion').onclick = () => showTab('m'); $('tabBtnCtl').onclick = () => showTab('c');
-if (location.hash === '#anim') showTab('m');
+$('tabBtnMotion').onclick = () => showTab('m'); $('tabBtnCtl').onclick = () => showTab('c'); $('tabBtnPose').onclick = () => showTab('p');
+$('tabBtnTL').onclick = () => showTab('t');
 
 // ───── 조작 ─────
 const AMIN = [-168, -135, -150, -145, -165, -180], AMAX = [168, 135, 150, 145, 165, 180];
@@ -680,52 +928,266 @@ $('cGet').onclick = async () => { const r = await freshState(); if (r) setGrid('
 $('aGo').onclick = () => cmd('angles', {values: gridVals('angGrid')});
 $('cGo').onclick = () => cmd('coords', {values: gridVals('crdGrid')});
 $('aFront').onclick = () => confirm(`[${gridVals('angGrid')}] 를 이 로봇의 정면 대기로 저장할까요?`) && api('/api/robot/front_save', {values: gridVals('angGrid')});
-$('gOpen').onclick = () => cmd('gripper', {value: 100});
-$('gClose').onclick = () => cmd('gripper', {value: 0});
-$('gApply').onclick = () => cmd('gripper', {value: +$('gval').value});
-setInterval(() => { if ($('live').checked && st && st.robot.connected && !st.robot.busy && $('tabCtl').style.display === '') cmd('state'); }, 1000);
+const gripTo = v => (st && st.robot.recording) ? recGrip(v) : cmd('gripper', {value: v});   // 녹화 중이면 시각도 기록
+$('gOpen').onclick = () => gripTo(100);
+$('gClose').onclick = () => gripTo(0);
+$('gOpen2').onclick = () => gripTo(100);
+$('gClose2').onclick = () => gripTo(0);
+$('gApply').onclick = () => gripTo(+$('gval').value);
+setInterval(() => { if (!seq && $('live').checked && st && st.robot.connected && !st.robot.busy && ($('tabCtl').style.display === '' || $('tabPose').style.display === '')) cmd('state'); }, 1000);
 
 let poses = [], pickOrder = [];
+let seq = null;
+let selPose = '';                                     // 줄 눌러 고른 자세 (하늘색): 자세 저장·그리퍼 넣기가 그 바로 아래로 (2026-12-04)
+let botView = '';                                   // 자세 목록: '' = 전체, 아니면 그 로봇 자세만 (그리퍼 단계는 늘 보임)
+const shortBot = h => String(h || '').replace(/^jetcobot_/, '');
+const BOTC = ['#2f6fed', '#d9480f', '#2b8a3e', '#9c36b5', '#c2255c'];
+const botColor = h => { const hs = (st && st.robots || []).map(x => x.alias); const i = hs.indexOf(h); return BOTC[(i < 0 ? [...String(h)].reduce((a, c) => a + c.charCodeAt(0), 0) : i) % BOTC.length]; };
+const botState = h => !st ? null : (st.robot && st.robot.host === h) ? st.robot : (st.fleet || []).find(f => f.host === h) || null;
+const botFor = p => { const h = p && p.robot; const b = h && botState(h); return b && b.connected ? h : curHost(); };   // 자세를 기록한 로봇 (연결 안 됐으면 고른 로봇)
+function renderSaveBtns() {                         // 연결된 로봇마다 '자세 저장' 버튼 → 로봇 고르기 없이 번갈아 기록
+  const on = (st && st.fleet || []).filter(f => f.connected).map(f => f.host);
+  const key = on.join(',') + '|' + curHost();
+  if ($('poseSaveBtns').dataset.k === key) return;
+  $('poseSaveBtns').dataset.k = key;
+  $('poseSaveBtns').innerHTML = on.length ? on.map(h => `<button data-psave="${esc(h)}" style="border-color:${botColor(h)};${h === curHost() ? 'font-weight:600' : ''}" title="${esc(h)} 의 지금 자세 저장">💾 ${esc(shortBot(h))} 자세 저장</button>`).join('')
+    : '<button disabled>로봇 연결 필요</button>';
+  $('poseSaveBtns').querySelectorAll('[data-psave]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    const after = poses.some(p => p.name === selPose) ? selPose : undefined;
+    const j = await api('/api/pose/save', {name: $('poseName').value, host: b.dataset.psave, live: true, after_name: after});
+    b.disabled = false;
+    if (j.ok) { $('poseName').value = ''; if (after && j.name) selPose = j.name; loadPoses(); }   // 이어서 저장하면 차례로 아래에
+  });
+}                                     // 자세 순서대로 이동 중: {order, cur, done, stop}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function runSeq() {                           // 2026-12-04: 자세를 차례로 이동, 지금 자세 줄 색 표시
+  const order = (pickOrder.length ? pickOrder : poses.filter(poseShown).map(p => p.name)).slice();   // 체크 없으면 보이는 그대로
+  if (!order.length) return alert('자세가 없어요.');
+  seq = {order, cur: null, done: [], stop: false};
+  $('bSeqPlay').disabled = true; $('bSeqStop').disabled = false;
+  const hold = Math.max(0, +$('seqHold').value || 0) * 1000;
+  let err = '';
+  try {
+    do {
+      seq.done = [];
+      for (const [k, name] of order.entries()) {
+        if (seq.stop) break;
+        const p = poses.find(x => x.name === name);
+        if (!p) continue;
+        seq.cur = name; loadPosesView();
+        $('seqMsg').textContent = `▶ ${k + 1}/${order.length} · ${name} 으로 이동 중`;
+        if ('gripper' in p) {                           // 그리퍼 단계: 실행하고 1초 기다림
+          $('seqMsg').textContent = `▶ ${k + 1}/${order.length} · ${name}`;
+          const j = await cmd('gripper', {value: p.gripper, host: seq.lastBot || curHost()});
+          if (j.ok === false) { err = j.error || '그리퍼 실패'; seq.stop = true; break; }
+          await sleep(1200);
+          seq.done.push(name);
+          continue;
+        }
+        const h = botFor(p), b0 = botState(h);
+        const t0 = b0 ? b0.state_t : 0, start = Date.now();
+        const j = await cmd('angles', {values: p.angles, host: h});
+        if (j.ok === false) { err = j.error || '이동 실패'; seq.stop = true; break; }
+        // 도착 판정: 로봇이 이동을 마치고 보낸 새 상태(state_t 바뀜) + 각도가 목표 근처, 또는 40초
+        while (!seq.stop && Date.now() - start < 40000) {
+          await sleep(200);
+          const r = botState(h);
+          if (!r || !r.connected) { err = `${h} 연결이 끊겼어요`; seq.stop = true; break; }
+          if (r.state_t !== t0 && Array.isArray(r.angles) && r.angles.every((a, i) => Math.abs(a - p.angles[i]) < 3)) break;
+          if (r.state_t !== t0 && Date.now() - start > 1500 && Array.isArray(r.angles)) { $('seqMsg').textContent += ' (목표와 조금 다르게 멈춤)'; break; }
+        }
+        if (seq.stop) break;
+        seq.lastBot = h;
+        $('seqMsg').textContent = `✓ ${k + 1}/${order.length} · ${name} 도착 (${shortBot(h)})`;
+        if (hold) await sleep(hold);
+        seq.done.push(name);
+      }
+    } while (!seq.stop && $('seqLoop').checked);
+  } finally {
+    const stopped = seq.stop;
+    seq = null; loadPosesView();
+    $('bSeqPlay').disabled = false; $('bSeqStop').disabled = true;
+    $('seqMsg').textContent = err ? '■ ' + err : stopped ? '■ 멈춤' : `✓ 자세 ${order.length}개 끝`;
+    updateCtl();
+  }
+}
+
+const poseShown = p => !botView || 'gripper' in p || p.robot === botView;   // 로봇별 보기에서 보이는 자세
 async function loadPoses() { poses = await api('/api/poses'); loadPosesView(); }
 function loadPosesView() {
   pickOrder = pickOrder.filter(n => poses.some(p => p.name === n));
-  $('poseList').innerHTML = poses.length ? poses.map((p, i) => `<div><input type="checkbox" data-pick="${i}" ${pickOrder.includes(p.name) ? 'checked' : ''}>
-    <span class="badge" style="min-width:18px;text-align:center">${pickOrder.includes(p.name) ? pickOrder.indexOf(p.name) + 1 : ''}</span><b>${esc(p.name)}</b><code>[${p.angles.join(', ')}]</code>
-    <button class="needbot" data-pgo="${i}">이동</button><button data-pset="${i}" title="각도 칸에 넣기">칸에</button><button data-pdel="${i}">삭제</button></div>`).join('')
+  $('poseList').innerHTML = poses.length ? poses.map((p, i) => {
+    const sc = seq ? (seq.cur === p.name ? 'seqnow' : seq.done.includes(p.name) ? 'seqdone' : seq.order.includes(p.name) ? 'seqnext' : '') : '';
+    const g = 'gripper' in p, num = pickOrder.includes(p.name) ? pickOrder.indexOf(p.name) + 1 : '';
+    const hid = botView && !g && p.robot !== botView ? 'hidebot' : '';
+    return `<div draggable="true" data-row="${i}" class="prow ${g ? 'pgrip' : ''} ${sc} ${hid} ${p.name === selPose ? 'psel' : ''}">
+      <span class="drag" title="끌어서 순서 바꾸기 (체크한 자세 중 하나를 끌면 체크한 것 모두 같이)">⠿</span><input type="checkbox" data-pick="${i}" ${num ? 'checked' : ''}>
+      <span class="badge pnum">${num}</span>
+      ${!g && p.robot ? `<span class="rtag" style="background:${botColor(p.robot)}" title="${esc(p.robot)}">${esc(shortBot(p.robot))}</span>` : ''}
+      <span class="pname"><b data-pren="${i}" title="더블클릭 = 이름 바꾸기">${g ? '[그리퍼] ' : ''}${esc(p.name)}</b>
+        <code>${g ? `그리퍼 ${p.gripper} (${p.gripper <= 10 ? '닫기' : p.gripper >= 90 ? '열기' : '중간'})` : `[${p.angles.join(', ')}]`}</code></span>
+      <span class="pbtns"><span class="dhint">⠿ 끌어서 순서 이동</span>${g ? `<button class="needbot" data-pgo="${i}" title="지금 그리퍼를 이 값으로">${p.gripper <= 10 ? '닫기' : p.gripper >= 90 ? '열기' : '그리퍼 ' + p.gripper}</button>`
+        : `<button class="needbot" data-pgo="${i}" title="이 자세로 이동">이동</button>`}<button class="pmore" data-pmore="${i}" title="이름 바꾸기 · 복사 · 삭제 …">⋯</button></span></div>`;
+  }).join('')
     : '<div class="hint">아직 없음</div>';
   $('poseList').querySelectorAll('[data-pick]').forEach(b => b.onchange = () => {
     const n = poses[b.dataset.pick].name;
     pickOrder = b.checked ? [...pickOrder, n] : pickOrder.filter(x => x !== n); loadPosesView();
   });
   $('pOrder').textContent = pickOrder.length ? '순서: ' + pickOrder.join(' → ') : '';
-  $('poseList').querySelectorAll('[data-pgo]').forEach(b => b.onclick = () => cmd('angles', {values: poses[b.dataset.pgo].angles}));
+  $('pickCount').textContent = pickOrder.length ? `${pickOrder.length}개 선택` : '';
+  const bots = [...new Set(poses.filter(p => p.robot && !('gripper' in p)).map(p => p.robot))];   // 로봇별 보기
+  if (botView && !bots.includes(botView)) botView = '';
+  $('botFilter').innerHTML = bots.length > 1 ? [['', '전체'], ...bots.map(h => [h, shortBot(h)])].map(([h, t]) =>
+    `<button data-bv="${esc(h)}" class="${botView === h ? 'on' : ''}" style="${botView === h ? `background:${h ? botColor(h) : 'var(--accent)'};border-color:transparent` : (h ? `border-color:${botColor(h)}` : '')}">${esc(t)}</button>`).join('') : '';
+  $('botFilter').querySelectorAll('[data-bv]').forEach(b => b.onclick = () => { botView = b.dataset.bv; loadPosesView(); });
+  { const vis = poses.filter(p => !botView || 'gripper' in p || p.robot === botView).length, n = pickOrder.length, c = $('cPickAll');
+    c.checked = n > 0 && n >= vis; c.indeterminate = n > 0 && n < vis; c.disabled = !poses.length;
+    $('bPickDel').style.display = n ? '' : 'none'; }
+  $('poseList').querySelectorAll('[data-pgo]').forEach(b => b.onclick = () => { const p = poses[b.dataset.pgo];
+    'gripper' in p ? cmd('gripper', {value: p.gripper}) : cmd('angles', {values: p.angles, host: botFor(p)}); });
   $('poseList').querySelectorAll('[data-pset]').forEach(b => b.onclick = () => setGrid('angGrid', poses[b.dataset.pset].angles));
+  const moveTo = (from, to) => {                   // 자세 순서 바꾸기 → 서버(poses.json)에 저장, 팀 공용
+    if (to < 0 || to >= poses.length || to === from) return;
+    const a = poses.slice(); a.splice(to, 0, a.splice(from, 1)[0]); poses = a; loadPosesView();
+    api('/api/pose/order', {names: poses.map(p => p.name)}).catch(() => loadPoses());
+  };
+  $('poseList').querySelectorAll('[data-pcopy]').forEach(b => b.onclick = async () => {
+    const j = await api('/api/pose/copy', {name: poses[b.dataset.pcopy].name});
+    if (j.ok) loadPoses();
+  });
+  // ▲▼: 로봇별 보기 중이면 숨긴 자세는 건너뛰고 보이는 바로 위/아래 자세와 바꿈 (2026-12-04)
+  const nextShown = (i, d) => { for (let j = i + d; j >= 0 && j < poses.length; j += d) if (poseShown(poses[j])) return j; return -1; };
+  $('poseList').querySelectorAll('[data-pup]').forEach(b => b.onclick = () => { const i = +b.dataset.pup, j = nextShown(i, -1); if (j >= 0) moveTo(i, j); });
+  $('poseList').querySelectorAll('[data-pdn]').forEach(b => b.onclick = () => { const i = +b.dataset.pdn, j = nextShown(i, 1); if (j >= 0) moveTo(i, j); });
+  $('poseList').querySelectorAll('[data-row]').forEach(r => r.addEventListener('click', e => {   // 줄 누르기 = 고르기 (다시 누르면 해제)
+    if (e.target.closest('button, input, .drag')) return;
+    const nm = poses[+r.dataset.row].name; selPose = selPose === nm ? '' : nm; loadPosesView();
+  }));
+  $('selHint').textContent = poses.some(p => p.name === selPose) ? `「${selPose}」 아래에 저장돼요 (줄 다시 누르면 해제)` : '줄을 눌러 고르면 그 아래에 저장돼요 · 안 고르면 맨 아래';
+  let dragFrom = null;
+  $('poseList').querySelectorAll('[data-row]').forEach(r => {
+    const clear = () => r.classList.remove('dropabove', 'dropbelow');
+    r.ondragstart = e => { dragFrom = +r.dataset.row; r.classList.add('dragging'); $('poseList').classList.add('isdrag');
+      if (pickOrder.length > 1 && pickOrder.includes(poses[dragFrom].name))
+        $('poseList').querySelectorAll('[data-row]').forEach(x => { if (pickOrder.includes(poses[+x.dataset.row].name)) x.classList.add('dragging'); }); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', r.dataset.row); };
+    r.ondragend = () => { $('poseList').classList.remove('isdrag'); $('poseList').querySelectorAll('.dragging').forEach(x => x.classList.remove('dragging')); dragFrom = null; };
+    r.ondragover = e => { if (dragFrom === null) return; e.preventDefault(); const lo = e.offsetY > r.offsetHeight / 2; r.classList.toggle('dropbelow', lo); r.classList.toggle('dropabove', !lo); };
+    r.ondragleave = clear;
+    r.ondrop = e => { e.preventDefault(); clear(); $('poseList').classList.remove('isdrag'); if (dragFrom === null) return;
+      const i = +r.dataset.row, below = e.offsetY > r.offsetHeight / 2;
+      const fromName = poses[dragFrom].name;
+      if (pickOrder.length > 1 && pickOrder.includes(fromName)) {   // 체크한 자세 여러 개 → 같이 옮김 (목록 순서 그대로) (2026-12-04)
+        const at = i + (below ? 1 : 0);
+        const moving = poses.filter(p => pickOrder.includes(p.name));
+        if (moving.includes(poses[i])) return;          // 옮기는 자세 위에 놓으면 그대로
+        const before = poses.slice(0, at).filter(p => !moving.includes(p)), after = poses.slice(at).filter(p => !moving.includes(p));
+        poses = [...before, ...moving, ...after]; loadPosesView();
+        api('/api/pose/order', {names: poses.map(p => p.name)}).catch(() => loadPoses());
+        return;
+      }
+      let to = i + (below ? 1 : 0); if (dragFrom < to) to--; moveTo(dragFrom, to); };
+  });
+  const renamePose = async i => {
+    const old = poses[i].name, nw = (prompt('새 자세 이름', old) || '').trim();
+    if (!nw || nw === old) return;
+    const j = await api('/api/pose/rename', {name: old, new: nw});
+    if (j.ok) { pickOrder = pickOrder.map(n => n === old ? nw : n); loadPoses(); }
+  };
+  $('poseList').querySelectorAll('button[data-pren]').forEach(b => b.onclick = () => renamePose(+b.dataset.pren));
+  $('poseList').querySelectorAll('b[data-pren]').forEach(b => b.ondblclick = () => renamePose(+b.dataset.pren));
+  $('poseList').querySelectorAll('[data-pmore]').forEach(b => b.onclick = e => {   // ⋯ 메뉴 (2026-12-04)
+    e.stopPropagation();
+    const i = +b.dataset.pmore, p = poses[i], m = $('pmenu');
+    m.innerHTML = ('angles' in p ? `<button data-a="set">각도 칸에 넣기 (조작 탭)</button>` : '')
+      + `<button data-a="ren">이름 바꾸기</button><button data-a="copy">바로 아래에 복사</button>`
+      + `<button data-a="top">맨 위로</button><button data-a="bot">맨 아래로</button><button data-a="del" class="pdel2">삭제</button>`;
+    const r = b.getBoundingClientRect();
+    m.style.display = 'flex'; m.style.left = Math.min(r.right - 160, innerWidth - 170) + 'px';
+    m.style.top = (r.bottom + 4 + 230 > innerHeight ? r.top - m.offsetHeight - 4 : r.bottom + 4) + 'px';
+    m.querySelectorAll('button').forEach(x => x.onclick = async () => {
+      m.style.display = 'none';
+      const a = x.dataset.a;
+      if (a === 'set') { setGrid('angGrid', p.angles); showTab('c'); }
+      else if (a === 'ren') renamePose(i);
+      else if (a === 'copy') { const j = await api('/api/pose/copy', {name: p.name}); if (j.ok) loadPoses(); }
+      else if (a === 'top') moveTo(i, 0);
+      else if (a === 'bot') moveTo(i, poses.length - 1);
+      else if (a === 'del' && confirm(`'${p.name}' 자세를 지울까요?`)) { await api('/api/pose/delete', {name: p.name}); if (selPose === p.name) selPose = ''; loadPoses(); }
+    });
+  });
   $('poseList').querySelectorAll('[data-pdel]').forEach(b => b.onclick = async () => {
     if (confirm(`'${poses[b.dataset.pdel].name}' 자세를 지울까요?`)) { await api('/api/pose/delete', {name: poses[b.dataset.pdel].name}); loadPoses(); } });
   updateCtl();
 }
-$('bPoseMotion').onclick = async () => {
-  if (pickOrder.length < 2) return alert('자세를 2개 이상 체크해 주세요 (체크한 순서대로 이어요).');
-  const j = await api('/api/motion/from_poses', {name: $('pMotion').value, poses: pickOrder, seg: +$('pSeg').value, hold: +$('pHold').value});
-  if (j.ok) { $('pMotion').value = ''; pickOrder = []; loadPosesView(); await loadMotions(); alert('동작으로 저장했어요. 애니메이션 탭에서 재생해 보세요.'); }
+$('bSeqPlay').onclick = () => { if (!seq) runSeq(); };
+document.addEventListener('click', e => { if (!e.target.closest('#pmenu')) $('pmenu').style.display = 'none'; });
+window.addEventListener('scroll', () => { $('pmenu').style.display = 'none'; }, {passive: true});
+function setTheme(t) {   // 테마 바꾸기 — 이 브라우저에 기억 (2026-12-04)
+  document.documentElement.dataset.theme = t; localStorage.setItem('theme', t);
+  document.querySelectorAll('[data-theme-set]').forEach(b => b.classList.toggle('on', b.dataset.themeSet === t));
+  try { if (v3) v3.setBackground(); } catch (e) {}   // 3D 미리보기 배경
+  if (window.tlTheme) window.tlTheme();
+}
+document.querySelectorAll('[data-theme-set]').forEach(b => b.onclick = () => setTheme(b.dataset.themeSet));
+setTheme(document.documentElement.dataset.theme);
+$('cPickAll').onchange = () => {   // 하나라도 체크돼 있으면 모두 해제, 아니면 보이는 것 모두 체크 (2026-12-04)
+  pickOrder = pickOrder.length ? [] : poses.filter(p => !botView || 'gripper' in p || p.robot === botView).map(p => p.name); loadPosesView(); };
+$('bPickDel').onclick = async () => {
+  if (!pickOrder.length) return;
+  const n = pickOrder.length, list = n <= 8 ? '\n' + pickOrder.join(', ') : `\n(${pickOrder[0]} … ${pickOrder[n - 1]})`;
+  if (!confirm(`체크한 자세 ${n}개를 지울까요?${list}\n\n팀 공용 목록이라 다른 사람 화면에서도 지워져요.`)) return;
+  const j = await api('/api/pose/delete', {names: pickOrder});
+  if (j.ok) { pickOrder = []; loadPoses(); }
 };
-$('bPoseSave').onclick = async () => {
-  if (!$('poseName').value.trim()) return alert('자세 이름을 적어 주세요.');
-  const r = await freshState(); if (!r) return;
-  await api('/api/pose/save', {name: $('poseName').value, values: r.angles}); $('poseName').value = ''; loadPoses();
+const addGrip = async v => {                       // 그리퍼 단계 넣기: 체크한 마지막 자세 바로 뒤 (없으면 맨 아래)
+  if (!pickOrder.length && poses.some(p => p.name === selPose)) {   // 체크 없고 고른 줄 있으면 그 아래
+    const j = await api('/api/pose/add_gripper', {value: v, after_name: selPose});
+    if (j.ok) { if (j.name) selPose = j.name; loadPoses(); }
+    return;
+  }
+  const last = pickOrder.length ? poses.findIndex(p => p.name === pickOrder[pickOrder.length - 1]) : -1;
+  const j = await api('/api/pose/add_gripper', last >= 0 ? {value: v, after: last} : {value: v});
+  if (j.ok) { if (last >= 0) pickOrder.push(j.name); loadPoses(); }
 };
+$('bAddGc').onclick = () => addGrip(0);
+$('bAddGo').onclick = () => addGrip(100);
+$('bSeqStop').onclick = () => { if (seq) { seq.stop = true; stop(); } };
+const poseMotion = async dl => {                     // 체크 없으면 목록에 보이는 그대로 (2026-12-04)
+  const order = pickOrder.length ? pickOrder.slice() : poses.filter(poseShown).map(p => p.name);
+  if (order.filter(n => (poses.find(p => p.name === n) || {}).angles).length < 2) return alert('자세가 2개 이상 있어야 해요.');
+  if (!$('pMotion').value.trim()) return alert('새 애니메이션 이름을 적어 주세요.');
+  if (!pickOrder.length && !dl && !confirm(`목록에 보이는 ${order.length}줄을 위에서부터 그대로 이어서 애니메이션으로 저장할까요?`)) return;
+  const ow = dl ? false : await askOverwrite($('pMotion').value); if (ow === null) return;
+  const j = await api('/api/motion/from_poses', {name: $('pMotion').value, poses: order, seg: +$('pSeg').value, hold: +$('pHold').value, download: dl, overwrite: ow});
+  if (!j.ok) return;
+  if (dl) {                                           // 다운로드만: 서버 목록은 그대로
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([j.content], {type: 'application/json'}));
+    a.download = j.file; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    return;
+  }
+  $('pMotion').value = ''; pickOrder = []; loadPosesView(); await loadMotions();
+  alert(j.coop ? '두 로봇 협동 애니메이션으로 저장했어요. 애니메이션 탭 3D 미리보기로 먼저 확인하고, 실제 로봇은 「협동 재생」으로 두 대를 같이 돌려요.' : '애니메이션으로 저장했어요. 애니메이션 탭에서 재생해 보세요.');
+};
+$('bPoseMotion').onclick = () => poseMotion(false);
+$('bPoseMotionDl').onclick = () => poseMotion(true);
 $('bPoseCode').onclick = () => {
-  const code = '# 기록한 자세 (pymycobot)\n' + poses.map(p => `mc.send_angles(${JSON.stringify(p.angles)}, 20)   # ${p.name}\ntime.sleep(3)`).join('\n');
+  const code = '# 기록한 자세 (pymycobot)\n' + poses.map(p => 'gripper' in p ? `mc.set_gripper_value(${p.gripper}, 50)   # ${p.name}\ntime.sleep(1)` : `mc.send_angles(${JSON.stringify(p.angles)}, 20)   # ${p.name}\ntime.sleep(3)`).join('\n');
   navigator.clipboard.writeText(code); alert('복사했어요.');
 };
 function updateCtl() {
   const on = st && st.robot.connected;
   document.querySelectorAll('.needbot').forEach(b => b.disabled = !on);
+  if (seq) $('bSeqPlay').disabled = true;            // 자세 순서대로 이동 중
+  renderSaveBtns();
   if (st && st.robot.front) $('bFront').textContent = `정면 대기 [J6 ${st.robot.front[5]}°]`;
   if (st && st.robot.angles && Array.isArray(st.robot.angles)) {
     const row = (h, v) => `<tr><th>${h}</th>` + (Array.isArray(v) ? v.map(x => `<td>${(+x).toFixed(1)}</td>`).join('') : '<td colspan=6>-</td>') + '</tr>';
     $('readout').innerHTML = `<table style="width:100%;border-collapse:collapse;text-align:right"><tr><th></th>${[1,2,3,4,5,6].map(i => `<th style="color:var(--muted);font-weight:400">${i}</th>`).join('')}</tr>`
       + row('각도', st.robot.angles) + row('좌표', st.robot.coords) + '</table>' + (st.robot.grip != null ? `<div>그리퍼 ${st.robot.grip}</div>` : '');
+    $('readout2').innerHTML = $('readout').innerHTML;
+    $('pbotName').textContent = '· ' + shortBot(curHost()) + ' (위쪽에서 바꾸기)';
   }
 }
 loadPoses();
@@ -733,7 +1195,7 @@ loadPoses();
 // ───── 브라우저 3D ─────
 const JN = ['joint2_to_joint1', 'joint3_to_joint2', 'joint4_to_joint3', 'joint5_to_joint4', 'joint6_to_joint5', 'joint6output_to_joint6'];
 let v3info = null;
-let v3 = null, v3key = '', v3names = JN, v3rest = {}, tl = null, v3t = 0, v3on = false, v3last = 0, v3busy = false;
+let v3 = null, v3key = '', v3mount = null, v3names = JN, v3rest = {}, tl = null, v3t = 0, v3on = false, v3last = 0, v3busy = false;
 function buildTimeline() {             // 체크한 동작들을 이어 붙임 (사이 0.5초 머무름 + 1초 이동)
   const ms = playList().map(f => motions.find(m => m.file === f)).filter(Boolean);
   if (!ms.length) return null;
@@ -745,7 +1207,8 @@ function buildTimeline() {             // 체크한 동작들을 이어 붙임 (
   });
   const pa = ms.length === 1 && ms[0].partner ? ms[0].partner : null;   // 협동 동작 하나만 고르면 다른 로봇도 같이
   const ob = ms.length === 1 && ms[0].objects ? ms[0].objects : {};   // 움직이는 물체 [[시간, x, y, z, 롤, 피치, 요], ...]
-  return {t, a, dur: t[t.length - 1], first: ms[0], partner: pa ? {mount: pa.mount, t: pa.points.map(p => p[0]), a: pa.points.map(p => p.slice(1))} : null,
+  return {t, a, dur: t[t.length - 1], first: ms[0], grip: ms.length === 1 ? (ms[0].gripper || []) : [],
+          partner: pa ? {mount: pa.mount, t: pa.points.map(p => p[0]), a: pa.points.map(p => p.slice(1)), grip: pa.gripper || []} : null,
           objects: Object.entries(ob).map(([k, v]) => ({name: k, t: v.map(p => p[0]), a: v.map(p => p.slice(1))}))};
 }
 function interpAt(tr, time) {
@@ -762,17 +1225,35 @@ function poseAt(time) {
   const f = (time - t[lo]) / Math.max(t[hi] - t[lo], 1e-6);
   return a[lo].map((x, i) => x + (a[hi][i] - x) * f);
 }
-function show3d() {
-  if (!v3 || !tl) return;
-  const p = poseAt(v3t), vals = {...v3rest};
+const CARRY = {spatula: [0, 0, 0.109]};               // 그리퍼로 들 수 있는 물체: 링크 → 잡는 점 (뒤집개 손잡이 가운데, 2026-12-04)
+function valsAt(time) {
+  const p = poseAt(time), vals = {...v3rest};
   v3names.forEach((n, i) => vals[n] = p[i] * Math.PI / 180);
   if (tl.partner && v3info && v3info.joints[tl.partner.mount] && v3info.joints[tl.partner.mount] !== v3names) {
-    const q = interpAt(tl.partner, v3t); v3info.joints[tl.partner.mount].forEach((n, i) => vals[n] = q[i] * Math.PI / 180);
+    const q = interpAt(tl.partner, time); v3info.joints[tl.partner.mount].forEach((n, i) => vals[n] = q[i] * Math.PI / 180);
   }
-  v3.setJoints(vals);
-  if (v3info) { v3.resetObjects((tl.objects || []).map(o => o.name)); (tl.objects || []).forEach(o => v3.setObject(o.name, interpAt(o, v3t))); }
+  return vals;
+}
+let v3held = {};
+function show3d() {
+  if (!v3 || !tl) return;
+  const objNames = (tl.objects || []).map(o => o.name);
+  const carry = Object.fromEntries(Object.entries(CARRY).filter(([k]) => !objNames.includes(k)));   // 동작에 물체 길이 따로 있으면 그걸 씀
+  if (v3info) { v3.resetObjects([...objNames, ...Object.keys(carry)]); (tl.objects || []).forEach(o => v3.setObject(o.name, interpAt(o, v3t))); }
+  const evs = [...(tl.grip || []).map(e => ({t: e[0], v: e[1], mount: v3mount})),
+               ...(tl.partner && tl.partner.grip || []).map(e => ({t: e[0], v: e[1], mount: tl.partner.mount}))].filter(e => e.mount);
+  v3held = v3info ? v3.carry(carry, evs, valsAt, v3t, tl) : (v3.setJoints(valsAt(v3t)), {});
   $('v3time').value = Math.round(1000 * v3t / Math.max(tl.dur, 1e-6));
-  $('v3lab').textContent = `${v3t.toFixed(1)} / ${tl.dur.toFixed(1)}초`;
+  ['robot1', 'robot2'].forEach(r => v3.setLinkColor(r + '_gripper', null));   // 다른 동작으로 바꿨을 때 원래 색
+  const gTxt = [];                                     // 그리퍼 열림/닫힘: 그 시각까지 마지막 명령 (2026-12-04) — 3D 그리퍼 색 + 글자
+  [[v3mount, tl.grip], [tl.partner && tl.partner.mount, tl.partner && tl.partner.grip]].forEach(([mt, ev]) => {
+    if (!mt || !ev || !ev.length) return;
+    const last = ev.filter(e => e[0] <= v3t + 1e-6).pop(), v = last ? last[1] : null;
+    v3.setLinkColor(mt + '_gripper', v == null ? null : v >= 50 ? [0.2, 0.75, 0.35] : [0.55, 0.3, 0.65]);
+    if (v != null) gTxt.push(`${mt === 'robot1' ? '로봇1' : '로봇2'} 그리퍼 ${v >= 90 ? '열림' : v <= 10 ? '닫힘' : v}`);
+  });
+  if (v3held.spatula) gTxt.push('뒤집개 들고 있음');
+  $('v3lab').textContent = `${v3t.toFixed(1)} / ${tl.dur.toFixed(1)}초` + (gTxt.length ? ' · ' + gTxt.join(', ') : '');
   const cur = $('graph').querySelector('#gcur');
   if (cur && tl.first.file === sel && playList().length === 1) { const x = 44 + (900 - 54) * v3t / (tl.first.dur || 1); cur.setAttribute('x1', x); cur.setAttribute('x2', x); cur.style.display = ''; }
   else if (cur) cur.style.display = 'none';
@@ -789,13 +1270,13 @@ async function prep3d() {
     try {
       if (scene === 'robot') {
         await v3.load('/model/robot/mycobot280_gripper.urdf', '/model/robot/');
-        v3names = JN; v3rest = {}; v3info = null;
+        v3names = JN; v3rest = {}; v3info = null; v3mount = null;
       } else {
         const sv = ((await (await fetch('/api/scenes', {cache: 'no-store'})).json()).find(s => s.name === scene) || {}).hash || Date.now();   // 장면이 바뀌면 새로 받음
         const info = await (await fetch(`/model/scenes/${scene}/scene.json?v=${sv}`)).json();
         await v3.load(`/model/scenes/${scene}/scene.urdf`, `/model/scenes/${scene}/`, {target: [0.55, 0.38, 0.05], eye: [0.25, -0.62, 0.78]}, sv);
         if (!info.joints[mount]) mount = info.mounts[info.mounts.length - 1];
-        v3names = info.joints[mount]; v3rest = {}; v3info = info;
+        v3names = info.joints[mount]; v3rest = {}; v3info = info; v3mount = mount;
         Object.entries(info.joints).forEach(([k, js]) => { if (k !== mount) js.forEach(j => v3rest[j] = 0); });
       }
       v3key = key; $('v3msg').textContent = scene === 'robot' ? '로봇 + 그리퍼' : `맵: ${scene} · ${mount}`;
@@ -840,6 +1321,12 @@ $('tabBtnMotion').addEventListener('click', () => setTimeout(prep3d, 50));
 $('reload').onclick = e => { e.preventDefault(); loadMotions(); };
 
 loadMotions(); poll(); setInterval(poll, 500);
+</script>
+<script src="/timeline.js?v=20261204i"></script>
+<script>
+if (location.hash === '#anim') showTab('m');
+if (location.hash === '#pose') showTab('p');
+if (location.hash === '#timeline') showTab('t');
 </script>
 </body>
 </html>
