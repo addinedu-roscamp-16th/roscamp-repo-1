@@ -289,6 +289,7 @@ def do_exec(c):
 
 
 rec_stop = threading.Event()
+rec_grip = queue.Queue()             # 녹화 중 그리퍼 값 (0 닫힘 ~ 100 열림)
 
 
 def do_record(c):
@@ -296,6 +297,8 @@ def do_record(c):
     need_robot()
     interval = float(c.get("interval", 0.1))
     rec_stop.clear()
+    while not rec_grip.empty():                      # 지난 녹화에서 남은 그리퍼 누름 버림
+        rec_grip.get_nowait()
     if c.get("release", True):
         call("release_all_servos")
         print("서보 풀림: 팔을 손으로 잡으세요.")
@@ -308,8 +311,17 @@ def do_record(c):
     print("● 녹화 시작! 손으로 움직이세요. 끝나면 '녹화 끝'을 누르세요.")
     show(f"# {interval}초마다 mc.get_angles()로 기록")
     pts, t0, last_report = [], time.time(), 0
+    grips, grip_speed = [], int(c.get("grip_speed", 50))
     while not (stop_flag.is_set() or rec_stop.is_set()):
         tick = time.time()
+        while not rec_grip.empty():                  # 녹화 중 누른 그리퍼 버튼: 바로 실행 + 시각 기록 (2026-12-04)
+            gv = int(rec_grip.get_nowait())
+            try:
+                mc.set_gripper_value(gv, grip_speed)
+            except Exception as e:
+                print(f"그리퍼 명령 실패: {e}")
+            grips.append([round(tick - t0, 2), gv])
+            print(f"  그리퍼 {gv} ({'닫기' if gv <= 10 else '열기'}) @ {tick - t0:.1f}s")
         a = mc.get_angles()
         if isinstance(a, list) and len(a) == 6:
             pts.append([round(tick - t0, 3)] + a)
@@ -318,7 +330,7 @@ def do_record(c):
             emit(type="rec_progress", n=len(pts), sec=round(tick - t0, 1))
         time.sleep(max(0.0, interval - (time.time() - tick)))
     print(f"■ 녹화 끝: {len(pts)}개 점, {pts[-1][0] if pts else 0:.1f}초")
-    emit(type="traj", interval=interval, points=pts)
+    emit(type="traj", interval=interval, points=pts, gripper=grips)
 
 
 PLAY_MODES = {
@@ -576,6 +588,8 @@ def main():
             continue
         if c.get("cmd") == "record_stop":
             rec_stop.set()
+        elif c.get("cmd") == "rec_gripper":             # 녹화 중 그리퍼: 대기열을 거치지 않고 녹화 루프가 처리
+            rec_grip.put(c.get("value", 100))
         elif c.get("cmd") == "go":
             go_event.set()
         elif c.get("cmd") == "stop":

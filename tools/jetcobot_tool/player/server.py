@@ -13,6 +13,7 @@ import glob
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -185,6 +186,9 @@ class Robot:
                     self.log(ln, ("term_" + t) if self.term and not self.busy else t)
                     if ln.startswith("▶ 1회차 재생") and self.busy == "재생 중":   # 한 대 재생 출발 (협동 재생은 go 보낼 때)
                         sync_start([self.host], self.play_rate)
+                    mg = re.match(r"\s*그리퍼 (\d+) \((?:닫기|열기)\) @", ln)   # 재생 중 그리퍼 명령 → 지금 그리퍼 상태 (2026-12-04)
+                    if mg:
+                        self.grip = int(mg.group(1))
                     if ln.startswith("그리퍼 값:"):
                         try:
                             self.grip = int(ln.split(":")[1].strip())
@@ -218,13 +222,15 @@ class Robot:
                 self.busy = ""
             elif t == "traj":                       # 손으로 따기 결과
                 pts = m.get("points", [])
+                grips = m.get("gripper") or []           # 녹화 중 누른 그리퍼 [[시각 s, 값], ...]
                 if len(pts) >= 2 and self.rec_name:
                     try:
                         ml.save(self.rec_name, pts, robot=self.rec_meta.get("robot", self.host),
                                 made_by="손으로 따기 (젯코봇 도구)", status="시험",
                                 author=self.rec_meta.get("author", ""), notes=self.rec_meta.get("notes", ""),
-                                play_hint={"speed": 50, "lead": 0.12, "hz": 30})
-                        self.log(f"저장했습니다: {self.rec_name} ({len(pts)}점)", "ok")
+                                play_hint={"speed": 50, "lead": 0.12, "hz": 30},
+                                extra={"gripper": grips} if grips else None)
+                        self.log(f"저장했습니다: {self.rec_name} ({len(pts)}점" + (f", 그리퍼 {len(grips)}번" if grips else "") + ")", "ok")
                     except Exception as e:
                         self.log(f"저장 실패: {e}", "err")
                 else:
@@ -283,7 +289,8 @@ def robot(host=""):
 
 def fleet():
     with ROBOTS_LOCK:
-        return [{"host": h, "link": r.linked(), "connected": r.connected, "busy": r.busy, "play_result": r.play_result} for h, r in ROBOTS.items()]
+        return [{"host": h, "link": r.linked(), "connected": r.connected, "busy": r.busy, "play_result": r.play_result,
+                 "angles": r.angles, "state_t": r.state_t, "grip": r.grip} for h, r in ROBOTS.items()]
 
 
 # ───────────────────────── RViz ─────────────────────────
@@ -331,7 +338,8 @@ def _partner(m, step):
         t = p["time_from_start"]
         sec = t["sec"] + t["nanosec"] * 1e-9 if isinstance(t, dict) else float(t)
         pts.append([round(sec, 4)] + [round(math.degrees(r), 2) for r in p["positions"]])
-    return {"mount": pa["mount"], "points": pts[::step] + ([pts[-1]] if pts and (len(pts) - 1) % step else [])} if pts else None
+    return {"mount": pa["mount"], "points": pts[::step] + ([pts[-1]] if pts and (len(pts) - 1) % step else []),
+            "gripper": pa.get("gripper") or []} if pts else None
 
 
 def motions():
@@ -343,7 +351,7 @@ def motions():
                     "robot": m.get("robot", ""), "made_by": m.get("made_by", ""), "author": m.get("author", ""),
                     "created": m.get("created", ""), "notes": m.get("notes", ""), "hint": m.get("play_hint", {}),
                     "dur": pts[-1][0], "n": len(pts), "scene": m.get("scene", ""), "mount": m.get("mount", ""), "points": pts[::step] + ([pts[-1]] if (len(pts) - 1) % step else []),
-                    "partner": _partner(m, step),
+                    "partner": _partner(m, step), "gripper": m.get("gripper") or [],
                     "objects": {k: v[::step] + ([v[-1]] if (len(v) - 1) % step else []) for k, v in m.get("objects", {}).items()
                                 if isinstance(v, list) and v}})
     return out
@@ -387,9 +395,154 @@ def _jsave(p, obj):
     os.replace(tmp, p)
 
 
+def shortname(h):
+    return str(h or "").replace("jetcobot_", "")
+
+
+TIMELINES_FILE = os.path.join(ROOT, "timelines.json")         # 타임라인 탭 (2026-12-04): 로봇별 시간 막대 위 자세
+TL_MOUNT = {"jetcobot_aa85": "robot1", "jetcobot_aa1f": "robot1", "jetcobot_aab4": "robot2"}   # kitchen_table_wok_v3·v4 자리
+TL_BOT = {"robot1": "jetcobot_aa85", "robot2": "jetcobot_aab4"}
+
+
+def keyframes(P, tol=10.0, cap=40):
+    """[[t, 6각도], ...] → 자세로 남길 점 [(i, 출발 i)]. 멈춘 곳(머무름) = 자세, 멈춘 곳 사이 이동이 '부드러운 한 번 이동'(코사인)에서
+    tol° 넘게 벗어나면 그 사이에 자세를 더함. 출발 i = 그 자세로 움직이기 시작한 점 (2026-12-04)"""
+    n = len(P)
+    still = [max(abs(P[k + 1][q] - P[k][q]) for q in range(1, 7)) < 0.05 for k in range(n - 1)] + [True]
+    keys = [0]
+    for k in range(1, n):
+        if still[k] and not still[k - 1]:
+            keys.append(k)                   # 움직이다 멈춘 곳 (머무름 시작)
+        elif not still[k] and still[k - 1] and k != keys[-1]:
+            keys.append(k)                   # 머무름 끝 (다시 움직이기 시작) — 같은 자세라 나중에 하나로
+    if keys[-1] != n - 1:
+        keys.append(n - 1)
+
+    def ease(a, b, k):
+        u = (P[k][0] - P[a][0]) / max(P[b][0] - P[a][0], 1e-9)
+        f = 0.5 - 0.5 * math.cos(math.pi * u)
+        return max(abs(P[k][q] - (P[a][q] + f * (P[b][q] - P[a][q]))) for q in range(1, 7))
+    keep, stack = set(keys), [(a, b) for a, b in zip(keys, keys[1:])]
+    while stack:
+        a, b = stack.pop()
+        if b - a < 2:
+            continue
+        best, bi = max((ease(a, b, k), k) for k in range(a + 1, b))
+        if best > tol:
+            keep.add(bi)
+            stack += [(a, bi), (bi, b)]
+    ks = sorted(keep)
+    out = []
+    for j, k in enumerate(ks):                   # 같은 자세 (머무름 앞뒤) 는 하나만
+        if out and max(abs(P[k][q] - P[out[-1][0]][q]) for q in range(1, 7)) < 0.3:
+            continue
+        out.append((k, ks[j - 1] if j else 0))
+    if len(out) > cap:                           # 너무 많으면 고르게
+        out = [out[round(j * (len(out) - 1) / (cap - 1))] for j in range(cap)]
+    return out
+
+
+def _coop_launch(rs, speed, lead, rate, who):
+    """두 로봇 같이 출발: 둘 다 시작 자세에 도착(armed)하면 같은 순간에 go. rs=[(로봇, [[t, 6각도]], 그리퍼)]"""
+    for r, p, g in rs:
+        r.armed, r.failed, r.busy, r.play_result = False, False, "협동 재생", ""
+        r.send(cmd="play_traj", points=p, speed=speed, mode="lead", lead=lead,
+               hz=30, rate=rate, repeat=1, sync=True, gripper=g)
+
+    def _go(rs=rs, who=who, rate=rate):
+        t0 = time.time()
+        while time.time() - t0 < 90:
+            if all(r.armed for r, *_ in rs):
+                for r, *_ in rs:                 # 두 로봇에 연달아 (몇 ms 차이)
+                    r.send(cmd="go")
+                sync_start([r.host for r, *_ in rs], rate)
+                log(f"{who}▶ 협동 재생 출발 ({', '.join(r.host for r, *_ in rs)})", "ok")
+                while any(r.busy for r, *_ in rs):       # 재생 중 한쪽이 실패·끊김 → 다른 쪽도 바로 정지
+                    if any(r.failed or not r.linked() for r, *_ in rs):
+                        for r2, *_ in rs:
+                            try:
+                                r2.send(cmd="stop")
+                            except Exception:
+                                pass
+                        log("협동 재생: 한 로봇이 멈춰서 다른 로봇도 정지했습니다.", "err")
+                        return
+                    time.sleep(0.05)
+                return
+            if any(not r.busy or not r.linked() for r, *_ in rs):     # 한쪽이 실패·정지 → 둘 다 멈춤
+                break
+            time.sleep(0.02)
+        for r, *_ in rs:
+            try:
+                r.send(cmd="stop")
+            except Exception:
+                pass
+        log("협동 재생 취소: 두 로봇이 함께 준비되지 않았습니다.", "err")
+    threading.Thread(target=_go, daemon=True).start()
+
+
+def _tl_kend(k):
+    s = k.get("seq") or []
+    return float(k["t"]) + (float(s[-1][0]) if s else 0.0)
+
+
+def _tl_klast(k):
+    s = k.get("seq") or []
+    return s[-1][1] if s else k["angles"]
+
+
+def _tl_seqat(k, t):
+    s, u = k["seq"], t - float(k["t"])
+    i = 1
+    while i < len(s) - 1 and float(s[i][0]) < u:
+        i += 1
+    (ta, qa), (tb, qb) = s[i - 1], s[i]
+    f = min(1.0, max(0.0, (u - ta) / (tb - ta))) if tb > ta else 1.0
+    return [x + (y - x) * f for x, y in zip(qa, qb)]
+
+
+def _tl_sample(keys, T, dt=0.05):
+    """타임라인 한 로봇: keys=[{t: 도착 시각, d: 이동 시간, angles}] → [[t, 6각도], ...] (처음 자세에서 시작, 자세 사이 코사인 이동, 나머지는 머무름)"""
+    ks = sorted(keys, key=lambda k: float(k["t"]))
+    seg = []                                     # (출발, 도착, 앞 자세, 이 자세, 연속 동작) — 연속 동작 키(seq)는 도착 뒤 그 궤적을 그대로 (2026-12-04)
+    for a, b in zip(ks, ks[1:]):
+        t1 = float(b["t"])
+        t0 = max(_tl_kend(a), t1 - max(0.05, float(b.get("d", 2.0))))
+        seg.append((t0, t1, _tl_klast(a), b["angles"], b))
+    times = sorted(set([round(i * dt, 3) for i in range(int(T / dt) + 1)] + [round(T, 3)]
+                       + [round(x, 3) for s_ in seg for x in s_[:2]]
+                       + [round(float(k["t"]) + float(p[0]), 3) for k in ks for p in (k.get("seq") or [])]))
+    out = []
+    for t in times:
+        q = _tl_klast(ks[0]) if not (ks[0].get("seq") and float(ks[0]["t"]) <= t < _tl_kend(ks[0])) else _tl_seqat(ks[0], t)
+        for t0, t1, a0, a1, kb in seg:
+            if t >= t1:
+                q = _tl_seqat(kb, t) if kb.get("seq") and t < _tl_kend(kb) else _tl_klast(kb)
+            elif t > t0:
+                f = 0.5 - 0.5 * math.cos(math.pi * (t - t0) / (t1 - t0))
+                q = [x + (y - x) * f for x, y in zip(a0, a1)]
+                break
+            else:
+                break
+        out.append([t] + [round(float(x), 2) for x in q])
+    return out
+
+
 def front_pose(host):
     d = {**FRONT_DEFAULT, **_jload(FRONT_FILE, {})}
     return d.get(host, [0, 0, 0, 0, 0, 0])
+
+
+def _read_now(R):
+    """로봇에 상태를 요청하고 새 각도가 올 때까지 (최대 4초) 기다림 — 서보 풀린 동안엔 로봇이 스스로 안 보내서 (2026-12-04)"""
+    if not R.connected:
+        raise RuntimeError(f"{R.host} 가 연결되어 있지 않습니다.")
+    t0 = R.state_t
+    R.send(cmd="state")
+    for _ in range(40):
+        time.sleep(0.1)
+        if R.state_t != t0:
+            return R.angles
+    raise RuntimeError(f"{R.host} 각도를 못 읽었습니다.")
 
 
 def nums(v, lo, hi, what):
@@ -464,11 +617,19 @@ class H(BaseHTTPRequestHandler):
             if u.path in ("/", "/index.html"):
                 return self._send((LOGIN_HTML % "").encode(), "text/html; charset=utf-8")
             return self._json({"ok": False, "error": "팀 접속 코드가 필요합니다. 페이지를 새로고침하세요."}, 401)
-        if u.path.startswith(("/vendor/", "/model/", "/viewer3d.js")):   # 브라우저 3D 뷰어용 파일
+        if u.path == "/api/motion/download":              # 동작 파일을 내 컴퓨터로 받기 (2026-12-04)
+            from urllib.parse import quote
+            fn = os.path.basename(parse_qs(u.query).get("file", [""])[0])
+            f = os.path.join(ml.MOTION_DIR, fn)
+            if not fn.endswith(".json") or not os.path.isfile(f):
+                return self.send_error(404)
+            return self._send(open(f, "rb").read(), "application/json; charset=utf-8", 200,
+                              [("Content-Disposition", f"attachment; filename=\"motion.json\"; filename*=UTF-8''{quote(fn)}")])
+        if u.path.startswith(("/vendor/", "/model/", "/viewer3d.js", "/timeline.js")):   # 브라우저 3D 뷰어용 파일
             from urllib.parse import unquote
             rel = unquote(u.path)
-            if rel == "/viewer3d.js":
-                base, sub = HERE, "viewer3d.js"
+            if rel in ("/viewer3d.js", "/timeline.js"):
+                base, sub = HERE, rel[1:]
             elif rel.startswith("/vendor/"):
                 base, sub = os.path.join(HERE, "vendor"), rel[len("/vendor/"):]
             elif rel.startswith("/model/robot/"):
@@ -542,6 +703,8 @@ class H(BaseHTTPRequestHandler):
             return self._send(buf.getvalue(), "application/gzip")
         elif u.path == "/api/poses":
             self._json(_jload(POSES_FILE, []))
+        elif u.path == "/api/timelines":
+            self._json(_jload(TIMELINES_FILE, []))
         elif u.path == "/api/motions":
             self._json(motions())
         elif u.path == "/api/status":
@@ -645,52 +808,233 @@ class H(BaseHTTPRequestHandler):
             d[R.host] = v
             _jsave(FRONT_FILE, d)
             log(f"{who}정면 대기 저장 ({R.host}): {v}", "ok")
+        elif path == "/api/robot/angles_now":           # 지금 각도를 로봇에서 새로 읽기 (서보 풀고 손으로 움직인 뒤, 2026-12-04)
+            return {"angles": _read_now(R), "grip": R.grip}
         elif path == "/api/pose/save":
             name = (c.get("name") or "").strip()
-            if not name:
-                raise ValueError("자세 이름을 적어 주세요.")
+            if c.get("live"):                            # 그 로봇의 지금 각도를 바로 읽어 저장 (로봇마다 버튼, 2026-12-04)
+                c["values"] = _read_now(R)
             v = nums(c.get("values"), ANGLE_MIN, ANGLE_MAX, "관절 각도")
-            ps = [p for p in _jload(POSES_FILE, []) if p["name"] != name]
-            ps.append({"name": name, "angles": v, "robot": R.host, "by": self.who().strip("[] ") or "서버 노트북",
-                       "created": time.strftime("%Y-%m-%d %H:%M")})
+            ps = _jload(POSES_FILE, [])
+            if not name:                                 # 이름 안 적으면 '자세 N' 자동 (2026-12-04 사용자 요청)
+                used = {p["name"] for p in ps}
+                n = 1 + max([int(m.group(1)) for p in ps for m in [re.fullmatch(r"자세 (\d+)", p["name"])] if m] or [0])
+                while f"자세 {n}" in used:
+                    n += 1
+                name = f"자세 {n}"
+            ps = [p for p in ps if p["name"] != name]
+            item = {"name": name, "angles": v, "robot": R.host, "by": self.who().strip("[] ") or "서버 노트북",
+                    "created": time.strftime("%Y-%m-%d %H:%M")}
+            names = [p["name"] for p in ps]
+            after = c.get("after_name")                  # 고른 자세 바로 아래에 넣기 (2026-12-04), 없으면 맨 아래
+            if after in names:
+                ps.insert(names.index(after) + 1, item)
+            else:
+                ps.append(item)
             _jsave(POSES_FILE, ps)
-            log(f"{who}자세 저장: {name} {v}", "ok")
+            log(f"{who}자세 저장: {name} {v}" + (f" ({after} 아래)" if after in names else ""), "ok")
+            return {"name": name}
         elif path == "/api/motion/from_poses":          # 자세 기록 여러 개 → 부드럽게 이은 동작 파일
             name = (c.get("name") or "").strip()
             if not name:
                 raise ValueError("동작 이름을 적어 주세요.")
-            if os.path.exists(os.path.join(ml.MOTION_DIR, ml.slug(name) + ".json")):
+            dl = bool(c.get("download"))                 # 다운로드만: 서버 목록엔 안 넣고 파일 내용만 돌려줌 (2026-12-04)
+            ow = bool(c.get("overwrite"))               # 같은 이름 덮어쓰기 (사용자가 확인함, 2026-12-04)
+            if not dl and not ow and os.path.exists(os.path.join(ml.MOTION_DIR, ml.slug(name) + ".json")):
                 raise ValueError("같은 이름의 동작이 있습니다.")
+            import tempfile
+            tmpd = tempfile.mkdtemp(prefix="motion_dl_") if dl else None
+
+            def got():                                   # 다운로드면 만든 파일 내용 돌려주고 임시 폴더 지움
+                import shutil
+                f = os.path.join(tmpd, ml.slug(name) + ".json")
+                txt = open(f, encoding="utf-8").read()
+                shutil.rmtree(tmpd, ignore_errors=True)
+                return {"file": ml.slug(name) + ".json", "content": txt}
             allp = {p["name"]: p for p in _jload(POSES_FILE, [])}
-            seq = [allp[n] for n in c.get("poses", []) if n in allp]
+            steps = [allp[n] for n in c.get("poses", []) if n in allp]
+            seq = [p for p in steps if "angles" in p]       # 각도 자세 (그리퍼 단계 = {"name", "gripper": 값})
             if len(seq) < 2:
                 raise ValueError("자세를 2개 이상 골라 주세요.")
+            bots = list(dict.fromkeys(p.get("robot", "") for p in seq if p.get("robot")))
             seg = max(0.3, min(30.0, float(c.get("seg", 2.0))))
             hold = max(0.0, min(10.0, float(c.get("hold", 0.5))))
-            dt, t, pts = 0.05, 0.0, []
-            pts.append([0.0] + seq[0]["angles"])
-            for a0, a1 in zip(seq, seq[1:]):
-                if hold:
+            GRIP_T = 1.0                                     # 그리퍼 여닫는 동안 멈춤 (초)
+            if len(bots) > 2:
+                raise ValueError(f"고른 자세에 로봇이 3대 섞여 있어요 ({', '.join(bots)}). 두 대까지 함께 저장할 수 있어요.")
+            if len(bots) == 2:                               # 두 로봇 협동 동작 (2026-12-04): 기록 순서대로 그 로봇만 움직이고 다른 로봇은 기다림
+                MOUNT = {"jetcobot_aa85": "robot1", "jetcobot_aa1f": "robot1", "jetcobot_aab4": "robot2"}   # kitchen_table_wok_v3·v4 자리
+                mounts = [MOUNT.get(h) for h in bots]
+                if None in mounts or mounts[0] == mounts[1]:
+                    raise ValueError(f"두 로봇의 맵 자리를 정할 수 없어요 ({', '.join(bots)}). 로봇1 자리 1대 + 로봇2 자리 1대여야 해요.")
+                cur = {h: next(p["angles"] for p in seq if p.get("robot") == h) for h in bots}
+                tr = {h: [[0.0] + cur[h]] for h in bots}
+                gr = {h: [] for h in bots}
+                t, last, held, started = 0.0, None, True, set()
+
+                def mark(tt):                                # 지금 시각에 두 로봇 다 점 찍기
+                    for h in bots:
+                        tr[h].append([round(tt, 3)] + cur[h])
+                for p in steps:
+                    if "gripper" in p:
+                        h = last or bots[0]
+                        if hold and not held:
+                            t += hold
+                            mark(t)
+                        gr[h].append([round(t, 2), int(p["gripper"])])
+                        t += GRIP_T
+                        mark(t)
+                        held = True
+                        continue
+                    h, a1 = p.get("robot") or bots[0], p["angles"]
+                    if h not in started:                     # 그 로봇의 첫 자세 = 시작 자세 (처음부터 거기 있음, 시간 안 씀)
+                        started.add(h)
+                        last = h
+                        continue
+                    if hold and not held:
+                        t += hold
+                        mark(t)
+                    n = max(2, int(round(seg / 0.05)))
+                    o = [x for x in bots if x != h][0]
+                    for k in range(1, n + 1):
+                        f = 0.5 - 0.5 * math.cos(math.pi * k / n)
+                        tk = round(t + seg * k / n, 3)
+                        tr[h].append([tk] + [round(x + (y - x) * f, 2) for x, y in zip(cur[h], a1)])
+                        tr[o].append([tk] + cur[o])
+                    t += seg
+                    cur[h], held, last = a1, False, h
+                if hold and not held:
+                    mark(t + hold)
+                main, oth = bots[0], bots[1]
+                for h in bots:
+                    ml._check_limits(tr[h])
+                part = {"mount": MOUNT[oth], "robot": oth,
+                        "points": [{"positions": [round(math.radians(v), 5) for v in q[1:]],
+                                    "time_from_start": {"sec": int(q[0]), "nanosec": int(round((q[0] - int(q[0])) * 1e9))}} for q in tr[oth]]}
+                if gr[oth]:
+                    part["gripper"] = gr[oth]
+                extra = {"scene": "kitchen_table_wok_v4", "mount": MOUNT[main], "partner": part,
+                         "pose_steps": [{k: p[k] for k in ("name", "angles", "gripper", "robot") if k in p} for p in steps]}
+                if gr[main]:
+                    extra["gripper"] = gr[main]
+                ng = len(gr[main]) + len(gr[oth])
+                ml.save(name, tr[main], robot=main, made_by="자세 이어 만들기 (두 로봇): " + " → ".join(p["name"] for p in steps),
+                        status="시험", author=self.who().strip("[] ") or "서버 노트북",
+                        notes=f"협동 동작 ({main} + {oth}, 협동 재생으로 같이 시작). 자세 사이 {seg}초, 머무름 {hold}초, 한 로봇이 움직이는 동안 다른 로봇은 기다림"
+                              + (f", 그리퍼 {ng}번 (1초씩 멈춤)" if ng else "") + ". 충돌 검사 없음 — 3D 미리보기로 먼저 확인",
+                        play_hint={"speed": 50, "lead": 0.12, "hz": 30}, extra=extra, out_dir=tmpd, overwrite=ow)
+                if dl:
+                    return got()
+                log(f"{who}저장했습니다: {name} (두 로봇 {shortname(main)}+{shortname(oth)}, 자세 {len(seq)}개 → 동작 {t + (hold if not held else 0):.1f}초, 협동 재생)", "ok")
+                return {"coop": True, "file": ml.slug(name) + ".json"}
+            t, pts, grips, cur, held = 0.0, [], [], None, False
+            for p in steps:
+                if "gripper" in p:                           # 그리퍼 단계: 지금 자세에서 머무른 뒤 열기/닫기 + 1초 멈춤
+                    if cur is None:
+                        grips.append([0.0, int(p["gripper"])])
+                        continue
+                    if hold and not held:
+                        t += hold
+                        pts.append([round(t, 3)] + cur)
+                    grips.append([round(t, 2), int(p["gripper"])])
+                    t += GRIP_T
+                    pts.append([round(t, 3)] + cur)
+                    held = True
+                    continue
+                a1 = p["angles"]
+                if cur is None:
+                    pts.append([0.0] + a1)
+                    cur, held = a1, False
+                    continue
+                if hold and not held:
                     t += hold
-                    pts.append([round(t, 3)] + a0["angles"])
-                n = max(2, int(round(seg / dt)))
+                    pts.append([round(t, 3)] + cur)
+                n = max(2, int(round(seg / 0.05)))
                 for k in range(1, n + 1):                 # 처음·끝이 부드러운 (코사인) 보간
-                    f = 0.5 - 0.5 * __import__("math").cos(__import__("math").pi * k / n)
-                    pts.append([round(t + seg * k / n, 3)] + [round(x + (y - x) * f, 2) for x, y in zip(a0["angles"], a1["angles"])])
+                    f = 0.5 - 0.5 * math.cos(math.pi * k / n)
+                    pts.append([round(t + seg * k / n, 3)] + [round(x + (y - x) * f, 2) for x, y in zip(cur, a1)])
                 t += seg
-            if hold:
-                pts.append([round(t + hold, 3)] + seq[-1]["angles"])
+                cur, held = a1, False
+            if hold and not held:
+                pts.append([round(t + hold, 3)] + cur)
             host = seq[0].get("robot", "") or R.host
             where = {"jetcobot_aab4": ("kitchen_table_wok_v2", "robot2"), "jetcobot_aa1f": ("kitchen_table_wok_v2", "robot1")}.get(host)
             extra = {"scene": where[0], "mount": where[1]} if where else {}
-            ml.save(name, pts, robot=host, made_by="자세 이어 만들기: " + " → ".join(p["name"] for p in seq),
+            extra["pose_steps"] = [{k: p[k] for k in ("name", "angles", "gripper", "robot") if k in p} for p in steps]   # 자세로 다시 풀 때 그대로
+            if grips:
+                extra["gripper"] = grips
+            ml.save(name, pts, robot=host, made_by="자세 이어 만들기: " + " → ".join(p["name"] for p in steps),
                     status="시험", author=self.who().strip("[] ") or "서버 노트북",
-                    notes=f"자세 사이 {seg}초, 머무름 {hold}초", play_hint={"speed": 50, "lead": 0.12, "hz": 30}, extra=extra)
-            log(f"{who}저장했습니다: {name} (자세 {len(seq)}개 → 동작 {pts[-1][0]:.1f}초)", "ok")
-        elif path == "/api/pose/delete":
+                    notes=f"자세 사이 {seg}초, 머무름 {hold}초" + (f", 그리퍼 {len(grips)}번 (1초씩 멈춤)" if grips else ""),
+                    play_hint={"speed": 50, "lead": 0.12, "hz": 30}, extra=extra, out_dir=tmpd, overwrite=ow)
+            if dl:
+                return got()
+            log(f"{who}저장했습니다: {name} (자세 {len(seq)}개" + (f", 그리퍼 {len(grips)}번" if grips else "") + f" → 동작 {pts[-1][0]:.1f}초)", "ok")
+            return {"file": ml.slug(name) + ".json"}
+        elif path == "/api/pose/add_gripper":            # 자세 목록에 그리퍼 단계 넣기 (2026-12-04): {"value": 0~100, "after": 위치(선택)}
+            g = max(0, min(100, int(c.get("value", 0))))
             ps = _jload(POSES_FILE, [])
-            _jsave(POSES_FILE, [p for p in ps if p["name"] != c.get("name")])
-            log(f"{who}자세 지움: {c.get('name')}", "ok")
+            used = {p["name"] for p in ps}
+            base = "그리퍼 닫기" if g <= 10 else "그리퍼 열기" if g >= 90 else f"그리퍼 {g}"
+            name, n = base, 2
+            while name in used:
+                name, n = f"{base} {n}", n + 1
+            item = {"name": name, "gripper": g, "by": self.who().strip("[] ") or "서버 노트북", "created": time.strftime("%Y-%m-%d %H:%M")}
+            at = c.get("after")
+            names = [p["name"] for p in ps]
+            if c.get("after_name") in names:              # 고른 자세 바로 아래 (2026-12-04)
+                at = names.index(c["after_name"])
+            pos = len(ps) if at is None else max(0, min(len(ps), int(at) + 1))
+            ps.insert(pos, item)
+            _jsave(POSES_FILE, ps)
+            log(f"{who}자세 저장: {name} (그리퍼 단계, {pos + 1}번째)", "ok")
+            return {"name": name}
+        elif path == "/api/pose/copy":                  # 자세 복사 (2026-12-04): 바로 아래에 '이름 복사'
+            ps = _jload(POSES_FILE, [])
+            k = next((i for i, p in enumerate(ps) if p["name"] == c.get("name")), None)
+            if k is None:
+                raise ValueError(f"'{c.get('name')}' 자세가 없습니다.")
+            used = {p["name"] for p in ps}
+            base = f"{ps[k]['name']} 복사"
+            name, n = base, 2
+            while name in used:
+                name, n = f"{base} {n}", n + 1
+            item = {kk: v for kk, v in ps[k].items() if kk in ("angles", "gripper", "robot")}
+            item.update(name=name, by=self.who().strip("[] ") or "서버 노트북", created=time.strftime("%Y-%m-%d %H:%M"))
+            ps.insert(k + 1, item)
+            _jsave(POSES_FILE, ps)
+            log(f"{who}자세 저장: {name} ({ps[k]['name']} 복사)", "ok")
+            return {"name": name}
+        elif path == "/api/pose/rename":                # 자세 이름 바꾸기 (2026-12-04)
+            old, new = str(c.get("name") or "").strip(), str(c.get("new") or "").strip()
+            ps = _jload(POSES_FILE, [])
+            if not new:
+                raise ValueError("새 이름을 적어 주세요.")
+            if not any(p["name"] == old for p in ps):
+                raise ValueError(f"'{old}' 자세가 없습니다.")
+            if new != old and any(p["name"] == new for p in ps):
+                raise ValueError(f"'{new}' 이름의 자세가 이미 있습니다.")
+            for p in ps:
+                if p["name"] == old:
+                    p["name"] = new
+            _jsave(POSES_FILE, ps)
+            log(f"{who}자세 이름 바꿈: {old} → {new}", "ok")
+        elif path == "/api/pose/order":                 # 자세 목록 순서 바꾸기 (2026-12-04): 이름 순서대로, 빠진 이름은 뒤에 그대로
+            ps = _jload(POSES_FILE, [])
+            names = [str(n) for n in (c.get("names") or [])]
+            by = {p["name"]: p for p in ps}
+            new = [by[n] for n in dict.fromkeys(names) if n in by]
+            new += [p for p in ps if p["name"] not in names]
+            if [p["name"] for p in new] != [p["name"] for p in ps]:
+                _jsave(POSES_FILE, new)
+                log(f"{who}자세 순서 바꿈: {' → '.join(p['name'] for p in new)}", "ok")
+        elif path == "/api/pose/delete":                 # 한 개 {"name"} 또는 여러 개 {"names": [...]} (2026-12-04)
+            names = set(c.get("names") or [c.get("name")])
+            ps = _jload(POSES_FILE, [])
+            gone = [p["name"] for p in ps if p["name"] in names]
+            _jsave(POSES_FILE, [p for p in ps if p["name"] not in names])
+            log(f"{who}자세 지움: " + (", ".join(gone) if len(gone) <= 5 else f"{len(gone)}개 ({gone[0]} … {gone[-1]})"), "ok")
+            return {"deleted": len(gone)}
         elif path == "/api/robot/term":                  # 명령창: mc.… = 팔(연결된 로봇 프로그램), 그 외 = 로봇 라즈베리파이 셸
             line = str(c.get("line", "")).strip()
             if line.startswith("!"):                    # 주피터처럼 ! 로 시작해도 셸
@@ -790,47 +1134,46 @@ class H(BaseHTTPRequestHandler):
             hint = m.get("play_hint", {})
             speed = int(c.get("speed") or hint.get("speed", 80))
             rate = max(0.1, min(3.0, float(c.get("rate", 1.0))))
-            for r, p, g in rs:
-                r.armed, r.failed, r.busy, r.play_result = False, False, "협동 재생", ""
-                r.send(cmd="play_traj", points=p, speed=speed, mode="lead", lead=float(hint.get("lead", 0.12)),
-                       hz=30, rate=rate, repeat=1, sync=True, gripper=g)
-
-            def _go(rs=rs, who=who, rate=rate):
-                t0 = time.time()
-                while time.time() - t0 < 90:
-                    if all(r.armed for r, *_ in rs):
-                        for r, *_ in rs:                 # 두 로봇에 연달아 (몇 ms 차이)
-                            r.send(cmd="go")
-                        sync_start([r.host for r, *_ in rs], rate)
-                        log(f"{who}▶ 협동 재생 출발 ({', '.join(r.host for r, *_ in rs)})", "ok")
-                        while any(r.busy for r, *_ in rs):       # 재생 중 한쪽이 실패·끊김 → 다른 쪽도 바로 정지
-                            if any(r.failed or not r.linked() for r, *_ in rs):
-                                for r2, _ in rs:
-                                    try:
-                                        r2.send(cmd="stop")
-                                    except Exception:
-                                        pass
-                                log("협동 재생: 한 로봇이 멈춰서 다른 로봇도 정지했습니다.", "err")
-                                return
-                            time.sleep(0.05)
-                        return
-                    if any(not r.busy or not r.linked() for r, *_ in rs):     # 한쪽이 실패·정지 → 둘 다 멈춤
-                        break
-                    time.sleep(0.02)
-                for r, *_ in rs:
-                    try:
-                        r.send(cmd="stop")
-                    except Exception:
-                        pass
-                log("협동 재생 취소: 두 로봇이 함께 준비되지 않았습니다.", "err")
-            threading.Thread(target=_go, daemon=True).start()
+            _coop_launch(rs, speed, float(hint.get("lead", 0.12)), rate, who)
             log(f"{who}협동 재생 준비: {c['file']} (로봇1 {hosts.get('robot1')}, 로봇2 {hosts.get('robot2')}, 속도 {speed}, ×{rate}) — 두 로봇이 시작 자세로 이동", "send")
+        elif path == "/api/robot/play_timeline":         # 타임라인 바로 실제 로봇 재생 (2026-12-04): 저장 없이, 로봇마다 자기 시간대로
+            tr = {b: t for b, t in (c.get("tracks") or {}).items() if t.get("keys")}
+            if not tr:
+                raise ValueError("타임라인에 자세가 없어요.")
+            if len(tr) > 2:
+                raise ValueError("두 대까지 같이 재생할 수 있어요.")
+            T = max(max(_tl_kend(k) for k in t["keys"]) for t in tr.values())
+            T = max([T] + [float(g[0]) + 1.0 for t in tr.values() for g in t.get("grips", [])]) + 0.5
+            rs = []
+            for b, t in tr.items():
+                if b not in ROBOTS or not ROBOTS[b].connected:
+                    raise RuntimeError(f"{shortname(b)} 로봇이 연결되어 있지 않습니다.")
+                p = _tl_sample(t["keys"], T)
+                ml._check_limits(p)
+                g = [[round(float(x[0]), 2), max(0, min(100, int(x[1])))] for x in sorted(t.get("grips", []))]
+                rs.append((ROBOTS[b], p, g))
+            if any(r.busy for r, _, _ in rs):
+                raise RuntimeError("로봇이 아직 다른 일을 하고 있습니다.")
+            speed = int(c.get("speed") or 50)
+            rate = max(0.1, min(3.0, float(c.get("rate", 1.0))))
+            name = c.get("name") or "이름 없는 타임라인"
+            if len(rs) == 1:
+                r, p, g = rs[0]
+                r.play_result, r.busy, r.play_rate = "", "시작 자세로 이동 중", rate
+                r.send(cmd="play_traj", points=p, speed=speed, mode="lead", lead=0.12, hz=30, rate=rate, repeat=1, gripper=g)
+                log(f"{who}▶ 타임라인 실제 재생: {name} ({r.host}, {T:.1f}초, 속도 {speed}, ×{rate})", "send")
+            else:
+                _coop_launch(rs, speed, 0.12, rate, who)
+                log(f"{who}타임라인 협동 재생 준비: {name} ({', '.join(r.host for r, *_ in rs)}, {T:.1f}초, ×{rate}) — 두 로봇이 시작 자세로 이동", "send")
         elif path == "/api/robot/record_start":
             if not R.connected:
                 raise RuntimeError(f"먼저 {R.host} 를 연결하세요.")
             name = (c.get("name") or "").strip()
-            if not name:
-                raise ValueError("동작 이름을 적어 주세요.")
+            if not name:                                 # 이름 안 적으면 '녹화 N' 자동 (2026-12-04)
+                n = 1
+                while os.path.exists(os.path.join(ml.MOTION_DIR, ml.slug(f"녹화 {n}") + ".json")):
+                    n += 1
+                name = f"녹화 {n}"
             if os.path.exists(os.path.join(ml.MOTION_DIR, ml.slug(name) + ".json")):
                 raise ValueError("같은 이름의 동작이 있습니다.")
             R.rec_name, R.rec_meta = name, {"author": c.get("author", ""), "notes": c.get("notes", ""),
@@ -838,6 +1181,12 @@ class H(BaseHTTPRequestHandler):
             R.busy = "녹화 중"
             R.send(cmd="record", interval=0.1, release=True)
             log(f"{who}● 손으로 따기 시작: {name} — 3초 뒤부터 기록, 끝나면 '녹화 끝'", "send")
+        elif path == "/api/robot/record_gripper":       # 녹화 중 그리퍼 열기·닫기 → 실행 + 동작 파일에 시각 기록
+            if not R.rec_name:
+                raise RuntimeError("녹화 중이 아닙니다.")
+            g = max(0, min(100, int(c.get("value", 100))))
+            R.send(cmd="rec_gripper", value=g)
+            log(f"{who}녹화 중 그리퍼 {g} ({'닫기' if g <= 10 else '열기'})", "send")
         elif path == "/api/robot/record_stop":
             R.send(cmd="record_stop")
             R.send(cmd="focus")                      # 녹화 끝나면 서보 다시 잠금 (팔이 처지지 않게)
@@ -870,6 +1219,208 @@ class H(BaseHTTPRequestHandler):
             from make_index import make_index
             make_index(quiet=True)
             log(f"{who}지움 (휴지통으로): {name}", "ok")
+        elif path == "/api/motion/to_poses":               # 동작 → 자세 목록으로 풀기 (2026-12-04): 다시 고쳐 이어 붙이기용
+            m, pts = ml.load(mfile(c["file"]))
+            if len(pts) < 2:
+                raise ValueError("점이 너무 적습니다.")
+            mname = m.get("name", "") or os.path.splitext(os.path.basename(c["file"]))[0]
+            made = str(m.get("made_by", ""))
+            keys = []                                     # [(이름, 각도)]
+            if isinstance(m.get("pose_steps"), list) and m["pose_steps"]:   # 새 방식: 저장할 때 적어 둔 단계 그대로 (그리퍼 단계 포함)
+                keys = [(x["name"], x["angles"] if "angles" in x else {"gripper": x["gripper"]}) for x in m["pose_steps"]]
+                step_bot = {x["name"]: x["robot"] for x in m["pose_steps"] if x.get("robot")}
+            elif made.startswith("자세 이어 만들기:"):       # 자세를 이어 만든 동작 → 원래 자세 그대로 (시각 = k × (자세 사이 + 머무름))
+                names = [x.strip() for x in made.split(":", 1)[1].split("→")]
+                mm = re.search(r"자세 사이 ([\d.]+)초, 머무름 ([\d.]+)초", str(m.get("notes", "")))
+                seg, hold = (float(mm.group(1)), float(mm.group(2))) if mm else (2.0, 0.5)
+                for k, nm in enumerate(names):
+                    t = k * (seg + hold)
+                    p0 = min(pts, key=lambda q: abs(q[0] - t))
+                    keys.append((nm, p0[1:]))
+            else:                                         # 그 밖의 동작 → 경로를 오차 tol° 안에서 따라가는 최소한의 자세 (RDP, 2026-12-04)
+                tol = {"fine": 3.0, "normal": 10.0, "rough": 20.0}.get(c.get("detail"), 10.0)
+
+                def rdp(P):
+                    return [k for k, _ in keyframes(P, tol)]
+
+                MOUNT_BOT = {"robot1": "jetcobot_aa85", "robot2": "jetcobot_aab4"}   # kitchen_table_wok_v3·v4 자리 → 로봇
+                hm = re.search(r"jetcobot_\w+", str(m.get("robot", "")))
+                main_bot = hm.group(0) if hm else MOUNT_BOT.get(m.get("mount"), "")
+                tracks = [(main_bot, pts)]
+                pa = m.get("partner")                     # 두 로봇 동작: 짝 로봇 궤적도 같이 (2026-12-04)
+                if isinstance(pa, dict) and pa.get("points"):
+                    ppts = []
+                    for p in pa["points"]:
+                        tt = p["time_from_start"]
+                        sec = tt["sec"] + tt["nanosec"] * 1e-9 if isinstance(tt, dict) else float(tt)
+                        ppts.append([round(sec, 4)] + [round(math.degrees(r), 2) for r in p["positions"]])
+                    tracks.append((pa.get("robot") or MOUNT_BOT.get(pa.get("mount"), ""), ppts))
+                short = mname if len(mname) <= 14 else mname[:14].rstrip() + "…"   # 이름이 길면 줄임
+                both = len(tracks) > 1
+                ev = []                                   # (시각, 로봇 순서, 이름, 각도, 로봇)
+                for r, (bot, P) in enumerate(tracks):
+                    tag = f" {shortname(bot)}" if both and bot else ""
+                    ev += [(P[i][0], r, f"{short}{tag} {j + 1}", P[i][1:], bot) for j, i in enumerate(rdp(P))]
+                ev.sort(key=lambda e: (e[0], e[1]))
+                # 그리퍼 기록도 단계로 (2026-12-04): 그 로봇의 그 시각 직전 자세 바로 뒤에 (그리퍼 단계 = 바로 앞 자세의 로봇)
+                gsrc = [(tracks[0][0], m.get("gripper") or [])]
+                if len(tracks) > 1:
+                    gsrc.append((tracks[1][0], pa.get("gripper") or []))
+                for bot, gl in gsrc:
+                    for tg, gv in sorted((float(x[0]), int(x[1])) for x in gl):
+                        k = max([i for i, e in enumerate(ev) if e[4] == bot and e[0] <= tg + 1e-6] or
+                                [next((i for i, e in enumerate(ev) if e[4] == bot), 0)])
+                        while k + 1 < len(ev) and isinstance(ev[k + 1][3], dict) and ev[k + 1][4] == bot:
+                            k += 1                       # 같은 자리 그리퍼 단계가 여러 개면 시각 순서대로
+                        word = "닫기" if gv <= 10 else "열기" if gv >= 90 else str(gv)
+                        ev.insert(k + 1, (tg, 0, f"{short}{' ' + shortname(bot) if both else ''} 그리퍼 {word} {tg:g}s", {"gripper": gv}, bot))
+                keys = [(e[2], e[3]) for e in ev]
+                step_bot = {e[2]: e[4] for e in ev if e[4]}
+            step_bot = locals().get("step_bot") or {}
+            ps = _jload(POSES_FILE, [])
+            have = {p["name"]: p for p in ps}
+            added, same = [], []
+            pos = len(ps)                                 # 새 자세를 넣을 자리: 바로 앞 단계 뒤 (이미 있는 자세 사이 순서 유지)
+            for nm, ang in keys:
+                if isinstance(ang, dict):                     # 그리퍼 단계
+                    g = int(ang["gripper"])
+                    if nm in have and have[nm].get("gripper") == g:
+                        same.append(nm)
+                        pos = ps.index(have[nm]) + 1
+                        continue
+                    base, n = nm, 2
+                    while nm in have:
+                        nm = f"{base} ({mname})" if n == 2 else f"{base} ({mname} {n})"
+                        n += 1
+                    p = {"name": nm, "gripper": g, "by": self.who().strip("[] ") or "서버 노트북",
+                         "created": time.strftime("%Y-%m-%d %H:%M"), "from_motion": mname}
+                    ps.insert(pos, p)
+                    pos += 1
+                    have[nm] = p
+                    added.append(nm)
+                    continue
+                ang = [round(float(x), 2) for x in ang]
+                if nm in have and "angles" in have[nm] and all(abs(a - b) < 0.05 for a, b in zip(have[nm]["angles"], ang)):
+                    same.append(nm)                       # 같은 이름 · 같은 각도 자세가 이미 있음
+                    pos = ps.index(have[nm]) + 1
+                    continue
+                base, n = nm, 2
+                while nm in have:                         # 이름만 같고 각도가 다르면 '이름 (동작이름)' 으로
+                    nm = f"{base} ({mname})" if n == 2 else f"{base} ({mname} {n})"
+                    n += 1
+                rb = step_bot.get(base if nm not in step_bot else nm) or m.get("robot", "")
+                rb = (re.search(r"jetcobot_\w+", str(rb)) or re.search(r".*", str(rb))).group(0)   # '로봇2 (jetcobot_aab4)' → 'jetcobot_aab4'
+                p = {"name": nm, "angles": ang, "robot": rb, "by": self.who().strip("[] ") or "서버 노트북",
+                     "created": time.strftime("%Y-%m-%d %H:%M"), "from_motion": mname}
+                ps.insert(pos, p)
+                pos += 1
+                have[nm] = p
+                added.append(nm)
+            _jsave(POSES_FILE, ps)
+            log(f"{who}자세 불러옴: {mname} → {len(added)}개" + (f" ({', '.join(added)})" if added else "")
+                + (f", 이미 있음 {', '.join(same)}" if same else ""), "ok")
+            return {"added": added, "same": same}
+        elif path == "/api/timeline/save":              # 타임라인 저장 (2026-12-04): {"name", "tracks": {로봇: {"keys": [{t, d, name, angles}], "grips": [[t, 값]]}}}
+            name = (c.get("name") or "").strip()
+            if not name:
+                raise ValueError("타임라인 이름을 적어 주세요.")
+            tracks = {}
+            for bot, tr in (c.get("tracks") or {}).items():
+                if bot not in TL_MOUNT:
+                    raise ValueError(f"타임라인에 쓸 수 없는 로봇: {bot}")
+                keys = [{"t": round(float(k["t"]), 2), "d": round(float(k.get("d", 2.0)), 2), "name": str(k.get("name", ""))[:60],
+                         "angles": nums(k["angles"], ANGLE_MIN, ANGLE_MAX, "각도"),
+                         **({"seq": [[round(float(p[0]), 3), nums(p[1], ANGLE_MIN, ANGLE_MAX, "각도")] for p in k["seq"]]} if k.get("seq") else {})}
+                        for k in tr.get("keys", [])]
+                grips = [[round(float(g[0]), 2), max(0, min(100, int(g[1])))] for g in tr.get("grips", [])]
+                tracks[bot] = {"keys": sorted(keys, key=lambda k: k["t"]), "grips": sorted(grips)}
+            tls = [x for x in _jload(TIMELINES_FILE, []) if x.get("name") != name]
+            tls.append({"name": name, "tracks": tracks, "by": self.who().strip("[] ") or "서버 노트북",
+                        "updated": time.strftime("%Y-%m-%d %H:%M")})
+            _jsave(TIMELINES_FILE, tls)
+            return {"name": name}
+        elif path == "/api/timeline/delete":
+            tls = _jload(TIMELINES_FILE, [])
+            _jsave(TIMELINES_FILE, [x for x in tls if x.get("name") != c.get("name")])
+            log(f"{who}타임라인 지움: {c.get('name')}", "info")
+            return {}
+        elif path == "/api/motion/to_timeline":            # 애니메이션 → 타임라인 (2026-12-04): 로봇마다 멈춘 곳·꺾이는 곳을 시각 그대로
+            m, pts = ml.load(mfile(c["file"]))
+            if isinstance(m.get("timeline"), dict) and m["timeline"]:   # 타임라인에서 만든 애니메이션 → 그때 타임라인 그대로
+                return {"name": m.get("name", ""), "tracks": m["timeline"], "exact": True}
+            tol = {"fine": 3.0, "normal": 10.0, "rough": 20.0}.get(c.get("detail"), 10.0)
+            hm = re.search(r"jetcobot_\w+", str(m.get("robot", "")))
+            main_bot = hm.group(0) if hm else TL_BOT.get(m.get("mount"), "jetcobot_aab4")
+            tracks = {main_bot: (pts, m.get("gripper") or [])}
+            pa = m.get("partner")
+            if isinstance(pa, dict) and pa.get("points"):
+                ppts = []
+                for p in pa["points"]:
+                    tt = p["time_from_start"]
+                    sec = tt["sec"] + tt["nanosec"] * 1e-9 if isinstance(tt, dict) else float(tt)
+                    ppts.append([round(sec, 4)] + [round(math.degrees(r), 2) for r in p["positions"]])
+                hb = re.search(r"jetcobot_\w+", str(pa.get("robot", "")))
+                tracks[hb.group(0) if hb else TL_BOT.get(pa.get("mount"), "jetcobot_aa85")] = (ppts, pa.get("gripper") or [])
+            out = {}
+            for bot, (P, gl) in tracks.items():
+                if len(P) < 2:
+                    continue
+                kf = keyframes(P, tol, cap=60)
+                out[bot] = {"keys": [{"t": round(P[k][0], 2), "d": round(max(0.05, P[k][0] - P[d][0]), 2) if j else 2.0,
+                                      "name": f"자세 {j + 1}", "angles": [round(x, 2) for x in P[k][1:]]} for j, (k, d) in enumerate(kf)],
+                            "grips": [[round(float(g[0]), 2), int(g[1])] for g in gl]}
+            return {"name": m.get("name", ""), "tracks": out}
+        elif path == "/api/motion/from_timeline":          # 타임라인 → 애니메이션 (2026-12-04): 로봇마다 자기 시간대로 동시에 움직임
+            name = (c.get("name") or "").strip()
+            if not name:
+                raise ValueError("애니메이션 이름을 적어 주세요.")
+            dl = bool(c.get("download"))
+            ow = bool(c.get("overwrite"))
+            if not dl and not ow and os.path.exists(os.path.join(ml.MOTION_DIR, ml.slug(name) + ".json")):
+                raise ValueError("같은 이름의 애니메이션이 있습니다.")
+            tr = {b: t for b, t in (c.get("tracks") or {}).items() if t.get("keys")}
+            if not tr:
+                raise ValueError("타임라인에 자세가 없어요.")
+            if any(b not in TL_MOUNT for b in tr):
+                raise ValueError("타임라인에 쓸 수 없는 로봇이 있어요.")
+            if len(tr) == 2 and len({TL_MOUNT[b] for b in tr}) < 2:
+                raise ValueError("두 로봇이 같은 자리(로봇1/로봇2)예요.")
+            if len(tr) > 2:
+                raise ValueError("두 대까지 함께 저장할 수 있어요.")
+            hold = max(0.0, min(10.0, float(c.get("hold", 0.5))))
+            T = max(max(_tl_kend(k) for k in t["keys"]) for t in tr.values())
+            T = max([T] + [float(g[0]) + 1.0 for t in tr.values() for g in t.get("grips", [])]) + hold
+            bots = sorted(tr, key=lambda b: TL_MOUNT[b] != "robot2")     # 웍 로봇(로봇2 자리)이 주 동작
+            P = {b: _tl_sample(tr[b]["keys"], T) for b in bots}
+            for b in bots:
+                ml._check_limits(P[b])
+            G = {b: [[round(float(g[0]), 2), max(0, min(100, int(g[1])))] for g in sorted(tr[b].get("grips", []))] for b in bots}
+            main = bots[0]
+            extra = {"scene": "kitchen_table_wok_v4", "mount": TL_MOUNT[main], "timeline": {b: tr[b] for b in bots}}
+            if G[main]:
+                extra["gripper"] = G[main]
+            if len(bots) == 2:
+                o = bots[1]
+                extra["partner"] = {"mount": TL_MOUNT[o], "robot": o,
+                                    "points": [{"positions": [round(math.radians(v), 5) for v in q[1:]],
+                                                "time_from_start": {"sec": int(q[0]), "nanosec": int(round((q[0] - int(q[0])) * 1e9))}} for q in P[o]]}
+                if G[o]:
+                    extra["partner"]["gripper"] = G[o]
+            import tempfile, shutil
+            tmpd = tempfile.mkdtemp(prefix="motion_dl_") if dl else None
+            nk = sum(len(tr[b]["keys"]) for b in bots)
+            ml.save(name, P[main], robot=main, made_by="타임라인: " + (c.get("timeline") or name),
+                    status="시험", author=self.who().strip("[] ") or "서버 노트북",
+                    notes=("협동 동작 (" + " + ".join(bots) + ", 협동 재생으로 같이 시작). " if len(bots) == 2 else "")
+                          + f"타임라인에서 만듦: 자세 {nk}개, {T:.1f}초, 로봇마다 자기 시간대로 동시에 움직임. 충돌 검사 없음 — 3D 미리보기로 먼저 확인",
+                    play_hint={"speed": 50, "lead": 0.12, "hz": 30}, extra=extra, out_dir=tmpd, overwrite=ow)
+            if dl:
+                f = os.path.join(tmpd, ml.slug(name) + ".json")
+                txt = open(f, encoding="utf-8").read()
+                shutil.rmtree(tmpd, ignore_errors=True)
+                return {"file": ml.slug(name) + ".json", "content": txt}
+            log(f"{who}저장했습니다: {name} (타임라인, " + "+".join(shortname(b) for b in bots) + f", {T:.1f}초)", "ok")
+            return {"coop": len(bots) == 2, "file": ml.slug(name) + ".json"}
         elif path == "/api/motion/update":                 # 이름·상태·메모 고치기 (파일 이름은 그대로)
             p = mfile(c["file"])
             m = json.load(open(p, encoding="utf-8"))

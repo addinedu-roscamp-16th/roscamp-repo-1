@@ -85,10 +85,10 @@ def slug(name):
 
 
 def save(name, points_deg, robot="", made_by="손으로 따기", status="시험", author="", notes="",
-         play_hint=None, extra=None, overwrite=False):
-    """[[시간, J1..J6 도], ...] → motions/<이름>.json (JointTrajectory 구조)"""
-    os.makedirs(MOTION_DIR, exist_ok=True)
-    path = os.path.join(MOTION_DIR, slug(name) + ".json")
+         play_hint=None, extra=None, overwrite=False, out_dir=None):
+    """[[시간, J1..J6 도], ...] → motions/<이름>.json (JointTrajectory 구조). out_dir 주면 거기에만 (목록 안 바꿈)"""
+    os.makedirs(out_dir or MOTION_DIR, exist_ok=True)
+    path = os.path.join(out_dir or MOTION_DIR, slug(name) + ".json")
     if os.path.exists(path) and not overwrite:
         raise FileExistsError(f"{os.path.basename(path)} 이 이미 있습니다. 다른 이름을 쓰거나 overwrite=True")
     t0 = points_deg[0][0]
@@ -112,6 +112,8 @@ def save(name, points_deg, robot="", made_by="손으로 따기", status="시험"
     with open(path, "w", encoding="utf-8") as f:
         json.dump(m, f, ensure_ascii=False, indent=1)
     print(f"저장: motions/{os.path.basename(path)}  ({len(pts)}점, {points_deg[-1][0] - t0:.1f}초)")
+    if out_dir:
+        return path
     try:
         from make_index import make_index
         make_index(quiet=True)
