@@ -2,11 +2,13 @@
 
     ros2 run frybot_sim scenario --scenario demo      (demo | normal | rush | single)
 Guests enter on schedule, order after being seated, and leave when everything was delivered
-(odd visits press the tablet button, even visits just walk out -> chair QR path).
+(odd visits press the tablet button, even visits just walk out ->
+table-occupancy camera path).
 
 자동 시나리오: 정해진 시각에 손님이 들어와 착석 뒤 주문하고, 음식을
 다 받으면 --eat 초 뒤 나간다(홀수 방문은 태블릿 버튼, 짝수는 그냥
-나감 → 의자 QR 판정). 손님 시뮬레이터 UI(:8090)의 HTTP API 만 쓴다.
+나감 → 자리 점유 카메라 빈자리 판정, [수정 2026-12-05] 작업 지시 28 10.6:
+의자 QR 에서 바꿈). 손님 시뮬레이터 UI(:8090)의 HTTP API 만 쓴다.
 """
 import argparse
 import json
@@ -76,14 +78,20 @@ def main():
             vid = v['id']
             if vid not in plan or v['state'] != 'SEATED':
                 continue
-            if vid not in ordered:
+            # [수정 2026-12-05] 착석 확인(편집장 요청): 착석이 확인돼
+            # 테이블이 이용 중이 된 뒤에 주문하고, 거절되면 다시 시도
+            if vid not in ordered and tables[v['table']]['state'] in (
+                    'IN_USE', 'VACANT_CHECK'):
                 # [수정 2026-11-25] I/F 정의서 v0.2 경로: /api/order ->
                 # /api/orders (손님 시뮬레이터 UI 경로)
                 r = call(a.ui + '/api/orders', {
                     'table_id': v['table'],
                     'items': [{'menu': m, 'qty': q} for m, q in plan[vid]]})
                 print(f'[{t:6.1f}] 손님{vid} T{v["table"]} 주문 {plan[vid]} -> {r["message"]}', flush=True)
-                ordered.add(vid)
+                if r.get('ok'):
+                    ordered.add(vid)
+            elif vid not in ordered:
+                continue
             elif tables[v['table']]['can_end'] and vid not in left:
                 leave_at.setdefault(vid, t + a.eat)
                 if t >= leave_at[vid]:

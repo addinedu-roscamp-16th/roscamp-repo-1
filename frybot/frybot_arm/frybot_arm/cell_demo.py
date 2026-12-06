@@ -4,9 +4,9 @@
   ros2 run frybot_arm cell_demo --record DIR          # 관절값·상태 기록
   ros2 run frybot_arm cell_demo --jobs cook_cell:STIR_ASSIST
 
-기본 순서(기획 4.3절, 정정 1 의 10번):
-  STIR_FRY(cook_arm_b) → STIR_ASSIST(cook_cell) → STIR_FRY(cook_arm_b)
-  → PLATE(cook_cell) → PLACE_HANDOFF(cook_cell)
+기본 순서([수정 2026-12-04] 정정 3: 관제의 볶음밥 셀 공정과 같음):
+  STIR_FRY(cook_arm_b, 웍질 1) → STIR_ASSIST(cook_cell, 젓기, Master 시간표)
+  → STIR_FRY(cook_arm_b, 웍질 2) → PLATE(cook_cell) → PLACE_HANDOFF(cook_cell)
 작업은 /frybot_arm/arm_job(Master Controller)로 보냅니다. --record 를 주면
 두 팔 관절값(joints.csv), /fleet/arm_status(arm_status.csv), 장면 상태
 (cell_state.jsonl), 결과(results.json)와 요약(summary.json)을 남깁니다.
@@ -42,9 +42,10 @@ from frybot_arm.cook_cell import load_config
 from frybot_interfaces.action import ArmJob
 from frybot_interfaces.msg import ArmStatus
 
-DEFAULT_JOBS = ('cook_arm_b:STIR_FRY:6,cook_cell:STIR_ASSIST,'
-                'cook_arm_b:STIR_FRY:6,cook_cell:PLATE,'
-                'cook_cell:PLACE_HANDOFF')
+# [수정 2026-12-04] 정정 3: 관제 5단계와 같은 순서로 되돌림(정정 1 의 셀
+# STIR_FRY 묶음 폐기)
+DEFAULT_JOBS = ('cook_arm_b:STIR_FRY,cook_cell:STIR_ASSIST,'
+                'cook_arm_b:STIR_FRY,cook_cell:PLATE,cook_cell:PLACE_HANDOFF')
 
 
 class Recorder(Node):
@@ -84,8 +85,10 @@ class Recorder(Node):
             self.scene.append((time.time() - self.t0, m.data))
 
 
+# [수정 2026-12-04] menu 인자 추가(메뉴별 동작 시험, 예: SEASONED)
 def run_job(node: Recorder, arm_id: str, job: str, duration: float,
-            timeout: float = 120.0, cancel_after: float = 0.0) -> dict:
+            timeout: float = 120.0, cancel_after: float = 0.0,
+            menu: str = 'fried_rice') -> dict:
     """작업 하나를 보내고 결과를 기다린다.
 
     Args:
@@ -95,6 +98,7 @@ def run_job(node: Recorder, arm_id: str, job: str, duration: float,
         duration: 작업 시간(초).
         timeout: 결과를 기다릴 최대 시간(초).
         cancel_after: 0 보다 크면 보낸 뒤 이 시간(초)에 취소 요청.
+        menu: params_json 의 menu.
 
     Returns:
         {arm_id, job, accepted, success, reason, t_start, t_end}.
@@ -107,7 +111,7 @@ def run_job(node: Recorder, arm_id: str, job: str, duration: float,
     goal = ArmJob.Goal(task_id='demo', arm_id=arm_id, job=job,
                        duration=float(duration),
                        params_json=json.dumps({'cook_task_id': 'demo',
-                                               'menu': 'fried_rice'}))
+                                               'menu': menu}))
     out['goal'] = dict(arm_id=arm_id, job=job, duration=float(duration),
                        params_json=goal.params_json)
     out['feedback'] = []
@@ -210,6 +214,9 @@ def main(argv: list[str] | None = None) -> int:
     # [수정 2026-12-01] 2단계 PC 확인: 중간 취소
     ap.add_argument('--cancel-after', type=float, default=0.0,
                     help='마지막 작업을 보낸 뒤 이 시간(초)에 취소 요청')
+    # [수정 2026-12-04] 메뉴(params_json 의 menu)
+    ap.add_argument('--menu', default='fried_rice',
+                    help='params_json 의 menu(예: SEASONED)')
     args = ap.parse_args(argv if argv is not None else
                          remove_ros_args(sys.argv)[1:])
     cell = CookCell(load_config(args.config))
@@ -229,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f'-> {arm_id} {job} ({dur:.0f} s)', flush=True)
         r = run_job(node, arm_id, job, dur,
                     cancel_after=args.cancel_after
-                    if n == len(items) - 1 else 0.0)
+                    if n == len(items) - 1 else 0.0, menu=args.menu)
         print(f'   {"OK" if r["success"] else "FAIL"} reason={r["reason"]}'
               f' {r["t_start"]}~{r.get("t_end", "-")} s', flush=True)
         results.append(r)

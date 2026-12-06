@@ -311,13 +311,27 @@ class TaskManager(Node, FleetIO):
             res.task_id = self.core.submit_task(req.task_type, req.visit_id, req.order_id, req.item_id, req.table_id,
                                                 req.menu, req.priority)
             res.accepted = True
-        except Exception as e:  # noqa
+        # [수정 2026-12-05] 작업 지시 29 Q-1: 코어는 거절을 ValueError 로
+        # 냄(필요한 지점 없음, 서빙 로봇 제한 등)
+        except ValueError as e:
             res.accepted, res.message = False, str(e)
+        # 그 밖의 예외가 서비스 콜백 밖으로 나가면 executor 가 멈춰 관제
+        # 전체가 죽으므로 넓게 받아 거절로 돌리고 오류 로그를 남김
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().error(
+                f'submit_task 처리 오류: {type(e).__name__}: {e}')
+            res.accepted, res.message = False, f'{type(e).__name__}: {e}'
         return res
 
     # 관제 명령 서비스(ESTOP, MOVE_TO_VERTEX 등): 코어의 (ok, message)
     def _command(self, req, res):
         res.ok, res.message = self.core.command(req.command, req.target, req.arg)
+        # [수정 2026-12-05] 작업 지시 28 7번(A-12): 정지·해제는 다음 주기
+        # (0.2 s)를 기다리지 않고 생존 신호(정지 목록)를 바로 한 번 더 냄.
+        # 해제 직후 로봇이 옛 목록으로 새 경로를 E_STOP 으로 끝내는 틈과
+        # 정지가 로봇에 닿는 시간을 줄임
+        if res.ok and req.command in ('ESTOP', 'PAUSE', 'RESUME'):
+            self._heartbeat()
         return res
 
     # 코어 주기 계산(배정, 계획, 허가). 시각은 벽시계(unix 초)

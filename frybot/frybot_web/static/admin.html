@@ -15,6 +15,14 @@
  <!-- [수정 2026-11-17] 연결된 AMR 전체 홈 복귀 -->
  <button class="btn sm" type="button" data-cmd="GO_HOME" data-target="ALL" data-arg="admin"
   data-confirm="연결된 AMR을 모두 홈으로 복귀시킬까요? 임무 중이거나 비상 정지된 로봇은 제외됩니다.">전체 홈 복귀</button>
+ <!-- [수정 2026-12-05] 작업 지시 28 6번: 전체 비상 정지·재개(관제 ESTOP·RESUME ALL) -->
+ <button class="btn sm danger" type="button" id="estopAll" data-cmd="ESTOP" data-target="ALL" data-arg="admin"
+  data-confirm="모든 AMR 과 조리 팔을 비상 정지할까요? 진행 중인 임무와 조리는 보류됩니다.">전체 비상 정지</button>
+ <button class="btn sm" type="button" id="resumeAll" data-cmd="RESUME" data-target="ALL" hidden
+  data-confirm="전체 비상 정지로 세운 로봇을 풀고 그때 보류된 로봇 임무를 재개할까요? 그 전에 따로 정지·보류된 것은 그대로 둡니다. 조리는 자동으로 재개하지 않습니다(팔 자세·주걱·접시 확인 뒤 조리 임무를 재시도).">전체 재개</button>
+ <!-- [수정 2026-12-05] 작업 지시 31 R05-03: 전체 재개 뒤에도 남을 로봇·임무.
+      작업 지시 32 R05-05: 위 확인 문구에 조리는 자동 재개하지 않음을 적음 -->
+ <span class="pill" id="allStopKept" style="display:none"></span>
  <span class="pill" id="conn"><i class="dot"></i>ROS2 <b>확인 중</b></span>
  <span id="clock"></span><span class="mute small" id="run"></span><a href="/">처음으로</a>
 </header>
@@ -189,14 +197,18 @@ async function adm(command, target, arg) {
   }
 }
 // 화면이 0.5초마다 다시 그려져 click(누름+뗌)이 사라질 수 있으므로 누르는 순간에 명령을 보낸다
-let lastPress = 0;
-// data-cmd 버튼 공통 처리. 누를 때 보낸 뒤 0.8초 안의 click 은 무시,
-// data-confirm 이 있으면 먼저 확인
+// [수정 2026-12-05] 작업 지시 29 11.2 C-5a(T-91): 0.8초 시간 창을 없애고
+// "한 번 누름에 한 번"으로. 포인터(마우스·터치·펜)는 pointerdown 에서만
+// 보내고, 그 누름이 만드는 click(detail >= 1)은 시간과 무관하게 버림. 길게
+// 누르거나 data-confirm 대화상자로 0.8초를 넘기면 click 으로 한 번 더
+// 보내던 것을 막음. 키보드 Enter·Space 의 click(detail 0)은 pointerdown 이
+// 없으므로 click 에서 보냄. 주 버튼(왼쪽)이 아닌 누름은 보내지 않음
+// data-cmd 버튼 공통 처리. data-confirm 이 있으면 먼저 확인
 function onCommand(e) {
   const button = e.target.closest('[data-cmd]');
   if (!button || button.disabled) return;
-  if (e.type === 'click' && Date.now() - lastPress < 800) return;
-  if (e.type === 'pointerdown') lastPress = Date.now();
+  if (e.type === 'pointerdown' && e.button !== 0) return;
+  if (e.type === 'click' && e.detail > 0) return;
   if (button.dataset.confirm && !confirm(button.dataset.confirm)) return;
   adm(button.dataset.cmd, button.dataset.target, button.dataset.arg);
 }
@@ -372,12 +384,32 @@ function armInfo(F, arm) {
 function buildAlarms(S) {
   const R = S.rest || {}, F = S.fms || {}, out = [];
   // [수정 2026-11-17] UR-18: 관리자가 일시 중단한 임무는 오류가 아닌 경고
-  (R.incidents || []).forEach((i, n) => out.push({
+  // [수정 2026-12-05] 작업 지시 28 10.3: 자리 점유 알람(type OCCUPANCY)
+  // [수정 2026-12-05] 문구 정정: 자리 판정 카메라 이름을 '자리 점유 카메라'로
+  // (로봇 위치 판정 카메라와 다른 USB 카메라). 알람 문구·장치 이름·카드 표시
+  const OCC_KO = {GUIDE_TABLE_OCCUPIED: '안내할 테이블에 다른 사람이 앉음', OCCUPANCY_LOST: '자리 점유 카메라 판정 수신 끊김'};
+  (R.incidents || []).filter(i => i.type === 'OCCUPANCY').forEach((i, n) => out.push({
+    key: 'occ' + n + i.reason + i.visit, level: i.resolved ? 'info' : 'warn', time: i.t,
+    device: i.table ? i.table + '번 테이블' : '자리 점유 카메라', code: i.reason,
+    msg: (OCC_KO[i.reason] || i.reason) + (i.visit ? ' · 방문 ' + i.visit : '') + ' (' + (i.note || '') + ')' +
+      (i.resolved ? ' → ' + ({SEATED: '착석함', CANCELED: '안내 취소', RESTORED: '수신 복구'}[i.resolved] || i.resolved) : ''),
+    task: i.task, robot: '', open: !i.resolved}));
+  (R.incidents || []).filter(i => i.type !== 'OCCUPANCY').forEach((i, n) => out.push({
     key: 'inc' + n + i.task, level: i.resolved ? 'info' : i.reason === 'PAUSED' ? 'warn' : 'error', time: i.t,
     device: i.robot ? amrLabel(i.robot) : (TASK_KO[i.type] || i.type || '시스템'), code: i.reason || 'SUSPENDED',
     // [수정 2026-11-18] W8-3: 길 막힘으로 보류된 임무의 사유를 문구로 보임
-    msg: (TASK_KO[i.type] || i.type || '') + ' 임무 ' + i.task + ' 중단' +
+    // [수정 2026-12-05] 작업 지시 28 10.5 A-6: 관제가 임무 접수를 거절함
+    msg: i.reason === 'TASK_REJECTED'
+      ? (TASK_KO[i.type] || i.type || '') + ' 임무 접수 거절' +
+        (i.visit ? ' · 방문 ' + i.visit : '') + (i.table ? ' · ' + i.table + '번 테이블' : '') +
+        ' (' + (i.note || '') + ')' +
+        (i.resolved === 'CANCELED' ? ' → 취소·해제됨' : i.resolved ? ' → 다시 요청해 접수됨 ' + (i.task || '') :
+          (i.type === 'SERVE' || i.type === 'COLLECT' ? ' — 30초마다 다시 요청' : ''))
+      : (TASK_KO[i.type] || i.type || '') + ' 임무 ' + i.task + ' 중단' +
       (i.reason === 'PLAN_FAIL' ? ' (20초 넘게 길이 막힘)' : '') +
+      // [수정 2026-12-05] 작업 지시 32 R05-05: 전체 정지로 보류된 조리는 자동
+      // 재개하지 않음. 멈춘 공정과 확인할 것을 보임
+      (i.type === 'COOK' && i.reason === 'E_STOP' && !i.resolved ? cookHoldNote(F, i.task) : '') +
       (i.resolved ? ' → ' + ({RESUMED: '재개됨', REASSIGNED: '재할당됨', CANCELED: '취소됨'}[i.resolved] || i.resolved) : ' — 복구 대기'),
     task: i.task, robot: i.robot, open: !i.resolved}));
   (F.robots || []).forEach(r => {
@@ -429,13 +461,17 @@ function renderMonitor(S) {
     '<div class="grp"><b>AMR ' + robots.length + '대</b>' + ['guide', 'serve', 'work', 'idle', 'charge', 'hold', 'error', 'late'].map(cell).join('') + '</div>' +
     '<div class="grp"><b>로봇팔 ' + arms.length + '대</b><span class="c"><i style="color:#2DD4BF">●</i>조리 ' + arms.filter(a => a.busy).length +
     '</span><span class="c"><i>●</i>대기 ' + arms.filter(a => !a.busy).length + '</span></div>' +
-    '<div class="grp"><b>테이블 ' + tables.filter(t => t.state !== 'AVAILABLE').length + '/' + tables.length + ' 이용</b>' +
+    // [수정 2026-12-05] 작업 지시 34 T-98: 관제 상태만 세던 이용 수에 자리 점유
+    // 카메라로 사람이 보이는 테이블도 넣음. "(카메라 N)" 꼬리 문구는 사용자
+    // 요청으로 뺌
+    '<div class="grp"><b>테이블 ' + tableUse(tables).used + '/' + tables.length + ' 이용</b>' +
     '<span class="c">안내 중 ' + tables.filter(t => t.state === 'ASSIGNED').length + '</span>' +
     '<span class="c">정리 대기 ' + tables.filter(t => t.state === 'COLLECTING').length + '</span>' +
     '<span class="c">대기 임무 ' + amrTasks.filter(t => t.state === 'PENDING').length + '</span></div>';
   $id('listCount').textContent = '수신 ' + (robots.filter(r => r.online).length + arms.length) + ' / ' + (robots.length + arms.length);
   if (selected && !robots.some(r => r.id === selected) && !arms.some(a => a.id === selected)) selected = '';
   if (!selected && robots.length) selected = robots[0].id;
+  // [수정 2026-12-05] 작업 지시 29 11.2 C-5b(T-92): 서버 값을 esc() 로
   $id('devList').innerHTML = robots.map(r => {
     const cat = CAT[robotCat(r)];
     return '<div class="dev' + (r.id === selected ? ' sel' : '') + '" data-dev="' + esc(r.id) + '"><div class="r1"><b>' + amrLabel(r.id) +
@@ -443,7 +479,7 @@ function renderMonitor(S) {
       cat.ko + '</span></div><div class="r1">' + batteryBar(r.battery) + '<span class="small">' + Math.round(r.battery) + '%' + (r.charging ? ' ⚡' : '') +
       '</span></div><div class="task">' + esc(robotTaskLine(r, tasks)) + '</div></div>';
   }).join('') + arms.map(a =>
-    '<div class="dev' + (a.id === selected ? ' sel' : '') + '" data-dev="' + a.id + '"><div class="r1"><b>' + a.label + '</b><span class="badge ' +
+    '<div class="dev' + (a.id === selected ? ' sel' : '') + '" data-dev="' + esc(a.id) + '"><div class="r1"><b>' + esc(a.label) + '</b><span class="badge ' +
     (a.error ? 'b-bad' : a.busy ? 'b-ok' : 'b-mute') + '" style="margin-left:auto">' + (a.error ? '오류' : a.busy ? '조리 중' : '대기') +
     '</span></div><div class="task">' + esc(a.job ? a.job.task + ' · ' + menuName(a.job.menu) + ' · ' + a.job.step : (a.device.ko || '')) + '</div></div>').join('') ||
     '<div class="empty">관제에서 받은 장치가 없습니다.</div>';
@@ -453,10 +489,11 @@ function renderMonitor(S) {
     open.filter(t => t.state === 'PENDING').length + ' · 중단 ' + open.filter(t => t.state === 'SUSPENDED').length;
   const recentDone = amrTasks.filter(t => !open.includes(t)).slice(-4).reverse();
   const stateCls = {IN_PROGRESS: 'b-ok', PENDING: 'b-warn', SUSPENDED: 'b-bad', DONE: 'b-mute', CANCELED: 'b-mute'};
+  // [수정 2026-12-05] 작업 지시 29 11.2 C-5b(T-92): 서버 값을 esc() 로
   $id('queue').innerHTML = '<tr><th>임무</th><th>유형</th><th>대상</th><th>배정</th><th>상태</th><th>경과</th><th></th></tr>' +
-    (open.slice().reverse().concat(recentDone).map(t => '<tr><td>' + esc(t.id) + '</td><td>' + (TASK_KO[t.type] || t.type) + '</td><td>' +
+    (open.slice().reverse().concat(recentDone).map(t => '<tr><td>' + esc(t.id) + '</td><td>' + esc(TASK_KO[t.type] || t.type) + '</td><td>' +
       esc(taskTarget(t)) + '</td><td>' + (t.robot ? amrLabel(t.robot) : '—') + '</td><td><span class="badge ' + (stateCls[t.state] || 'b-mute') + '">' +
-      (TASK_STATE_KO[t.state] || t.state) + '</span> <span class="mute small">' + esc(t.state === 'PENDING' && !t.robot ? '가용 AMR 대기' : t.reason || '') +
+      esc(TASK_STATE_KO[t.state] || t.state) + '</span> <span class="mute small">' + esc(t.state === 'PENDING' && !t.robot ? '가용 AMR 대기' : t.reason || '') +
       '</span></td><td>' + mmss(t.age) + '</td><td><div class="btnrow">' +
       (t.state === 'SUSPENDED' ? cmdBtn('재시도', 'RETRY_TASK', t.id, '', 'sm') + cmdBtn('재할당', 'REASSIGN', t.id, '', 'sm') : '') +
       (t.state === 'SUSPENDED' || t.state === 'PENDING' ? cmdBtn('취소', 'CANCEL_TASK', t.id, 'admin', 'sm danger', t.id + ' 임무를 취소할까요?') : '') +
@@ -466,29 +503,59 @@ function renderMonitor(S) {
   const alarms = buildAlarms(S);
   $id('recent').innerHTML = alarms.slice(0, 3).map(a => alarmRow(a, false)).join('') || '<div class="empty">알람 없음</div>';
 }
+// [수정 2026-12-05] 작업 지시 35 B·C: 조리 팔 상세의 보류 조리(사유·멈춘
+// 공정)와 대기 자세 복귀 상태 줄. 거절 문구(전체 정지 중·팔 정지 결과
+// 대기 중·복귀 중)는 명령 결과로 그대로 보임
+const RECOVER_KO = {RUNNING: '복귀 중', OK: '완료', FAIL: '실패', SKIPPED: '건너뜀'};
+function armHeldTask(a, tasks) {
+  const t = a.job && tasks.find(x => x.id === a.job.task);
+  return t && t.state === 'SUSPENDED' ? t : null;
+}
+function armHoldRows(S, a, tasks) {
+  const t = armHeldTask(a, tasks);
+  const rec = (((S.fms || {}).cooking || {}).recover || {})[a.id];
+  return (t ? '<div><dt>보류</dt><dd><span class="badge b-warn">' + esc(t.reason || '보류') + '</span> ' + esc(t.id) +
+      ' · 멈춘 공정 ' + esc(a.job.hold || a.job.step) + '</dd></div>' : '') +
+    (rec ? '<div><dt>대기 자세 복귀</dt><dd>' + esc(RECOVER_KO[rec.state] || rec.state) +
+      (rec.reason ? ' · ' + esc(rec.reason) : '') + ' <span class="mute small">(' + esc(rec.age) + '초 전)</span></dd></div>' : '');
+}
+// 버튼: 보류 조리면 재시도·취소, 늘 대기 자세로(이 팔, 두 팔)
+function armButtons(S, a, tasks) {
+  const t = armHeldTask(a, tasks);
+  const ask = '팔이 움직입니다. 주걱·접시와 팔 주변을 확인했습니까?';
+  return '<div class="btnrow" style="margin-top:16px">' +
+    (t ? cmdBtn('재시도', 'RETRY_TASK', t.id, '', 'primary', '팔 자세·주걱·접시를 확인했습니까? 멈춘 공정부터 다시 합니다.') +
+      cmdBtn('취소', 'CANCEL_TASK', t.id, 'admin', '', '이 조리를 취소할까요? 그 음식 주문이 취소됩니다.') : '') +
+    cmdBtn('대기 자세로', 'ARM_RECOVER', a.id, 'admin', '', ask) +
+    cmdBtn('두 팔 대기 자세로', 'ARM_RECOVER', 'ALL', 'admin', '', ask + ' (오른팔 먼저, 끝난 뒤 웍 팔)') + '</div>' +
+    '<div class="mute small" style="margin-top:8px">대기 자세 복귀는 지금 자세에서 기본 자세로 곧게 갑니다. 두 팔·웍 간섭은 검증 전이고, 주걱을 쥔 채면 그 자리에 떨어집니다.</div>';
+}
 // 고른 장치의 상세: 조리 팔이면 작업·오류, 로봇이면 상태·위치·임무 단계와
 // 명령 버튼(재시도·재할당, 홈 복귀, 일시 중단, 재개, 비상 정지)
 function renderDetail(S, robots, arms, tasks) {
   const el = $id('detail'), r = robots.find(x => x.id === selected), a = arms.find(x => x.id === selected);
   if (a) {
-    el.innerHTML = '<h2 style="margin:0;padding:12px 16px;font-size:14px;border-bottom:1px solid var(--line)">' + a.label +
-      ' <span class="mute small" style="font-weight:400">' + a.id + '</span></h2><div class="body"><div class="detail-title">' +
+    // [수정 2026-12-05] 작업 지시 29 11.2 C-5b(T-92): 서버 값을 esc() 로
+    el.innerHTML = '<h2 style="margin:0;padding:12px 16px;font-size:14px;border-bottom:1px solid var(--line)">' + esc(a.label) +
+      ' <span class="mute small" style="font-weight:400">' + esc(a.id) + '</span></h2><div class="body"><div class="detail-title">' +
       (a.error ? '오류' : a.busy ? '조리 중' : '대기') + '</div><dl class="kv"><div><dt>기기 상태</dt><dd>' + esc(a.device.code || '') + ' ' + esc(a.device.ko || '') +
       '</dd></div><div><dt>오류 코드</dt><dd>' + esc(a.device.error_code || '—') + '</dd></div><div><dt>조리 임무</dt><dd>' + esc(a.job ? a.job.task : '—') +
-      '</dd></div><div><dt>단계</dt><dd>' + esc(a.job ? a.job.step + (a.job.retries ? ' (재조리 ' + a.job.retries + ')' : '') : '—') + '</dd></div></dl></div>';
+      '</dd></div><div><dt>단계</dt><dd>' + esc(a.job ? a.job.step + (a.job.retries ? ' (재조리 ' + a.job.retries + ')' : '') : '—') + '</dd></div>' +
+      armHoldRows(S, a, tasks) + '</dl>' + armButtons(S, a, tasks) + '</div>';
     return;
   }
   if (!r) { el.innerHTML = '<div class="empty">목록에서 장치를 고르세요.</div>'; return; }
   const cat = CAT[robotCat(r)], t = tasks.find(x => x.id === r.task);
   const steps = t ? STEPS[t.type] : null, now = steps ? steps.findIndex(s => s[0] === r.state) : -1;
   const goal = r.route && r.route.length ? r.route[r.route.length - 1] : (r.heading || r.node);
+  // [수정 2026-12-05] 작업 지시 29 11.2 C-5b(T-92): 서버 값을 esc() 로
   el.innerHTML = '<h2 style="margin:0;padding:12px 16px;font-size:14px;border-bottom:1px solid var(--line)"><span class="badge" style="background:' +
     cat.map + ';color:#fff;font-weight:700;margin-right:8px">' + robotNo(r.id) + '</span>' + amrLabel(r.id) + ' <span class="mute small" style="font-weight:400">' +
     esc(r.id) + ' · ' + (r.online ? '수신 중' : '수신 없음') + '</span></h2><div class="body"><div class="detail-title" style="color:' + cat.fg + '">' +
-    (ROBOT_KO[r.state] || r.state) + (r.blocked_by ? ' <span class="badge b-mute">대기 ← ' + amrLabel(r.blocked_by) + '</span>' : '') +
+    esc(ROBOT_KO[r.state] || r.state) + (r.blocked_by ? ' <span class="badge b-mute">대기 ← ' + amrLabel(r.blocked_by) + '</span>' : '') +
     (r.yield_to ? ' <span class="badge b-warn">양보 → ' + esc(r.yield_to) + '</span>' : '') +
     (r.off_node ? ' <span class="badge b-warn">노드 이탈</span>' : '') + '</div><dl class="kv">' +
-    '<div><dt>목적지</dt><dd>' + esc(goal || '—') + (t && t.table ? ' (' + t.table + '번 테이블)' : '') + '</dd></div>' +
+    '<div><dt>목적지</dt><dd>' + esc(goal || '—') + (t && t.table ? ' (' + esc(t.table) + '번 테이블)' : '') + '</dd></div>' +
     '<div><dt>임무 · 주문</dt><dd>' + esc(t ? t.id + (t.order ? ' · #' + t.order : '') : '—') + '</dd></div>' +
     '<div><dt>위치 x · y · θ</dt><dd>' + r.x.toFixed(2) + ' · ' + r.y.toFixed(2) + ' · ' + Math.round(r.yaw * 180 / Math.PI) + '°</dd></div>' +
     // [수정 2026-11-20] T-53: 누적 주행 거리(dist) 대신 현재 경로의 남은 거리
@@ -509,7 +576,7 @@ function renderDetail(S, robots, arms, tasks) {
     '<div class="mute small" style="margin:16px 0 8px">임무 단계</div>' +
     (steps ? '<ul class="steps">' + steps.map((s, i) => '<li class="' + (now < 0 ? '' : i < now ? 'done' : i === now ? 'now' : '') + '"><i></i>' + s[1] +
       (i === now ? '<span>진행 중</span>' : '') + '</li>').join('') + '<li class="' + (r.state === 'RETURNING' ? 'now' : '') + '"><i></i>복귀 · 대기 위치</li></ul>' +
-      (now < 0 && t ? '<div class="note" style="margin-top:8px">현재 상태: ' + (ROBOT_KO[r.state] || r.state) + (t.reason ? ' · ' + esc(t.reason) : '') + '</div>' : '')
+      (now < 0 && t ? '<div class="note" style="margin-top:8px">현재 상태: ' + esc(ROBOT_KO[r.state] || r.state) + (t.reason ? ' · ' + esc(t.reason) : '') + '</div>' : '')
       : '<div class="mute small">' + (r.state === 'RETURNING' ? '복귀 중' : '진행 중인 임무 없음') + '</div>') +
     '<div class="btnrow" style="margin-top:16px">' +
     (t && t.state === 'SUSPENDED' ? cmdBtn('재시도', 'RETRY_TASK', t.id) + cmdBtn('재할당', 'REASSIGN', t.id) : '') +
@@ -526,6 +593,19 @@ $id('devList').addEventListener('click', e => {
   if (row) { selected = row.dataset.dev; render(lastState); showMap(); }
 });
 
+// [수정 2026-12-05] 작업 지시 34 T-98: 이용 중 테이블 수.
+// 관제 상태가 AVAILABLE 이 아니거나, 자리 점유 관측이 유효(occupancy 있고
+// occ_state 가 unknown 아님)하고 사람이 1명 이상인 테이블. camOnly 는 상태는
+// AVAILABLE 인데 카메라로만 찬 수, camSeen 은 카메라로 사람이 보이는 수
+function occSeen(t) {
+  return !!t.occupancy && t.occ_state !== 'unknown' && Number(t.occupancy.occupied) > 0;
+}
+function tableUse(tables) {
+  const used = tables.filter(t => t.state !== 'AVAILABLE' || occSeen(t)).length;
+  const camOnly = tables.filter(t => t.state === 'AVAILABLE' && occSeen(t)).length;
+  return {used, camOnly, camSeen: tables.filter(occSeen).length};
+}
+
 // ---- A2 테이블 · 주문 · 조리
 // A2 그리기: 테이블 요약·카드(상태별 명령 버튼), 조리 구역, 주문 목록
 // (진행 중/완료 최근 12건)
@@ -533,9 +613,18 @@ function renderTables(S) {
   const R = S.rest || {}, F = S.fms || {}, tables = R.tables || [], visits = {}, now = R.now || 0;
   (R.visits || []).forEach(v => { visits[v.id] = v; });
   const n = st => tables.filter(t => st.includes(t.state)).length;
+  // [수정 2026-12-05] 작업 지시 29 11.2 C-5b(T-92): 좌석 합계를 숫자로 더함.
+  // 서버 값이 문자열이면 문자열로 이어 붙여 그대로 HTML 이 되었음(브라우저
+  // 시험에서 찾음)
+  const seatSum = tables.reduce((s, t) => s + (Number(t.seats) || 0), 0);
   $id('tableSummary').innerHTML = '<div class="grp"><b>테이블 현황</b><span class="c">이용 가능 ' + n(['AVAILABLE']) + '</span><span class="c">안내 중 ' +
     n(['ASSIGNED']) + '</span><span class="c">이용 중 ' + n(['IN_USE', 'VACANT_CHECK']) + '</span><span class="c">정리 대기 ' + n(['COLLECTING', 'WAIT_EMPTY_COLLECT', 'WAIT_EMPTY_RELEASE']) +
-    '</span><span class="c">사용 중지 ' + n(['CLOSED']) + '</span></div><div class="grp mute">' + tables.length + '개 테이블 ' + tables.reduce((s, t) => s + t.seats, 0) +
+    '</span><span class="c">사용 중지 ' + n(['CLOSED']) + '</span>' +
+    // [수정 2026-12-05] 작업 지시 34 T-98: 자리 점유 설정이 켜져 있거나 관측이
+    // 있으면 카메라로 사람이 보이는 테이블 수
+    (((R.occupancy_cfg || {}).guide || (R.occupancy_cfg || {}).gate || tables.some(t => t.occupancy))
+      ? '<span class="c">사람 있음(카메라) ' + tableUse(tables).camSeen + '</span>' : '') +
+    '</div><div class="grp mute">' + tables.length + '개 테이블 ' + seatSum +
     '석 · 상태 변경은 관제가 중복 배정 여부를 검사한 뒤 반영합니다</div>';
   // [수정 2026-12-02] 사람 없음 확인 대기(WAIT_EMPTY_*): 집계는 '정리 대기', 강제 해제 버튼 표시
   const WAIT_EMPTY = {WAIT_EMPTY_COLLECT: '회수 전', WAIT_EMPTY_RELEASE: '정리 전'};
@@ -545,10 +634,14 @@ function renderTables(S) {
     const v = visits[t.visit], orders = (R.orders || []).filter(o => o.table === t.id && o.visit === t.visit), last = orders[orders.length - 1];
     let line1 = '비어 있음', line2 = '';
     if (t.state === 'ASSIGNED' && v) { line1 = v.party + '명 · ' + (v.robot ? amrLabel(v.robot) + ' 안내' : '안내 로봇 대기'); line2 = clock(v.created) + ' 입구 접수'; }
+    // [수정 2026-12-05] 착석 확인(편집장 요청): 안내 도착 뒤 착석 확인 전에는 주문을 받지 않음
+    if (t.seat_wait && v) { line1 = v.party + '명 · 착석 확인 대기(주문 전)'; line2 = '자리 점유 카메라 또는 관리자 착석 확인 뒤 주문 가능'; }
     else if ((t.state === 'IN_USE' || t.state === 'VACANT_CHECK') && v) {
       line1 = v.party + '명 · 이용 ' + Math.max(0, Math.round((now - (v.seated || v.created)) / 60)) + '분';
       line2 = last ? '주문 #' + last.id + ' ' + last.items.map(i => i.name).join(', ') + ' · ' + ko(last.state) : '주문 없음';
-      if (t.state === 'VACANT_CHECK') line2 = '의자 QR로 빈자리 확인 중 · ' + line2;
+      // [수정 2026-12-05] 작업 지시 28 10.6: 의자 QR -> 자리 점유 카메라
+      // [수정 2026-12-05] 문구 정정: 카메라 이름을 '자리 점유 카메라'로
+      if (t.state === 'VACANT_CHECK') line2 = '자리 점유 카메라로 빈자리 확인 중 · ' + line2;
     } else if (t.state === 'COLLECTING') { line1 = '이용 종료 · 식기 회수 중'; line2 = '신규 배정 대상에서 제외됨'; }
     else if (WAIT_EMPTY[t.state]) {
       const o = t.occupancy;
@@ -557,19 +650,32 @@ function renderTables(S) {
     }
     else if (t.state === 'CLOSED') { line1 = '사용 중지'; line2 = '신규 배정 대상에서 제외됨'; }
     // [수정 2026-11-17] UR-15: 빈 테이블 사용 중지 / 사용 재개
-    const action = t.state === 'AVAILABLE' ? cmdBtn('사용 중지', 'SET_TABLE', t.id, 'CLOSED', '', t.id + '번 테이블을 배정 대상에서 뺄까요?')
+    // [수정 2026-12-05] 착석 확인(편집장 요청): 착석 확인·이용 종료(앉지 않고 떠난 손님) 버튼
+    const action = t.seat_wait ? cmdBtn('착석 확인', 'SEAT_CONFIRM', t.id, '', 'primary', t.id + '번 테이블에 손님이 앉은 것을 확인했나요? 확인하면 주문을 받습니다.') +
+        cmdBtn('이용 종료', 'END_USE', t.id, '', '', t.id + '번 테이블 이용을 종료할까요?')
+      : t.state === 'AVAILABLE' ? cmdBtn('사용 중지', 'SET_TABLE', t.id, 'CLOSED', '', t.id + '번 테이블을 배정 대상에서 뺄까요?')
       : t.state === 'CLOSED' ? cmdBtn('사용 재개', 'SET_TABLE', t.id, 'AVAILABLE', 'primary')
       : (t.state === 'COLLECTING' || WAIT_EMPTY[t.state]) ? cmdBtn('정리 완료 → 이용 가능', 'SET_TABLE', t.id, 'AVAILABLE', 'primary', t.id + '번 테이블을 이용 가능으로 바꿀까요?')
       : (t.state === 'IN_USE' || t.state === 'VACANT_CHECK') ? cmdBtn('이용 종료', 'END_USE', t.id, '', '', t.id + '번 테이블 이용을 종료할까요?') : '';
-    return '<div class="tcard' + (t.state === 'COLLECTING' || WAIT_EMPTY[t.state] ? ' wait' : '') + '"><div class="r1"><b>' + t.id + '번</b><span class="mute small">' + t.seats +
-      '인석</span><span class="badge ' + (cls[t.state] || 'b-mute') + '">' + (WAIT_EMPTY[t.state] ? '확인 대기(' + WAIT_EMPTY[t.state] + ')' : TABLE_KO[t.state] || t.state) + '</span></div><div>' + esc(line1) +
-      '</div><div class="l2">' + esc(line2) + '</div>' + action + '</div>';
+    // [수정 2026-12-05] 작업 지시 28 10.3: 자리 점유 카메라 관측(인원·경과 초·모름)을
+    // ([수정 2026-12-05] 문구 정정: 카드의 카메라 이름을 '자리 점유 카메라:'로)
+    // 늘 표시(자리 점유 기능이 켜졌거나 관측이 있을 때), 배정 안 된 테이블에
+    // 사람이 있으면 '사람 있음(미배정)'
+    const oc = R.occupancy_cfg || {}, ob = t.occupancy;
+    const line3 = (oc.guide || oc.gate || ob) ? '자리 점유 카메라: ' + (t.occ_state === 'unknown' || !ob ? '모름' + (ob ? ' (' + ob.age + '초 전 ' + ob.occupied + '명)' : '') :
+      (ob.occupied === 0 ? '사람 없음' : '사람 ' + ob.occupied + '명') + ' · ' + ob.age + '초 전') : '';
+    // [수정 2026-12-05] 작업 지시 29 11.2 C-5b(T-92): 서버 값을 esc() 로
+    return '<div class="tcard' + (t.state === 'COLLECTING' || WAIT_EMPTY[t.state] ? ' wait' : '') + '"><div class="r1"><b>' + esc(t.id) + '번</b><span class="mute small">' + esc(t.seats) +
+      '인석</span><span class="badge ' + (cls[t.state] || 'b-mute') + '">' + (WAIT_EMPTY[t.state] ? '확인 대기(' + WAIT_EMPTY[t.state] + ')' : esc(TABLE_KO[t.state] || t.state)) + '</span>' +
+      (t.intruder ? '<span class="badge b-warn">사람 있음(미배정)</span>' : '') + '</div><div>' + esc(line1) +
+      '</div><div class="l2">' + esc(line2) + '</div>' + (line3 ? '<div class="l2">' + esc(line3) + '</div>' : '') + action + '</div>';
   }).join('') || '<div class="empty">테이블 정보를 받지 못했습니다.</div>';
 
   const C = F.cooking || {}, slots = C.slots || {};
   $id('cookZone').innerHTML = ARMS.map(arm => {
     const a = armInfo(F, arm);
-    return '<div style="padding:8px 0;border-bottom:1px solid var(--line)"><div class="row"><b>' + a.label + '</b><span class="mute small">' + a.id +
+    // [수정 2026-12-05] 작업 지시 29 11.2 C-5b(T-92): 서버 값을 esc() 로
+    return '<div style="padding:8px 0;border-bottom:1px solid var(--line)"><div class="row"><b>' + esc(a.label) + '</b><span class="mute small">' + esc(a.id) +
       '</span><span class="badge ' + (a.error ? 'b-bad' : a.busy ? 'b-ok' : 'b-mute') + '" style="margin-left:auto">' + (a.error ? '오류' : a.busy ? '조리 중' : '대기') +
       '</span></div><div class="small mute" style="margin-top:4px">' + esc(a.job ? a.job.task + ' · 주문 #' + a.job.order + ' ' + menuName(a.job.menu) + ' · ' + a.job.step +
       (a.job.retries ? ' (재조리 ' + a.job.retries + ')' : '') : (a.device.code || '') + ' ' + (a.device.ko || '')) + '</div></div>';
@@ -581,7 +687,8 @@ function renderTables(S) {
 
   const done = o => o.state === 'COMPLETED' || o.state === 'CANCELED';
   const list = (R.orders || []).filter(o => ordersTab === 'done' ? done(o) : !done(o)).slice(-12).reverse();
-  $id('orders').innerHTML = '<tr><th>주문</th><th>테이블</th><th>경과</th><th>음식별 진행</th></tr>' + (list.map(o => '<tr><td>#' + o.id + '</td><td>' + o.table +
+  // [수정 2026-12-05] 작업 지시 29 11.2 C-5b(T-92): 서버 값을 esc() 로
+  $id('orders').innerHTML = '<tr><th>주문</th><th>테이블</th><th>경과</th><th>음식별 진행</th></tr>' + (list.map(o => '<tr><td>#' + esc(o.id) + '</td><td>' + esc(o.table) +
     '번</td><td>' + mmss(o.age) + '</td><td>' + o.items.map(i => {
       const stage = ITEM_STAGE[i.state];
       return '<span class="chip ' + (stage === undefined ? 's-hold' : 's' + stage) + '">' + esc(i.name) + ' · ' + (stage === undefined ? ko(i.state) : STAGE_KO[stage]) + '</span>';
@@ -634,10 +741,12 @@ $id('alarmFilter').addEventListener('click', e => {
 });
 // 이력 조회 종류 → /api/events 의 prefix(포함)·skip(제외) 이벤트 접두어
 const HIST = {
-  main: {skip: 'ZONE_,PLAN,EVT_,ARM_,COOK_STEP,HOME'}, guide: {prefix: 'CHECKIN,SEATED,EVT_AT_START,EVT_ARRIVED,END_USE,TABLE_'},
+  // [수정 2026-12-05] 작업 지시 28 10.3: 안내 이력에 테이블 바꾸기·자리 점유 기록
+  main: {skip: 'ZONE_,PLAN,EVT_,ARM_,COOK_STEP,HOME'}, guide: {prefix: 'CHECKIN,SEATED,EVT_AT_START,EVT_ARRIVED,EVT_RETABLED,END_USE,TABLE_,GUIDE_,OCCUPANCY'},
   order: {prefix: 'ORDER,COOK_,DONENESS,DELIVERED,EVT_COOKING,EVT_READY,EVT_LOADED,EVT_SERVING,EVT_DELIVERED'},
   task: {prefix: 'TASK_,EVT_ASSIGNED,EVT_DONE,HOME'}, traffic: {prefix: 'ZONE_,PLAN,YIELD,REPLAN,RETREAT'},
-  fail: {prefix: 'TASK_SUSPEND,PLAN_FAIL,EVT_SUSPENDED,EVT_CANCELED,ESTOP,PAUSE,CHECKIN_REJECT,ROUTE_RETRY,REJOIN'}, all: {}};
+  // [수정 2026-12-05] 작업 지시 31 R05-04: 전체 정지 중 거절한 명령(CMD_REJECT)
+  fail: {prefix: 'TASK_SUSPEND,PLAN_FAIL,EVT_SUSPENDED,EVT_CANCELED,ESTOP,PAUSE,CHECKIN_REJECT,ROUTE_RETRY,REJOIN,CMD_REJECT'}, all: {}};
 // 운영 이력 조회(최근 300건). 기간을 주면 다른 실행 기록도 함께 찾음
 async function loadHistory() {
   const q = HIST[$id('histKind').value] || {}, info = $id('histInfo');
@@ -686,12 +795,32 @@ function renderSettings(S) {
     if (document.activeElement !== pln) pln.value = A.planner;
     $id('algd').innerHTML = esc(A.schedulers[A.scheduler]) + '<br>' + esc(A.planners[A.planner]);
   }
-  $id('met').innerHTML = Object.entries(F.metrics || {}).map(([k, v]) => '<tr><th>' + (MK[k] || k) + '</th><td>' + v + '</td></tr>').join('');
+  // [수정 2026-12-05] 작업 지시 29 11.2 C-5b(T-92): 서버 값을 esc() 로
+  $id('met').innerHTML = Object.entries(F.metrics || {}).map(([k, v]) => '<tr><th>' + esc(MK[k] || k) + '</th><td>' + esc(v) + '</td></tr>').join('');
 }
 
 // ---- 갱신
 // 모든 탭 다시 그리기
-function render(S) { renderMonitor(S); renderTables(S); renderAlarms(S); renderSettings(S); }
+// [수정 2026-12-05] 작업 지시 28 6번: 전체 정지 중이면 '전체 재개'를 보임
+// [수정 2026-12-05] 작업 지시 32 R05-05: 보류된 조리의 멈춘 공정·확인 안내
+// (알람 문구는 그릴 때 esc 하므로 여기서는 하지 않음)
+function cookHoldNote(F, task) {
+  const job = ((F.cooking || {}).jobs || []).find(j => j.task === task);
+  return ' (멈춘 공정 ' + (job ? job.hold || job.step : '?') + ') — 팔 자세·주걱·접시 확인 뒤 재시도(RETRY_TASK) 또는 취소';
+}
+function renderAllStop(S) {
+  const stopped = !!(S.fms || {}).all_stopped;
+  document.getElementById('resumeAll').hidden = !stopped;
+  document.getElementById('estopAll').textContent = stopped ? '전체 비상 정지 중' : '전체 비상 정지';
+  // [수정 2026-12-05] 작업 지시 31 R05-03: 전체 재개 뒤에도 남을 로봇·보류
+  // 임무를 버튼 옆에 표시(관제 all_stop_kept)
+  const kept = (S.fms || {}).all_stop_kept || [];
+  const el = document.getElementById('allStopKept');
+  // .pill 의 display 가 hidden 속성을 덮어써 style 로 숨김
+  el.style.display = stopped && kept.length ? '' : 'none';
+  el.textContent = '재개 뒤 유지: ' + kept.join(', ');
+}
+function render(S) { renderMonitor(S); renderTables(S); renderAlarms(S); renderSettings(S); renderAllStop(S); }
 // 연결 표시: 웹 서비스 응답, 관제 상태가 3초 넘게 안 바뀌면 수신 없음
 function renderConn() {
   const el = $id('conn'), stale = Date.now() - lastFleetSeen > 3000;

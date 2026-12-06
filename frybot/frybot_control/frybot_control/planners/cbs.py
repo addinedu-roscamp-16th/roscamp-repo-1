@@ -92,7 +92,9 @@ class CbsPlanner(PathPlanner):
             if p is None:
                 return None
             plans[r.robot_id] = p
-        cost = lambda ps: sum(p[-1].arrive - by_id[k].t0 for k, p in ps.items())
+        # [수정 2026-12-05] 작업 지시 29 Q-6: E731 lambda 대입 → def
+        def cost(ps):
+            return sum(p[-1].arrive - by_id[k].t0 for k, p in ps.items())
         tie = itertools.count()  # 비용이 같을 때 먼저 넣은 노드부터
         # 충돌 트리 노드: (비용 합, 순번, 로봇별 제약, 로봇별 경로)
         heap = [(cost(plans), next(tie), root_cons, plans)]

@@ -205,7 +205,9 @@ def setup(context):
         ValueError: map_id 가 비었을 때, 또는 그 지도의 homes 에 robot_id
             번호의 출발 노드가 없을 때(Graph.home_of).
     """
-    g = lambda k: LC(k).perform(context)
+    # [수정 2026-12-05] 작업 지시 29 Q-6: E731 lambda 대입 → def
+    def g(k):
+        return LC(k).perform(context)
     rid = g('robot_id')
     map_id = g('map_id')
     # [수정 2026-11-18] D7: map_id 필수. 지도 없이 가상 매장 그래프로 뜨지

@@ -6,13 +6,17 @@ Task Manager 에 /fms/submit_task 로 맡기고([수정 2026-11-25] I/F 정의�
 v0.2 이름: /fms/submit_task -> /frybot/tasks/submit. [수정 2026-11-26] I/F
 v0.3 최종 판 이름: 다시 /fms/submit_task), 임무 이벤트와 실행 로그를
 받아 runs/<run_id>/ 의 events.csv·frybot.db 에 기록한다. AI 서버 결과는
-HTTP(:8100 POST)로 받아 SEAT_QR 은 업무 모델에, DONENESS 는
+HTTP(:8100 POST)로 받아 DONENESS 는
 /ai/results 로, GUEST_TRACK 은 /frybot/guest_track 으로 넘긴다.
 [수정 2026-12-02] TABLE_OCCUPANCY(테이블 착석 인원)는 업무 모델에 넘겨
 식기 회수 전·테이블 비우기 전 사람 없음 확인에 쓴다(occupancy_gate).
+[수정 2026-12-05] 작업 지시 28 10.6: SEAT_QR 을 지우고 이용 종료(빈자리)
+판정도 TABLE_OCCUPANCY 로 한다.
 """
 import json
 import os
+# [수정 2026-12-05] 작업 지시 29 11.2 C-7(T-94): DB 저장 거절 처리
+import sqlite3
 import threading
 import time
 # [수정 2026-11-24] 손님 고정 목록을 AI 서버로 보내는 데 씀
@@ -54,10 +58,12 @@ QOS = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, history=Hist
 # [수정 2026-11-26] I/F v0.3 최종 판 이름: /frybot/tasks/control -> /fms/command
 # 관리자 명령 중 Task Manager(/fms/command)로 그대로 넘기는 것.
 # 나머지(SET_TABLE, END_USE)는 Restaurant.admin 이 처리
+# [수정 2026-12-05] 착석 확인(편집장 요청): SEAT_CONFIRM 도 Restaurant.admin
 # [수정 2026-11-17] GO_HOME(홈 복귀) 추가
 # [수정 2026-11-17] UR-18: PAUSE(일시 중단) 추가
+# [수정 2026-12-05] 작업 지시 35 C: ARM_RECOVER(조리 팔 대기 자세 복귀)
 FLEET_CMDS = ('PAUSE', 'ESTOP', 'RESUME', 'REASSIGN', 'CANCEL_TASK', 'RETRY_TASK', 'SET_SCHEDULER', 'SET_PLANNER', 'SET_STANDBY', 'MOVE_TO_VERTEX',
-              'GO_HOME')
+              'GO_HOME', 'ARM_RECOVER')
 
 
 class CentralControl(Node, RestaurantIO):
@@ -87,8 +93,10 @@ class CentralControl(Node, RestaurantIO):
         self.lock = threading.RLock()  # self.rest 보호(재진입 가능)
         self.pending = []                       # SubmitTask requests waiting for the task manager
         self.ai_latest = {}  # 종류별 최신 AI 결과. 상태 JSON 의 'ai'
-        # 업무 모델. qr_vacant_sec: 의자 QR 이 모두 보인 뒤 이용 종료로
-        # 보기까지의 시간(초)
+        # 업무 모델. vacant_sec: 자리 점유 카메라가 사람 없음을 본 뒤 이용
+        # 종료로 보기까지의 시간(초)
+        # [수정 2026-12-05] 작업 지시 28 10.6: 파라미터 qr_vacant_sec ->
+        # vacant_sec(옛 이름은 받지 않음)
         # [수정 2026-12-01] store_ops: 실측 지도의 store 테이블로 접수·주문을
         # 받음(기본 False = 예전처럼 실측 지도는 빈 표. 실기기는 켜지 않음)
         tables = None
@@ -99,10 +107,17 @@ class CentralControl(Node, RestaurantIO):
         # [수정 2026-12-02] occupancy_gate: 식기 회수 전·테이블 비우기 전에
         # TABLE_OCCUPANCY 의 사람 없음을 확인(기본 꺼짐 = 예전 동작).
         # occupancy_valid_sec: 사람 없음 관측의 유효 시간(초)
+        # [수정 2026-12-05] 작업 지시 28 10.3: occupancy_guide(접수 배정·안내
+        # 전 재확인에 자리 점유 사용, 기본 꺼짐), occupancy_unknown_ok(관측
+        # 없는 테이블을 빈 테이블이 없을 때 씀), occupancy_hold_sec(사람
+        # 있음이 이어져야 하는 시간)
         self.rest = Restaurant(
-            self, qr_vacant_sec=p('qr_vacant_sec', 8.0).value, tables=tables,
+            self, vacant_sec=p('vacant_sec', 8.0).value, tables=tables,
             occupancy_gate=p('occupancy_gate', False).value,
-            occupancy_valid_sec=p('occupancy_valid_sec', 5.0).value)
+            occupancy_valid_sec=p('occupancy_valid_sec', 5.0).value,
+            occupancy_guide=p('occupancy_guide', False).value,
+            occupancy_unknown_ok=p('occupancy_unknown_ok', True).value,
+            occupancy_hold_sec=p('occupancy_hold_sec', 3.0).value)
         self.rest.now = time.time()
         # 콜백 그룹. 서비스(g_srv)·클라이언트(g_cli)는 재진입이라
         # [수정 2026-11-26] I/F v0.3 최종 판 이름:
@@ -189,7 +204,9 @@ class CentralControl(Node, RestaurantIO):
             cb: 접수되면 task_id 를 넘겨 부를 함수(self.lock 안에서 부름).
             **kw: SubmitTask.Request 필드(task_type, visit_id, table_id 등).
         """
-        self.pending.append((SubmitTask.Request(**{k: v for k, v in kw.items()}), cb))
+        # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 거절을 돌려주려고 요청
+        # 인자(kw)도 함께 둠
+        self.pending.append((SubmitTask.Request(**dict(kw)), cb, dict(kw)))
         self._flush()
 
     # 서비스가 준비됐으면 대기열의 요청을 모두 비동기로 보냄
@@ -197,24 +214,32 @@ class CentralControl(Node, RestaurantIO):
         if not self.cli_submit.service_is_ready():
             return
         while self.pending:
-            req, cb = self.pending.pop(0)
-            self.cli_submit.call_async(req).add_done_callback(lambda f, cb=cb: self._submitted(f, cb))
+            req, cb, kw = self.pending.pop(0)
+            self.cli_submit.call_async(req).add_done_callback(
+                lambda f, cb=cb, kw=kw: self._submitted(f, cb, kw))
 
-    # 접수 응답: 수락이면 cb(task_id), 거절이면 오류 로그만(재시도 없음)
-    def _submitted(self, fut, cb):
+    # 접수 응답: 수락이면 cb(task_id)
+    # [수정 2026-12-05] 작업 지시 28 10.5 A-6(R16-10): 거절이면 오류 로그만
+    # 남기던 것을 업무 모델에 돌려줌(Restaurant.on_task_rejected). 응답이
+    # 오지 않는 경우는 거절로 보지 않음(늦게 받아들여지면 임무가 둘이 됨)
+    def _submitted(self, fut, cb, kw):
         r = fut.result()
         if r.accepted:
             with self.lock:
                 cb(r.task_id)
         else:
-            self.get_logger().error(f'task rejected: {r.message}')
+            self.get_logger().error(
+                f"task rejected: {kw.get('task_type')} {r.message}")
+            with self.lock:
+                self.rest.now = time.time()
+                self.rest.on_task_rejected(kw, r.message, cb)
 
     # [수정 2026-11-25] I/F 정의서 v0.2 이름: FleetCommand, /fms/command ->
     # ControlTask, /frybot/tasks/control
     # [수정 2026-11-26] I/F v0.3 최종 판 이름(docstring):
     # /frybot/tasks/control -> /fms/command, ControlTask -> FleetCommand
     def fleet_command(self, cmd, target, arg=''):
-        """관제 명령을 /fms/command 로 보낸다. 응답은 보지 않는다.
+        """관제 명령을 /fms/command 로 보낸다. 거절 응답만 업무 모델에 알린다.
 
         Args:
             cmd: FleetCommand 명령 이름(예: CANCEL_TASK).
@@ -222,8 +247,23 @@ class CentralControl(Node, RestaurantIO):
             arg: 추가 값. 문자열로 바꿔 보냄.
         """
         # [수정 2026-11-26] I/F v0.3 최종 판 이름: ControlTask -> FleetCommand
-        self.cli_fleet.call_async(FleetCommand.Request(
+        fut = self.cli_fleet.call_async(FleetCommand.Request(
             command=cmd, target=str(target), arg=str(arg)))
+        # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 거절(ok=false)이면 업무
+        # 모델에 돌려줌(SET_GUIDE_TABLE 거절 때 새로 잡은 테이블을 놓음)
+        fut.add_done_callback(
+            lambda f, c=cmd, t=target, a=arg: self._commanded(f, c, t, a))
+
+    # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 관제 명령 응답
+    def _commanded(self, fut, cmd, target, arg):
+        r = fut.result()
+        if r is None or r.ok:
+            return
+        self.get_logger().warning(f'fleet refused {cmd} {target}: {r.message}')
+        with self.lock:
+            self.rest.now = time.time()
+            self.rest.on_command_refused(cmd, str(target), str(arg),
+                                         r.message)
 
     def log(self, event, **f):
         """실행 로그 한 줄을 events.csv 에 쓰고 DB event_log 에도 남긴다.
@@ -238,11 +278,22 @@ class CentralControl(Node, RestaurantIO):
     def persist(self, table, row):
         """업무 상태 한 행을 DB 표에 저장(upsert)한다.
 
+        유니크 인덱스를 어겨 저장하지 못하면 예외 대신 오류 로그와 실행
+        기록 DB_REJECT 를 남긴다(업무 상태의 기준은 메모리의 Restaurant).
+
         Args:
             table: 표 이름(db.SCHEMA).
             row: 열 이름 -> 값.
         """
-        self.store.upsert(table, row)
+        # [수정 2026-12-05] 작업 지시 29 11.2 C-7(T-94): 예전 INSERT OR
+        # REPLACE 는 이 경우 기존 행을 지웠음. 이제 upsert 가 IntegrityError
+        # 를 내므로, 서비스·구독 콜백이 죽지 않게 여기서 받아 드러나게 남김
+        try:
+            self.store.upsert(table, row)
+        except sqlite3.IntegrityError as e:
+            self.get_logger().error(f'DB {table} 저장 거절({e}): {row}')
+            self.log('DB_REJECT', visit_id=row.get('visit_id', ''),
+                     result=table, reason=str(e)[:120])
 
     # ---------------------------------------------------------------- services (called by the Web Service)
     # 접수: 인원수로 테이블을 배정. (수락, visit_id, table_id, 문구)
@@ -284,9 +335,17 @@ class CentralControl(Node, RestaurantIO):
                 command=req.command, target=req.target, arg=req.arg))
             res.ok, res.message = r.ok, r.message
             return res
-        with self.lock:
-            self.rest.now = time.time()
-            out = self.rest.admin(req.command, req.target, req.arg)
+        # [수정 2026-12-05] 작업 지시 28 A-5: 매장 명령 처리에서 나는 입력
+        # 오류는 실패 응답으로(서비스 콜백 밖으로 예외가 나가지 않게)
+        try:
+            with self.lock:
+                self.rest.now = time.time()
+                out = self.rest.admin(req.command, req.target, req.arg)
+        except (ValueError, KeyError, TypeError) as e:
+            self.log('ADMIN', result=req.command, zone_id=req.target,
+                     reason=f'error {type(e).__name__}: {e}')
+            res.ok, res.message = False, f'명령 처리 오류: {e}'
+            return res
         res.ok, res.message = out if out else (False, f'unknown command {req.command}')
         return res
 
@@ -388,8 +447,13 @@ class CentralControl(Node, RestaurantIO):
                     d = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
                     node._ai_result(d)
                     self.send_response(200)
-                except Exception as e:  # noqa
-                    node.get_logger().warn(f'bad AI result: {e}')
+                # [수정 2026-12-05] 작업 지시 29 Q-1: HTTP 경계라 넓게 받음.
+                # 본문 JSON(ValueError) 말고도 _ai_result 가 프레임 종류마다
+                # 다른 처리를 해 낼 예외가 정해져 있지 않음. 놓치면 응답 없이
+                # 끊기므로 400 과 예외 종류를 로그로 남김
+                except Exception as e:  # noqa: BLE001
+                    node.get_logger().warn(
+                        f'bad AI result: {type(e).__name__}: {e}')
                     self.send_response(400)
                 self.end_headers()
 
@@ -406,14 +470,11 @@ class CentralControl(Node, RestaurantIO):
     def _ai_result(self, d):
         kind = d.get('kind')
         d['received'] = time.time()
-        # 의자 QR(천장 카메라): 테이블 이용 종료 판단에 씀
-        if kind == 'SEAT_QR':
-            with self.lock:
-                self.rest.now = time.time()
-                self.rest.on_seat_qr(int(d['table_id']), int(d['visible']), int(d['seats']))
-            self.ai_latest[f"qr_T{d['table_id']}"] = d
+        # [수정 2026-12-05] 작업 지시 28 10.6 삭제: SEAT_QR 분기(의자 QR 으로
+        # 이용 종료 판단). 이제 모르는 kind 와 같이 무시하고, 이용 종료는
+        # TABLE_OCCUPANCY 로 판정
         # [수정 2026-11-17] UR-03: 안내 중인 손님의 동행 상태 (AMR 카메라)
-        elif kind == 'GUEST_TRACK':
+        if kind == 'GUEST_TRACK':
             # [수정 2026-11-24] 실제 AI 서버(frybot_ai guest_tracker)는
             # visit_id 를 모름. 없으면 그 로봇이 맡은 안내 방문으로 채우고,
             # 안내 중인 방문이 없으면 내보내지 않음(대역 ai_server 는 그대로)
@@ -435,7 +496,7 @@ class CentralControl(Node, RestaurantIO):
             self.ai_latest['doneness'] = d
             self.store.event(time.time(), 'VISION_DONENESS', d) if d.get('changed') else None
             self.pub_ai.publish(String(data=json.dumps(d)))
-        # [수정 2026-12-02] 천장 카메라 테이블 사람 유무. 잘못된 값은
+        # [수정 2026-12-02] 자리 점유 카메라 테이블 사람 유무. 잘못된 값은
         # ValueError -> 400, 매장에 없는 테이블(1~6 안)은 무시(200).
         # 있음/없음이 바뀔 때만 DB 에 남김. 대기 진입·해제 기록은
         # Restaurant 가 log() 로 남김

@@ -34,5 +34,11 @@
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>openssh-client</exec_depend>
   <exec_depend>rsync</exec_depend>
+  <!-- [수정 2026-12-05] 작업 지시 29 11.2 C-6: 런치·코드가 쓰는데 선언이 없던 것(R16-42) -->
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ros_gz_bridge</exec_depend>
+  <exec_depend>ros_gz_sim</exec_depend>
   <export><build_type>ament_python</build_type></export>
 </package>

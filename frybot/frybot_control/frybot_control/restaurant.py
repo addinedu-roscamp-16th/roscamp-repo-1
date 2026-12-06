@@ -5,6 +5,10 @@ v4 에 정의가 없어("전체 생명주기는 확정하지 않는다") 자체 
 State names (order, item: State Diagram v4; visit, table: our own):
   visit  ASSIGNED -> GUIDING -> SEATED -> LEFT        (REJECTED, GUIDE_FAILED, CANCELED)
   table  AVAILABLE -> ASSIGNED -> IN_USE -> COLLECTING -> AVAILABLE   (VACANT_CHECK)
+         [수정 2026-12-05] 착석 확인: 안내 도착(방문 SEATED) 뒤에도 테이블은
+         ASSIGNED 로 남고, 도착 뒤 자리 점유 관측 '사람 있음'이
+         occupancy_hold_sec 넘게 이어지거나 관리자 SEAT_CONFIRM 이 와야
+         IN_USE(주문 가능)가 됨
          [수정 2026-12-02] occupancy_gate 가 켜지면 사람 없음 확인 대기:
          IN_USE -> WAIT_EMPTY_COLLECT -> COLLECTING -> WAIT_EMPTY_RELEASE -> AVAILABLE
   order  ORDERED -> COOKING -> SERVING -> COMPLETED   (ON_HOLD, CANCELED)
@@ -19,6 +23,8 @@ from .map_catalog import active_map_id
 OCCUPANCY_TABLE_IDS = range(1, 7)
 # [수정 2026-12-02] 사람 없음 확인을 기다리는 테이블 상태
 WAIT_EMPTY_STATES = ('WAIT_EMPTY_COLLECT', 'WAIT_EMPTY_RELEASE')
+# [수정 2026-12-05] 작업 지시 28 10.5 A-6: 거절된 SERVE·COLLECT 재요청 간격(초)
+TASK_RETRY_SEC = 30.0
 
 
 class RestaurantIO:
@@ -28,11 +34,16 @@ class RestaurantIO:
     """
 
     def submit_task(self, cb, **kw): ...          # cb(task_id) when the task manager accepted it
+    # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 관제가 거절하면 구현이
+    # Restaurant.on_task_rejected(kw, message, cb) 를 부름(응답이 오지 않은
+    # 것은 거절로 보지 않음: 늦게 받아들여지면 임무가 둘이 됨)
     # [수정 2026-11-25] I/F 정의서 v0.2 이름: /fms/command ->
     # /frybot/tasks/control
     # [수정 2026-11-26] I/F v0.3 최종 판 이름:
     # /frybot/tasks/control -> /fms/command
     # fleet_command: 관제 명령(/fms/command) 보내기
+    # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 관제가 ok=false 로 답하면
+    # 구현이 Restaurant.on_command_refused(cmd, target, arg, message) 를 부름
     def fleet_command(self, cmd, target, arg=''): ...
     # log: 실행 로그(events.csv) 한 줄
     def log(self, event, **f): ...
@@ -48,8 +59,8 @@ class Restaurant:
 
     Args:
         io: 바깥 출력(RestaurantIO).
-        qr_vacant_sec: 의자 QR 이 모두 보인 뒤 이용 종료로 보기까지의
-            시간(초).
+        vacant_sec: 자리 점유 카메라가 테이블에 사람 없음을 본 뒤 이용 종료로
+            보기까지의 시간(초).
         max_qty: 한 주문에서 메뉴 하나의 최대 수량.
         tables: 테이블 번호 -> {'seats': 좌석 수}. None 이면 예전처럼
             가상 매장은 layout.TABLES, 실측 지도는 빈 표.
@@ -57,21 +68,41 @@ class Restaurant:
             TABLE_OCCUPANCY 의 '사람 없음'을 확인한다. False 면 예전 동작.
         occupancy_valid_sec: '사람 없음' 관측을 확인 근거로 쓰는 유효
             시간(초).
+        occupancy_guide: True 면 접수 배정과 안내 전 재확인에
+            TABLE_OCCUPANCY 를 씀(사람 있는 테이블 제외, 빈 테이블 우선,
+            배정 뒤 사람이 앉으면 다른 테이블로). False 면 예전 동작.
+        occupancy_unknown_ok: occupancy_guide 에서 관측이 없거나 오래된
+            테이블을, 빈 테이블이 확인되지 않을 때 배정에 쓸지.
+        occupancy_hold_sec: '사람 있음'이 이 시간(초) 넘게 이어져야
+            재확인·무단 착석으로 봄.
     """
 
     # [수정 2026-12-01] tables 인자: 실측 지도 매장 시뮬(store_ops)에서 그
     # 지도의 테이블 표로 접수·주문을 받음. 없으면(None) 예전 동작
-    # [수정 2026-12-02] occupancy_gate·occupancy_valid_sec 인자: 천장
+    # [수정 2026-12-02] occupancy_gate·occupancy_valid_sec 인자: 자리 점유
     # 카메라(TABLE_OCCUPANCY)로 사람 없음 확인. 기본 꺼짐 = 예전 동작
-    def __init__(self, io: RestaurantIO, qr_vacant_sec=8.0, max_qty=5,
+    # [수정 2026-12-05] 작업 지시 28 10.3: occupancy_guide·
+    # occupancy_unknown_ok·occupancy_hold_sec 인자(기본 꺼짐 = 예전 동작)
+    # [수정 2026-12-05] 작업 지시 28 10.6: qr_vacant_sec -> vacant_sec
+    def __init__(self, io: RestaurantIO, vacant_sec=8.0, max_qty=5,
                  tables: dict | None = None, occupancy_gate=False,
-                 occupancy_valid_sec=5.0):
+                 occupancy_valid_sec=5.0, occupancy_guide: bool = False,
+                 occupancy_unknown_ok: bool = True,
+                 occupancy_hold_sec: float = 3.0):
         self.io = io
-        self.qr_vacant_sec, self.max_qty = qr_vacant_sec, max_qty
+        self.vacant_sec, self.max_qty = vacant_sec, max_qty
         self.occupancy_gate = occupancy_gate
         self.occupancy_valid_sec = occupancy_valid_sec
         # 테이블 번호 -> (occupied_seats, 수신 시각). 마지막 TABLE_OCCUPANCY
         self.occupancy = {}
+        # [수정 2026-12-05] 작업 지시 28 10.3: 자리 점유 기반 안내 상태
+        self.occupancy_guide = occupancy_guide
+        self.occupancy_unknown_ok = occupancy_unknown_ok
+        self.occupancy_hold_sec = occupancy_hold_sec
+        self.occ_since = {}      # 테이블 -> '사람 있음'이 이어진 시작 시각
+        self.occ_rx = None       # 마지막 TABLE_OCCUPANCY 수신 시각
+        self.occ_lost = False    # 수신 끊김 알람을 냈는지
+        self.occ_alarmed = set()  # 한 번만 내는 알람 열쇠
         # 테이블 번호 -> 상태. 실측 지도(active_map_id 있음)면 빈 표
         if tables is None:
             tables = {} if active_map_id() else TABLES
@@ -79,6 +110,10 @@ class Restaurant:
                        for tid, t in tables.items()}
         self.visits, self.orders, self.items = {}, {}, {}
         self.incidents = []
+        # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 거절된 SERVE·COLLECT 재요청
+        # 목록 [시각, 임무 인자, 콜백]과 거절 알람(열쇠 -> incident)
+        self.task_retry = []
+        self.reject_alarm = {}
         self.seq = dict(visit=0, order=0, item=0)  # 마지막으로 쓴 번호
         self.now = 0.0  # 업무 시각(unix 초). tick() 이 갱신
         for t in self.tables.values():
@@ -101,19 +136,29 @@ class Restaurant:
         v = dict(id=vid, party=party_size, table=0, state='REJECTED', created=self.now, seated=0.0, left=0.0,
                  guide_task='', robot='')
         self.visits[vid] = v
-        cands = [t for t in self.tables.values() if t['state'] == 'AVAILABLE' and t['seats'] >= party_size]
-        if party_size < 1 or not cands:
+        # [수정 2026-12-05] 작업 지시 28 10.3: 후보 고르기를 _pick_table 로
+        # 옮김(occupancy_guide 가 꺼져 있으면 예전과 같은 규칙). 거절 사유를
+        # no_table / occupied 로 나눔(켜졌을 때만 기록)
+        t, note, why = self._pick_table(party_size)
+        if party_size < 1 or t is None:
             msg = '5명 이상은 한 테이블에 앉을 수 없습니다.' if party_size > 4 else \
                   ('인원을 확인해 주세요.' if party_size < 1 else '지금은 맞는 빈 테이블이 없습니다.')
-            self.io.log('CHECKIN_REJECT', visit_id=vid, result='REJECTED', reason=f'party={party_size}')
+            if party_size in range(1, 5) and why == 'occupied':
+                msg = '지금은 사람이 없는 빈 테이블이 없습니다.'
+            reason = f'party={party_size}'
+            if self.occupancy_guide:
+                reason += f' {why or "no_table"}'
+            self.io.log('CHECKIN_REJECT', visit_id=vid, result='REJECTED',
+                        reason=reason)
             self._save_visit(v)
             return False, vid, 0, msg
-        t = min(cands, key=lambda t: (t['seats'], t['id']))        # smallest table that fits
         t.update(state='ASSIGNED', visit=vid, vacant_since=None)
         v.update(state='ASSIGNED', table=t['id'])
         self._save_table(t)
         self._save_visit(v)
-        self.io.log('CHECKIN', visit_id=vid, zone_id=f"T{t['id']}", result='ASSIGNED', reason=f'party={party_size}')
+        self.io.log('CHECKIN', visit_id=vid, zone_id=f"T{t['id']}",
+                    result='ASSIGNED',
+                    reason=f'party={party_size}' + (f' {note}' if note else ''))
         self.io.submit_task(lambda tid: v.update(guide_task=tid), task_type='GUIDE', visit_id=vid, table_id=t['id'])
         return True, vid, t['id'], f"{t['id']}번 테이블로 안내해 드립니다."
 
@@ -129,7 +174,18 @@ class Restaurant:
             (접수 여부, 주문 번호(거절이면 0), 안내 문구).
         """
         t = self.tables.get(table_id)
+        # [수정 2026-12-05] 착석 확인(편집장 요청): 안내 도착만 하고 착석이
+        # 확인되지 않은 테이블(ASSIGNED + 방문 SEATED)의 주문도 거절하고
+        # 거절을 기록(전에는 도착만으로 IN_USE 가 되어 바로 COOK 이 나감)
         if not t or t['state'] not in ('IN_USE', 'VACANT_CHECK'):
+            if t:
+                why = 'seat_unconfirmed' if self._seat_waiting(t) \
+                    else t['state']
+                self.io.log('ORDER_REJECT', visit_id=t['visit'],
+                            zone_id=f'T{table_id}', result='REJECTED',
+                            reason=f'{why} {self._occupancy_note(table_id)}')
+                if why == 'seat_unconfirmed':
+                    return False, 0, '착석이 확인된 뒤에 주문할 수 있습니다.'
             return False, 0, '착석한 테이블에서만 주문할 수 있습니다.'
         items = [(m_, int(q)) for m_, q in items if int(q) > 0]
         if not items or any(m_ not in MENU or q > self.max_qty for m_, q in items):
@@ -173,14 +229,18 @@ class Restaurant:
 
         Args:
             table_id: 테이블 번호.
-            source: 'TABLET'(테이블 화면), 'QR'(빈자리 판정), 'ADMIN'(관리자).
+            source: 'TABLET'(테이블 화면), 'OCCUPANCY'(자리 점유 카메라 빈자리
+                판정, 2026-12-05 전 기록은 'QR'), 'ADMIN'(관리자).
                 ADMIN 은 전달되지 않은 음식을 취소하고 강제로 끝낸다.
 
         Returns:
             (성공 여부, 안내 문구).
         """
         t = self.tables.get(table_id)
-        if not t or t['state'] not in ('IN_USE', 'VACANT_CHECK'):
+        # [수정 2026-12-05] 착석 확인(편집장 요청): 착석 확인 대기 중인
+        # 테이블은 관리자만 끝낼 수 있음(손님이 앉지 않고 떠난 경우)
+        if not t or t['state'] not in ('IN_USE', 'VACANT_CHECK') and not (
+                source == 'ADMIN' and self._seat_waiting(t)):
             return False, '이용 중인 테이블이 아닙니다.'
         if not self.can_end_use(table_id):
             if source != 'ADMIN':
@@ -243,6 +303,245 @@ class Restaurant:
         if obs is None:
             return 'no observation'
         return f'occupied={obs[0]} age={self.now - obs[1]:.1f}'
+
+
+    # [수정 2026-12-05] 작업 지시 28 10.3: 신규. 테이블 하나의 점유 판정
+    def _occ_state(self, table_id: int) -> str:
+        """마지막 TABLE_OCCUPANCY 로 테이블을 세 가지로 본다.
+
+        Args:
+            table_id: 테이블 번호.
+
+        Returns:
+            'empty'(유효 시간 안 0명), 'occupied'(유효 시간 안 1명 이상),
+            'unknown'(관측 없음·occupancy_valid_sec 넘게 오래됨).
+        """
+        obs = self.occupancy.get(table_id)
+        if obs is None or self.now - obs[1] > self.occupancy_valid_sec:
+            return 'unknown'
+        return 'empty' if obs[0] == 0 else 'occupied'
+
+    # [수정 2026-12-05] 작업 지시 28 10.3: 신규
+    def _occ_held(self, table_id: int) -> bool:
+        """'사람 있음'이 occupancy_hold_sec 넘게 이어졌는지.
+
+        Args:
+            table_id: 테이블 번호.
+
+        Returns:
+            지금 판정이 occupied 이고 이어진 시간이 hold 이상이면 True.
+        """
+        since = self.occ_since.get(table_id)
+        return (self._occ_state(table_id) == 'occupied' and since is not None
+                and self.now - since >= self.occupancy_hold_sec)
+
+    # [수정 2026-12-05] 작업 지시 28 10.3: 신규. check_in 과 배정 뒤 재확인이
+    # 같은 규칙으로 고름
+    def _pick_table(self, party: int,
+                    exclude: tuple = ()) -> tuple[dict | None, str, str]:
+        """접수 인원에 맞는 테이블을 고른다.
+
+        후보는 AVAILABLE 이고 좌석 수가 충분한 테이블. occupancy_guide 가
+        꺼져 있으면 예전처럼 작은 테이블, 번호 순. 켜져 있으면 사람 있음
+        (occupied)은 빼고, 비어 있음이 확인된 테이블을 먼저, 없으면
+        occupancy_unknown_ok 일 때 모름(unknown) 테이블을 쓴다.
+
+        Args:
+            party: 인원.
+            exclude: 뺄 테이블 번호들.
+
+        Returns:
+            (테이블 dict 또는 None, 기록용 메모, 거절 사유 'no_table' |
+            'occupied' | '').
+        """
+        cands = [t for t in self.tables.values()
+                 if t['state'] == 'AVAILABLE' and t['seats'] >= party
+                 and t['id'] not in exclude]
+        key = lambda t: (t['seats'], t['id'])  # noqa: E731  작은 테이블 먼저
+        if not self.occupancy_guide:
+            return (min(cands, key=key), '', '') if cands else \
+                (None, '', 'no_table')
+        empty = [t for t in cands if self._occ_state(t['id']) == 'empty']
+        unknown = [t for t in cands if self._occ_state(t['id']) == 'unknown']
+        if empty:
+            return min(empty, key=key), 'occupancy=empty', ''
+        if unknown and self.occupancy_unknown_ok:
+            return min(unknown, key=key), 'occupancy=unknown', ''
+        return None, '', 'occupied' if cands else 'no_table'
+
+    # [수정 2026-12-05] 작업 지시 28 10.3: 신규. tick() 이 부름
+    def _occupancy_tick(self) -> None:
+        """배정 뒤 재확인, 무단 착석 표시, 수신 끊김 알람을 처리한다."""
+        if (self.occ_rx is not None and not self.occ_lost
+                and self.now - self.occ_rx > 3 * self.occupancy_valid_sec):
+            self.occ_lost = True
+            self._occ_alarm('OCCUPANCY_LOST',
+                            f'no TABLE_OCCUPANCY for '
+                            f'{self.now - self.occ_rx:.1f}s')
+        for t in self.tables.values():
+            held = self._occ_held(t['id'])
+            intruder = held and t['state'] == 'AVAILABLE'
+            if intruder and not t.get('intruder'):
+                # 배정하지 않은 테이블에 사람(바뀔 때 한 번 기록)
+                self.io.log('TABLE_OCCUPIED_UNASSIGNED',
+                            zone_id=f"T{t['id']}",
+                            reason=self._occupancy_note(t['id']))
+            t['intruder'] = intruder
+            if held and t['state'] == 'ASSIGNED':
+                v = self.visits.get(t['visit'])
+                if v is not None:
+                    self._guide_table_occupied(v, t)
+
+    # [수정 2026-12-05] 작업 지시 28 10.3: 신규
+    def _guide_table_occupied(self, v: dict, t: dict) -> None:
+        """안내 방문 v 의 배정 테이블 t 에 다른 사람이 앉았을 때.
+
+        로봇이 손님을 만나기 전(방문 ASSIGNED)이면 다른 후보로 바꾸도록
+        관제에 SET_GUIDE_TABLE 을 보낸다(확인은 RETABLED 이벤트). 후보가
+        없거나 이미 안내 중(GUIDING)이면 바꾸지 않고 관리자 알람만 낸다.
+
+        Args:
+            v: 방문.
+            t: 그 방문에 배정된 테이블.
+        """
+        if v['state'] == 'ASSIGNED':
+            if v.get('retable') or not v['guide_task']:
+                return               # 확인 대기 중이거나 임무 번호 전
+            new, note, _ = self._pick_table(v['party'], exclude=(t['id'],))
+            if new is not None:
+                new.update(state='ASSIGNED', visit=v['id'], vacant_since=None)
+                self._save_table(new)
+                v['retable'] = (t['id'], new['id'])
+                self.io.log('GUIDE_RETABLE', visit_id=v['id'],
+                            task_id=v['guide_task'], zone_id=f"T{t['id']}",
+                            result='REQUESTED',
+                            reason=f"to=T{new['id']} {note} "
+                                   f"{self._occupancy_note(t['id'])}")
+                # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 기록을 명령 앞으로
+                # (모의 관제는 거절을 바로 돌려줘 FAIL 이 REQUESTED 앞에 찍힘)
+                self.io.fleet_command('SET_GUIDE_TABLE', v['guide_task'],
+                                      new['id'])
+                return
+            self._occ_alarm('GUIDE_TABLE_OCCUPIED', 'no other table',
+                            visit=v['id'], table=t['id'],
+                            task=v['guide_task'],
+                            once=('noalt', v['id'], t['id']))
+        elif v['state'] in ('GUIDING', 'GUIDE_FAILED'):
+            self._occ_alarm('GUIDE_TABLE_OCCUPIED',
+                            'guiding (destination not changed)',
+                            visit=v['id'], table=t['id'],
+                            task=v['guide_task'],
+                            once=('guiding', v['id'], t['id']))
+
+    # [수정 2026-12-05] 작업 지시 28 10.3: 신규
+    def _retable_event(self, v: dict, e: dict, st: str) -> bool:
+        """GUIDE 이벤트 중 테이블 바꾸기와 관련된 것을 처리한다.
+
+        RETABLED(관제가 바꿈)이면 새 테이블로 확정하고 옛 테이블을 비운다.
+        바꾸기를 기다리는데 옛 테이블 번호로 AT_START 등이 오면 관제가
+        바꾸지 못한 것으로 보고 새로 잡은 테이블을 놓고 알람을 낸다.
+        CANCELED 면 새로 잡은 테이블도 놓는다.
+
+        Args:
+            v: 방문.
+            e: TaskEvent dict.
+            st: e 의 state.
+
+        Returns:
+            이 함수에서 처리를 끝냈으면(RETABLED) True.
+        """
+        rt = v.get('retable')
+        if st == 'RETABLED':
+            if rt and e['table_id'] == rt[1]:
+                old = self.tables.get(rt[0])
+                v.update(table=rt[1], retable=None)
+                if old and old['visit'] == v['id'] \
+                        and old['state'] == 'ASSIGNED':
+                    self._free_table(old)
+                self.io.log('GUIDE_RETABLE', visit_id=v['id'],
+                            task_id=e['task_id'], zone_id=f'T{rt[1]}',
+                            result='CONFIRMED', reason=f'from=T{rt[0]}')
+                self._save_visit(v)
+            return True
+        if not rt:
+            return False
+        if st == 'CANCELED' or e['table_id'] == rt[0]:
+            # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 정리를 _retable_failed
+            # 로 옮김(관제가 명령을 거절할 때도 같은 처리)
+            self._retable_failed(
+                v, e['task_id'],
+                None if st == 'CANCELED' else f'fleet kept T{rt[0]} ({st})')
+        return False
+
+    # [수정 2026-12-05] 작업 지시 28 10.5 A-6: _retable_event 에서 옮김
+    def _retable_failed(self, v: dict, task: str, why: str | None) -> None:
+        """테이블 바꾸기를 접고 새로 잡은 테이블을 놓는다.
+
+        Args:
+            v: 바꾸기를 기다리던 방문(v['retable'] = (옛, 새)).
+            task: GUIDE 임무 번호.
+            why: 실패 사유. None 이면(임무 취소) 기록·알람 없이 정리만.
+        """
+        rt = v.get('retable')
+        if not rt:
+            return
+        new = self.tables.get(rt[1])
+        v['retable'] = None
+        if new and new['visit'] == v['id'] and new['state'] == 'ASSIGNED':
+            self._free_table(new)
+        if why is None:
+            return
+        self.io.log('GUIDE_RETABLE', visit_id=v['id'], task_id=task,
+                    zone_id=f'T{rt[0]}', result='FAIL', reason=why)
+        self._occ_alarm('GUIDE_TABLE_OCCUPIED', 'retable refused',
+                        visit=v['id'], table=rt[0], task=task,
+                        once=('refused', v['id'], rt[0]))
+
+    # [수정 2026-12-05] 작업 지시 28 10.3: 신규
+    def _occ_alarm(self, code: str, note: str, visit: int = 0,
+                   table: int = 0, task: str = '',
+                   once: tuple | None = None) -> None:
+        """자리 점유 관련 관리자 알람(incident)을 내고 기록한다.
+
+        Args:
+            code: 알람 이름(GUIDE_TABLE_OCCUPIED, OCCUPANCY_LOST).
+            note: 사람이 읽을 사유.
+            visit: 방문 번호(없으면 0).
+            table: 테이블 번호(없으면 0).
+            task: 관련 임무 번호.
+            once: 주면 같은 열쇠로는 한 번만 낸다.
+        """
+        if once is not None:
+            if once in self.occ_alarmed:
+                return
+            self.occ_alarmed.add(once)
+        self.incidents.append(dict(t=self.now, task=task, robot='',
+                                   type='OCCUPANCY', reason=code, order=0,
+                                   visit=visit, table=table, resolved='',
+                                   note=note))
+        zone = f'T{table}' if table else ''
+        self.io.log(code, visit_id=visit, task_id=task, zone_id=zone,
+                    reason=note)
+        self.io.log('ALERT', visit_id=visit, task_id=task, zone_id=zone,
+                    result='ADMIN_NOTIFIED', reason=f'{code} {note}')
+
+    # [수정 2026-12-05] 작업 지시 28 10.3: 신규
+    def _resolve_occ(self, visit: int, how: str, code: str = '') -> None:
+        """자리 점유 알람을 해결로 표시한다.
+
+        Args:
+            visit: 이 방문의 알람만(0 이면 방문과 무관한 알람).
+            how: 해결 사유(SEATED, CANCELED, RESTORED).
+            code: 주면 이 이름의 알람만.
+        """
+        for inc in self.incidents:
+            if (inc.get('type') == 'OCCUPANCY' and not inc['resolved']
+                    and inc['visit'] == visit
+                    and (not code or inc['reason'] == code)):
+                inc['resolved'] = how
+
+    # [수정 2026-12-05] 작업 지시 28 10.6 삭제: _qr_cross_check(의자 QR 과
+    # 자리 점유 판정 엇갈림 기록). 의자 QR 을 지우고 이용 종료도 자리 점유로 봄
 
     # [수정 2026-12-02] 사람 없음 확인 대기 상태로 두고 기록
     def _wait_empty(self, t, state):
@@ -334,6 +633,10 @@ class Restaurant:
             v = self.visits.get(e['visit_id'])
             if not v:
                 return
+            # [수정 2026-12-05] 작업 지시 28 10.3: 테이블 바꾸기 확인
+            # (RETABLED)·실패(옛 테이블로 AT_START 등)·취소 정리
+            if self._retable_event(v, e, st):
+                return
             t = self.tables[v['table']]
             if st == 'ASSIGNED':
                 v['robot'] = e['robot_id']
@@ -341,7 +644,13 @@ class Restaurant:
                 v['state'] = 'GUIDING'
             elif st == 'ARRIVED':
                 v.update(state='SEATED', seated=self.now)
-                t['state'] = 'IN_USE'
+                # [수정 2026-12-05] 착석 확인(편집장 요청): 도착만으로 IN_USE
+                # 로 바꾸지 않음. 테이블은 ASSIGNED 로 두고 착석 확인
+                # (_seat_observed·SEAT_CONFIRM) 뒤 IN_USE. 도착 전 관측은
+                # 쓰지 않도록 이어진 '사람 있음' 기록을 여기서 비움
+                t['seat_obs'] = None
+                # [수정 2026-12-05] 작업 지시 28 10.3: 이 방문의 자리 알람 해결
+                self._resolve_occ(v['id'], 'SEATED')
                 self.io.log('SEATED', visit_id=v['id'], zone_id=f"T{t['id']}", robot_id=e['robot_id'],
                             reason=f"checkin_to_seat={self.now - v['created']:.1f}")
             elif st == 'SUSPENDED':
@@ -353,6 +662,7 @@ class Restaurant:
             elif st == 'CANCELED':
                 v.update(state='CANCELED', left=self.now)
                 self._free_table(t)
+                self._resolve_occ(v['id'], 'CANCELED')  # [수정 2026-12-05] 10.3
             self._save_visit(v)
             self._save_table(t)
             return
@@ -423,27 +733,120 @@ class Restaurant:
                             reason=f"order_to_complete={self.now - o['created']:.1f}")
             self._save_order(o)
 
-    # ------------------------------------------------------------ AI server results (chair QR)
-    def on_seat_qr(self, table_id, visible, seats):
-        """AI 서버의 의자 QR 결과로 빈자리 여부를 판단한다.
+    # ------------------------------------------------------- task rejection
+    # [수정 2026-12-05] 작업 지시 28 10.5 A-6(R16-10): 관제가 임무를 거절하면
+    # 전에는 central_control 이 오류 로그만 남겨 음식 READY·테이블
+    # ASSIGNED/COLLECTING 에 머물렀음. 거절을 받아 종류별로 정리한다
+    def on_task_rejected(self, kw: dict, message: str, cb=None) -> None:
+        """관제가 임무 요청을 거절했을 때 업무 상태를 정리한다.
 
-        착석 5초 뒤부터 QR 이 의자 수만큼 보이면 VACANT_CHECK 로 두고,
-        다시 가려지면 IN_USE 로 돌린다. 종료 판단은 tick() 이 한다.
+        GUIDE: 방문 GUIDE_FAILED, 배정 테이블 반환. COOK: 음식 항목
+        CANCELED(이용 종료를 막지 않음). SERVE·COLLECT: 상태를 그대로 두고
+        TASK_RETRY_SEC 마다 다시 요청(서빙 로봇이 돌아오면 받아짐). 모두
+        관리자 알람(TASK_REJECTED)과 기록(TASK_REJECT)을 남기고, 같은 대상의
+        재요청 거절에는 알람을 다시 내지 않는다.
 
         Args:
-            table_id: 테이블 번호.
-            visible: 보이는 의자 QR 개수(사람이 앉으면 가려짐).
-            seats: 의자 수.
+            kw: 거절된 요청 인자(SubmitTask 필드, task_type 포함).
+            message: 관제의 거절 사유.
+            cb: 요청할 때 넘긴 수락 콜백(재요청에 다시 씀).
         """
-        t = self.tables.get(table_id)
-        if not t or t['state'] not in ('IN_USE', 'VACANT_CHECK'):
+        ty = kw.get('task_type', '')
+        vid, tid = int(kw.get('visit_id', 0)), int(kw.get('table_id', 0))
+        iid = int(kw.get('item_id', 0))
+        key = (ty, vid, iid, tid)
+        first = key not in self.reject_alarm
+        if first:
+            self.io.log('TASK_REJECT', visit_id=vid,
+                        order_id=int(kw.get('order_id', 0)),
+                        zone_id=f'T{tid}' if tid else '', result=ty,
+                        reason=message)
+        if ty == 'GUIDE':
+            v = self.visits.get(vid)
+            if v and v['state'] == 'ASSIGNED' and not v['guide_task']:
+                v['state'] = 'GUIDE_FAILED'
+                t = self.tables.get(v['table'])
+                if t and t['visit'] == vid and t['state'] == 'ASSIGNED':
+                    self._free_table(t)
+                self._retable_failed(v, '', None)
+                self._save_visit(v)
+        elif ty == 'COOK':
+            it = self.items.get(iid)
+            if it and it['state'] == 'QUEUED' and not it['cook_task']:
+                it['state'] = 'CANCELED'
+                self._save_item(it)
+                self._recompute_order(self.orders[it['order']])
+        elif ty in ('SERVE', 'COLLECT'):
+            self.task_retry.append([self.now + TASK_RETRY_SEC, dict(kw), cb])
+        if first:
+            inc = dict(t=self.now, task='', robot='', type=ty,
+                       reason='TASK_REJECTED', order=int(kw.get('order_id', 0)),
+                       visit=vid, table=tid, resolved='', note=message)
+            self.reject_alarm[key] = inc
+            self.incidents.append(inc)
+            self.io.log('ALERT', visit_id=vid, zone_id=f'T{tid}' if tid else '',
+                        result='ADMIN_NOTIFIED',
+                        reason=f'TASK_REJECTED {ty} {message}')
+
+    def on_command_refused(self, cmd: str, target: str, arg: str,
+                           message: str) -> None:
+        """관제가 Central Control 의 명령을 거절했을 때 정리한다.
+
+        지금은 SET_GUIDE_TABLE 만 처리한다(새로 잡은 테이블을 놓고 알람).
+
+        Args:
+            cmd: 명령 이름.
+            target: 명령 대상(SET_GUIDE_TABLE 은 GUIDE 임무 번호).
+            arg: 명령 값.
+            message: 관제의 거절 사유.
+        """
+        if cmd != 'SET_GUIDE_TABLE':
             return
-        v = self.visits[t['visit']]
-        if visible >= seats and self.now - v['seated'] > 5.0:
-            if t['vacant_since'] is None:
-                t.update(vacant_since=self.now, state='VACANT_CHECK')
-        elif t['state'] == 'VACANT_CHECK':
-            t.update(vacant_since=None, state='IN_USE')            # someone only stepped out for a moment
+        for v in self.visits.values():
+            if v.get('guide_task') == str(target) and v.get('retable'):
+                self._retable_failed(v, str(target), f'refused: {message}')
+
+    # 거절된 SERVE·COLLECT 를 때가 되면 다시 요청. 그 사이 상태가 바뀌었으면
+    # (취소, 관리자 테이블 해제 등) 버림
+    def _retry_tick(self) -> None:
+        due = [r for r in self.task_retry if r[0] <= self.now]
+        if not due:
+            return
+        self.task_retry = [r for r in self.task_retry if r[0] > self.now]
+        for _, kw, cb in due:
+            ty = kw['task_type']
+            key = (ty, int(kw.get('visit_id', 0)), int(kw.get('item_id', 0)),
+                   int(kw.get('table_id', 0)))
+            if ty == 'SERVE':
+                it = self.items.get(int(kw['item_id']))
+                gone = not it or it['state'] != 'READY' or it['serve_task']
+            else:
+                t = self.tables.get(int(kw['table_id']))
+                gone = not t or t['state'] != 'COLLECTING' \
+                    or t['visit'] != int(kw['visit_id'])
+            if gone:                       # 취소·관리자 해제: 알람도 해결로
+                inc = self.reject_alarm.pop(key, None)
+                if inc and not inc['resolved']:
+                    inc['resolved'] = 'CANCELED'
+                continue
+
+            def accepted(task_id, cb=cb, key=key):
+                if cb:
+                    cb(task_id)
+                inc = self.reject_alarm.pop(key, None)
+                if inc and not inc['resolved']:
+                    inc.update(resolved='ACCEPTED', task=task_id)
+                    self.io.log('TASK_REJECT', task_id=task_id,
+                                visit_id=inc['visit'],
+                                zone_id=f"T{inc['table']}" if inc['table']
+                                else '', result='ACCEPTED',
+                                reason=f'{key[0]} retried')
+            self.io.submit_task(accepted, **dict(kw))
+
+    # ---------------------------------------------------- AI server results
+    # [수정 2026-12-05] 작업 지시 28 10.6 삭제: on_seat_qr(의자 QR 으로 빈자리
+    # 판정). 실제 QR 판독 코드가 없고 같은 사실을 TABLE_OCCUPANCY 가 직접
+    # 보므로 이용 종료 판정을 on_table_occupancy 로 옮김(사용자 결정)
 
     # [수정 2026-12-02] TABLE_OCCUPANCY 값 검증. central_control 이 이전
     # 관측을 읽기 전에 먼저 부름(잘못된 table_id 로 dict 를 조회하지 않게)
@@ -468,11 +871,13 @@ class Restaurant:
         if table_id not in OCCUPANCY_TABLE_IDS:
             raise ValueError(f'table_id out of range: {table_id}')
 
-    # [수정 2026-12-02] AI 서버의 TABLE_OCCUPANCY(천장 카메라 착석 인원)
+    # [수정 2026-12-02] AI 서버의 TABLE_OCCUPANCY(자리 점유 카메라 착석 인원)
     def on_table_occupancy(self, table_id, seats, occupied_seats):
-        """테이블 사람 유무 관측을 기억하고, 확인 대기 중인 테이블을 푼다.
+        """테이블 사람 유무 관측을 기억하고 빈자리·확인 대기를 판정한다.
 
-        이용 종료를 판정하지는 않는다. occupied_seats == 0 이 '사람 없음'.
+        occupied_seats == 0 이 '사람 없음'. 이용 중(IN_USE)인 테이블은
+        착석 5초 뒤부터 사람 없음이면 VACANT_CHECK, 다시 사람이 보이면
+        IN_USE 로 돌린다(이용 종료는 tick() 이 vacant_sec 뒤에 함).
         WAIT_EMPTY_COLLECT 는 식기 회수(COLLECT)를 요청하고,
         WAIT_EMPTY_RELEASE 는 테이블을 비운다(AVAILABLE).
 
@@ -492,7 +897,34 @@ class Restaurant:
         t = self.tables.get(table_id)
         if t is None:                                              # not configured on this map: ignore
             return None
+        prev = self.occupancy.get(table_id)
         self.occupancy[table_id] = (occupied_seats, self.now)
+        # [수정 2026-12-05] 작업 지시 28 10.3: '사람 있음'이 이어진 시작
+        # 시각과 수신 시각(끊김 알람·재확인용)
+        if occupied_seats > 0:
+            self.occ_since.setdefault(table_id, self.now)
+        else:
+            self.occ_since.pop(table_id, None)
+        self.occ_rx = self.now
+        if self.occ_lost:
+            self.occ_lost = False
+            self.io.log('OCCUPANCY_RESTORED', zone_id=f'T{table_id}')
+            self._resolve_occ(0, 'RESTORED', code='OCCUPANCY_LOST')
+        # [수정 2026-12-05] 착석 확인(편집장 요청): 안내 도착 뒤 착석 확인
+        if self._seat_waiting(t):
+            return 'IN_USE' if self._seat_observed(t, occupied_seats, prev) \
+                else None
+        # [수정 2026-12-05] 작업 지시 28 10.6: 의자 QR(on_seat_qr)에서 옮긴
+        # 빈자리 판정. 규칙(착석 5초 뒤부터, 잠깐 비움은 복귀)은 그대로
+        if t['state'] in ('IN_USE', 'VACANT_CHECK'):
+            v = self.visits.get(t['visit'])
+            if occupied_seats == 0 and v and self.now - v['seated'] > 5.0:
+                if t['vacant_since'] is None:
+                    t.update(vacant_since=self.now, state='VACANT_CHECK')
+            elif occupied_seats > 0 and t['state'] == 'VACANT_CHECK':
+                # 잠깐 자리를 비운 손님이 돌아옴
+                t.update(vacant_since=None, state='IN_USE')
+            return None
         if occupied_seats != 0 or t['state'] not in WAIT_EMPTY_STATES:
             return None
         # _free_table 이 t['visit'] 을 0 으로 비우므로 기록용으로 먼저 받아 둠
@@ -504,21 +936,94 @@ class Restaurant:
         self.io.log('EMPTY_CONFIRMED', visit_id=vid, zone_id=f'T{table_id}', result=t['state'])
         return t['state']
 
+    # [수정 2026-12-05] 착석 확인(편집장 요청): 신규
+    def _seat_waiting(self, t: dict) -> bool:
+        """안내 도착 뒤 착석 확인을 기다리는 테이블인지.
+
+        Args:
+            t: 테이블.
+
+        Returns:
+            테이블이 ASSIGNED 이고 그 방문이 SEATED(안내 도착)이면 True.
+        """
+        v = self.visits.get(t['visit'])
+        return (t['state'] == 'ASSIGNED' and v is not None
+                and v['state'] == 'SEATED')
+
+    # [수정 2026-12-05] 착석 확인(편집장 요청): 신규
+    def _seat_observed(self, t: dict, occupied: int,
+                       prev: tuple | None) -> bool:
+        """착석 확인 대기 테이블의 관측 하나로 착석을 판정한다.
+
+        안내 도착 뒤에 받은 '사람 있음'만 센다. 관측 사이가
+        occupancy_valid_sec 를 넘거나 '사람 없음'이 오면 처음부터 다시
+        센다. 처음 받은 시각부터 occupancy_hold_sec 이상 이어지면 확인.
+
+        Args:
+            t: 착석 확인 대기 테이블.
+            occupied: 이번 관측의 착석 인원.
+            prev: 이번 관측 전의 마지막 관측(인원, 수신 시각) 또는 None.
+
+        Returns:
+            착석을 확인해 IN_USE 로 바꿨으면 True.
+        """
+        if occupied <= 0:
+            t['seat_obs'] = None
+            return False
+        since = t.get('seat_obs')
+        if since is None or prev is None or prev[0] <= 0 \
+                or self.now - prev[1] > self.occupancy_valid_sec:
+            since = t['seat_obs'] = self.now
+        if self.now - since < self.occupancy_hold_sec:
+            return False
+        self._confirm_seat(t, 'OCCUPANCY')
+        return True
+
+    # [수정 2026-12-05] 착석 확인(편집장 요청): 신규
+    def _confirm_seat(self, t: dict, source: str) -> None:
+        """착석을 확인해 테이블을 이용 중(IN_USE, 주문 가능)으로 바꾼다.
+
+        Args:
+            t: 착석 확인 대기 테이블.
+            source: 'OCCUPANCY'(자리 점유 관측) 또는 'ADMIN'(관리자).
+        """
+        v = self.visits[t['visit']]
+        t.update(state='IN_USE', seat_obs=None)
+        self._save_table(t)
+        self.io.log('SEAT_CONFIRMED', visit_id=v['id'], zone_id=f"T{t['id']}",
+                    result=source,
+                    reason=f"arrived_to_confirm={self.now - v['seated']:.1f} "
+                           f"{self._occupancy_note(t['id'])}")
+
     def tick(self, now):
         """업무 시각을 갱신하고 빈자리 판정이 끝난 테이블을 이용 종료한다.
 
-        VACANT_CHECK 가 qr_vacant_sec 이상 이어지면 end_use('QR'). 음식이
-        남아 거절되면 판정 시각을 다시 센다.
+        VACANT_CHECK 가 vacant_sec 이상 이어지면 end_use('OCCUPANCY'). 음식이
+        남아 거절되면 판정 시각을 다시 센다. VACANT_CHECK 중 관측이
+        occupancy_valid_sec 넘게 없으면 확인 없이 끝내지 않고 IN_USE 로
+        되돌린다.
 
         Args:
             now: 현재 시각(unix 초).
         """
         self.now = now
+        # [수정 2026-12-05] 작업 지시 28 10.6: 출처 'QR' -> 'OCCUPANCY',
+        # 관측이 끊기면 빈자리 판정을 거둠(확인 없는 종료 금지)
         for t in self.tables.values():
-            if t['state'] == 'VACANT_CHECK' and now - t['vacant_since'] >= self.qr_vacant_sec:
-                ok, _ = self.end_use(t['id'], 'QR')
+            if t['state'] != 'VACANT_CHECK':
+                continue
+            obs = self.occupancy.get(t['id'])
+            if obs is None or now - obs[1] > self.occupancy_valid_sec:
+                t.update(vacant_since=None, state='IN_USE')
+            elif now - t['vacant_since'] >= self.vacant_sec:
+                ok, _ = self.end_use(t['id'], 'OCCUPANCY')
                 if not ok:
                     t['vacant_since'] = now
+        # [수정 2026-12-05] 작업 지시 28 10.3: 배정 뒤 재확인·무단 착석·끊김
+        if self.occupancy_guide:
+            self._occupancy_tick()
+        # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 거절된 임무 재요청
+        self._retry_tick()
 
     # ------------------------------------------------------------ operator
     def admin(self, cmd, target, arg=''):
@@ -532,10 +1037,26 @@ class Restaurant:
         Returns:
             (성공 여부, 안내 문구). 매장 명령이 아니면 None.
         """
+        # [수정 2026-12-05] 작업 지시 28 A-5: 숫자가 아닌 target·없는 테이블은
+        # 예외(int() 의 ValueError) 대신 거절과 안내 문구(R16-11)
+        # [수정 2026-12-05] 착석 확인(편집장 요청): SEAT_CONFIRM(관리자가
+        # 손님 착석을 눈으로 확인, 자리 점유 카메라가 없거나 못 볼 때)
+        if cmd in ('SET_TABLE', 'END_USE', 'SEAT_CONFIRM'):
+            tid = self._admin_table(target)
+            if tid is None:
+                return False, f'없는 테이블입니다: {target!r}'
+        if cmd == 'SEAT_CONFIRM':
+            t = self.tables[tid]
+            if not self._seat_waiting(t):
+                return False, (f"착석 확인 대기 중인 테이블이 아닙니다: "
+                               f"T{tid} {t['state']}")
+            self._confirm_seat(t, 'ADMIN')
+            return True, f'table {tid} -> IN_USE (착석 확인)'
         if cmd == 'SET_TABLE':
-            t = self.tables.get(int(target))
-            if not t:
-                return False, 'unknown table'
+            if arg not in ('AVAILABLE', 'CLOSED'):
+                return False, ('SET_TABLE 값은 AVAILABLE 또는 CLOSED 입니다: '
+                               f'{arg!r}')
+            t = self.tables[tid]
             # [수정 2026-12-02] 사람 없음 확인 대기(WAIT_EMPTY_*)도 관리자가
             # 강제로 비울 수 있음(확인이 영영 안 와 테이블이 갇히지 않게)
             if arg == 'AVAILABLE' and t['state'] in ('COLLECTING',) + WAIT_EMPTY_STATES \
@@ -556,8 +1077,24 @@ class Restaurant:
                 return True, f"table {t['id']} -> AVAILABLE"
             return False, '이 상태에서는 바꿀 수 없습니다 (중복 배정 방지).'
         if cmd == 'END_USE':
-            return self.end_use(int(target), 'ADMIN')
+            return self.end_use(tid, 'ADMIN')
         return None
+
+    # [수정 2026-12-05] 작업 지시 28 A-5: 신규
+    def _admin_table(self, target: str) -> int | None:
+        """관리자 명령의 target 을 있는 테이블 번호로 바꾼다.
+
+        Args:
+            target: 테이블 번호 문자열(앞뒤 공백 허용).
+
+        Returns:
+            테이블 번호. 정수가 아니거나 매장에 없는 테이블이면 None.
+        """
+        try:
+            tid = int(str(target).strip())
+        except ValueError:
+            return None
+        return tid if tid in self.tables else None
 
     # ------------------------------------------------------------ persistence + snapshot
     # 아래 _save_* 는 업무 상태를 db.SCHEMA 의 표 형식으로 저장
@@ -593,11 +1130,24 @@ class Restaurant:
         def occ(tid):
             obs = self.occupancy.get(tid)
             return None if obs is None else dict(occupied=obs[0], age=round(self.now - obs[1], 1))
+        # [수정 2026-12-05] 작업 지시 28 10.3: 테이블 판정(occ_state:
+        # empty·occupied·unknown), 무단 착석(intruder), 설정·끊김(occupancy_cfg)
         return {
             'now': self.now,
             'tables': [dict(id=t['id'], seats=t['seats'], state=t['state'], visit=t['visit'],
-                            can_end=self.can_end_use(t['id']), occupancy=occ(t['id']))
+                            can_end=self.can_end_use(t['id']),
+                            occupancy=occ(t['id']),
+                            occ_state=self._occ_state(t['id']),
+                            # [수정 2026-12-05] 착석 확인(편집장 요청)
+                            seat_wait=self._seat_waiting(t),
+                            intruder=bool(t.get('intruder')))
                        for t in self.tables.values()],
+            'occupancy_cfg': dict(guide=self.occupancy_guide,
+                                  gate=self.occupancy_gate,
+                                  valid_sec=self.occupancy_valid_sec,
+                                  hold_sec=self.occupancy_hold_sec,
+                                  unknown_ok=self.occupancy_unknown_ok,
+                                  lost=self.occ_lost),
             'visits': [dict(v) for v in list(self.visits.values())[-30:]],
             'orders': [dict(id=o['id'], visit=o['visit'], table=o['table'], state=o['state'],
                             age=round(self.now - o['created'], 1),

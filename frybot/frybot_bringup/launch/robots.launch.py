@@ -28,7 +28,9 @@ def setup(context):
     Returns:
         등록부 안내 로그(없을 때)와 로봇별 ExecuteProcess 목록.
     """
-    g = lambda k: LC(k).perform(context)
+    # [수정 2026-12-05] 작업 지시 29 Q-6: E731 lambda 대입 → def
+    def g(k):
+        return LC(k).perform(context)
     reg = registered(g('robots_file'))
     # [수정 2026-11-18] T-30: 등록부가 없으면 안내 로그
     # [수정 2026-11-18] map:= 인자를 지움(사용자 결정). 다른 yaml 을 끼우면

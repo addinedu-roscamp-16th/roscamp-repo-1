@@ -59,9 +59,13 @@ class CustomerUi(Node):
     # 퇴장: mode 가 'walkout' 이면 버튼 없이 나감(world 에 알림), 아니면
     # 테이블 태블릿의 이용 종료(/api/end_use)
     def _leave(self, b):
-        if b.get('mode') == 'walkout':               # no button: the ceiling camera must notice the empty chairs
+        # [수정 2026-12-05] 문구 정정: 카메라 이름을 자리 점유 카메라로
+        if b.get('mode') == 'walkout':  # 버튼 없음: 자리 점유 카메라가 판정
             self.pub.publish(String(data=json.dumps({'cmd': 'walkout', 'visit_id': b['visit_id']})))
-            return {'ok': True, 'message': '손님이 버튼 없이 나갔습니다. 의자 QR 판정을 기다립니다.'}
+            # [수정 2026-12-05] 작업 지시 28 10.6: 의자 QR -> 자리 점유 카메라
+            return {'ok': True, 'message': ('손님이 버튼 없이 나갔습니다. '
+                                            '자리 점유 카메라 빈자리 판정을 '
+                                            '기다립니다.')}
         return self._post('/api/end_use', {'table_id': b['table_id'], 'source': 'TABLET'})
 
     # 안내 중 손님 멈춰 서기(on=True) / 다시 따라가기(on=False)

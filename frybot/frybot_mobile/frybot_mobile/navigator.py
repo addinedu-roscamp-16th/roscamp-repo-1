@@ -1,6 +1,9 @@
 """FrybotNavigator: builds the Nav2 stack of one FrybotMobile (shared by navigator.launch.py, robot.launch.py and the
 simulation bring-up)."""
+# [수정 2026-12-05] 작업 지시 29 11.5 B-7a: 런치가 끝날 때 임시 폴더 삭제
+import atexit
 import os
+import shutil
 import tempfile
 
 from ament_index_python.packages import get_package_share_directory
@@ -8,6 +11,7 @@ from launch_ros.actions import Node
 
 # [수정 2026-11-20] 실측 지도의 도크(roadmap.json 의 docks)를 읽음
 from frybot_control.layout import map_docks
+
 # [수정 2026-11-26] 2단계 보완: 지도 단위 후진 도킹 설정(roadmap.json)
 from frybot_control.map_catalog import dock_backwards as map_dock_backwards
 
@@ -21,18 +25,31 @@ def params_file(rid, real, map_yaml='', measured=False):
     """Fill the placeholders of nav2_store.yaml for one robot and return the path of the result."""
     # 인자: rid 로봇 이름, real 실기기 여부(프레임 접두어·시계·지도 토픽),
     # map_yaml 지도 yaml(__MAP__), measured 실측 지도 여부(전역 inflation).
-    # 돌려주는 값: 임시 폴더에 쓴 <rid>_nav2.yaml 경로(지우지 않음)
+    # 돌려주는 값: 임시 폴더에 쓴 <rid>_nav2.yaml 경로. 폴더는 이 함수를
+    # 부른 프로세스(런치)가 끝날 때 지움
     share = get_package_share_directory('frybot_mobile')
-    body = open(os.path.join(share, 'config', 'nav2_store.yaml')).read()
+    # [수정 2026-12-05] 작업 지시 29 11.5 B-7b: open() 을 with 로 닫음
+    with open(os.path.join(share, 'config', 'nav2_store.yaml')) as stream:
+        body = stream.read()
     # 자리표시자 뜻은 nav2_store.yaml 머리말. 전역 inflation 은 실기기 +
     # 실측 지도만 0.07, 그 밖(시뮬 등)은 0.08
     for k, v in (('__NS__', rid), ('__FP__', '' if real else rid + '/'), ('__SIM__', 'false' if real else 'true'),
                  ('__BT__', os.path.join(share, 'config', 'segment_bt.xml')), ('__MAPTOPIC__', f'/{rid}/map' if real else '/map'), ('__MAP__', map_yaml),
                  ('__GLOBAL_INFLATION__', '0.07' if real and measured else '0.08')):
         body = body.replace(k, v)
-    path = os.path.join(tempfile.mkdtemp(prefix='frybot_nav2_'), rid + '_nav2.yaml')
+    # [수정 2026-12-05] 작업 지시 29 11.5 B-7a: 기동마다 만든 폴더가 로봇
+    # /tmp 에 쌓였음. Nav2 노드는 런치의 자식이라 런치가 살아 있는 동안
+    # 파일을 읽을 수 있고, 런치가 정상 종료(SIGINT 등)할 때 atexit 로 지움.
+    # SIGKILL 로 끝나면 남음
+    folder = tempfile.mkdtemp(prefix='frybot_nav2_')
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    path = os.path.join(folder, rid + '_nav2.yaml')
     # the nodes run in the robot's namespace, so the parameter file needs the namespace as its root key
-    open(path, 'w').write(rid + ':\n' + ''.join('  ' + ln if ln.strip() else ln for ln in body.splitlines(True)))
+    # [수정 2026-12-05] 작업 지시 29 11.5 B-7b: open() 을 with 로 닫음
+    with open(path, 'w') as stream:
+        stream.write(rid + ':\n' + ''.join(
+            '  ' + ln if ln.strip() else ln
+            for ln in body.splitlines(True)))
     return path
 
 

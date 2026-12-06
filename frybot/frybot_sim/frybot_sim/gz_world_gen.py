@@ -56,8 +56,12 @@ def aruco_marker(name, bits, x, y, facing):
     c = L.MARKER_SIZE / n
     plate = L.MARKER_SIZE + 2 * c                           # one white cell around the marker (quiet zone)
     # 밝기 v(0 검정 ~ 1 흰색)의 발광 재질(조명과 상관없이 같은 색)
-    mat = lambda v: (f'<material><ambient>{v} {v} {v} 1</ambient><diffuse>{v} {v} {v} 1</diffuse>'
-                     f'<specular>0 0 0 1</specular><emissive>{v} {v} {v} 1</emissive></material>')
+    # [수정 2026-12-05] 작업 지시 29 Q-6: E731 lambda 대입 → def
+    def mat(v):
+        return (f'<material><ambient>{v} {v} {v} 1</ambient>'
+                f'<diffuse>{v} {v} {v} 1</diffuse>'
+                f'<specular>0 0 0 1</specular>'
+                f'<emissive>{v} {v} {v} 1</emissive></material>')
     # 흰 판(벽면에서 1 mm 앞)
     vis = [f'<visual name="plate"><pose>0.001 0 0 0 0 0</pose><geometry><box><size>0.002 {plate:.4f} {plate:.4f}'
            f'</size></box></geometry>{mat(1)}</visual>']

@@ -185,7 +185,8 @@ function drawStore(cv, L, S, opt) {
       c.fillStyle = locks[name] ? RC[locks[name]] + 'AA' : P.node; c.fill();
     }
   }
-  // 테이블(상태 색)과 의자(보이는 QR 수만큼 빈 의자로)
+  // 테이블(상태 색)과 의자(world_state 의 빈 의자 수만큼 빈 의자로)
+  // [수정 2026-12-05] 작업 지시 28 10.6: 주석 정정(의자 QR 삭제)
   const tableState = {};
   (rest.tables || []).forEach(t => { tableState[t.id] = t; });
   const chairs = world.chairs || {};

@@ -81,6 +81,8 @@ def _ctrl(backwards: bool):
     c.rear_stop, c.rear, c.rear_t = 0.10, None, 0.0
     c.rear_wanted, c.rear_since = 0.0, 0.0
     c.trim_timeout, c.yaw_tol, c.trim_w = 6.0, 0.012, 0.15
+    # [수정 2026-12-05] 작업 지시 28 10.2 5번: 도킹 정지의 도착 허용 거리
+    c.dock_arrive_tol, c.dock_fail = 0.04, ''
     return c, log
 
 
@@ -285,3 +287,109 @@ def test_forward_dock_goal_yaw_unchanged():
     c._dock_segment((1, 1), dock, False, 0.05, PREV)
     assert c.dk['stage'] == 'docking' and len(c.sent) == 1
     assert abs(abs(_goal_yaw(c.sent[0])) - math.pi) < 1e-6
+
+
+# [수정 2026-12-05] 작업 지시 28 10.2 5번(B-2): 라이다 정지의 도착 판정
+def _lidar_stop(c, x: float):
+    """후진 도킹 중 x 에서 뒤 라이다가 막힘(8 cm)."""
+    h = _docking(c)
+    c.x = x
+    c.rear_since = time.time() - 2.0
+    c.rear_wanted = time.time() + 2.0
+    c.rear, c.rear_t = 0.08, time.time()
+    return h, c._dock_segment((1, 1), DOCK, True, 0.05, PREV)
+
+
+def test_lidar_stop_far_from_dock_fails_route():
+    """도크 자세 20 cm 앞에서 섬 → 도착 아님, DOCK_BLOCKED."""
+    c, log = _ctrl(backwards=True)
+    h, done = _lidar_stop(c, 0.214)
+    assert done is False and h.canceled
+    assert c.dock_fail == 'DOCK_BLOCKED'
+    assert c.dk['stage'] == '' and c.dk['key'] is None
+    assert any('DOCK_BLOCKED' in s for s in log.lines)
+
+
+def test_lidar_stop_2mm_short_still_arrives():
+    """도크 자세 2 mm 앞(D1_STOP 설계값)에서 섬 → 지금처럼 도착."""
+    c, _ = _ctrl(backwards=True)
+    h, done = _lidar_stop(c, 0.016)
+    assert h.canceled and c.dock_fail == ''
+    assert c.dk['stage'] == 'trim' and c.dk['front_stop']
+
+
+def test_lidar_stop_h2_like_31mm_short_arrives():
+    """11-27 H2 처럼 +31 mm 앞에서 섬 → 도착(허용 40 mm 이하)."""
+    c, _ = _ctrl(backwards=True)
+    _, _ = _lidar_stop(c, 0.045)
+    assert c.dock_fail == '' and c.dk['front_stop']
+
+
+def test_lidar_stop_just_over_tol_fails():
+    """허용 거리를 넘는 45 mm 앞 → 실패."""
+    c, _ = _ctrl(backwards=True)
+    _lidar_stop(c, 0.059)
+    assert c.dock_fail == 'DOCK_BLOCKED'
+
+
+# [수정 2026-12-05] 작업 지시 30 R05-18: 전진 도킹(앞 라이다)과 "1초 스캔
+# 없음" 분기의 DOCK_BLOCKED, 판정 로그 한 줄(남은 거리·라이다·허용 거리)
+FWD_DOCK = dict(DOCK, yaw=math.pi)      # 전진: 로봇이 -x 를 보고 들어감
+
+
+def _forward_docking(x: float, front):
+    """전진 도킹 중 x 에서 앞 라이다 값이 front(None 이면 스캔 없음)."""
+    c, log = _ctrl(backwards=False)
+    c.yaw = math.pi
+    c._dock_segment((1, 1), FWD_DOCK, False, 0.05, PREV)
+    h = _Handle()
+    c.dk.update(stage='docking', state='ACTIVE', handle=h)
+    c.x = x
+    c.front_since = time.time() - 2.0
+    c.front_wanted = time.time() + 2.0
+    c.front, c.front_t = front, time.time()
+    done = c._dock_segment((1, 1), FWD_DOCK, False, 0.05, PREV)
+    return c, log, h, done
+
+
+def test_forward_docking_front_lidar_far_fails():
+    """전진 도킹: 도크 20 cm 앞에서 앞 라이다 정지 → DOCK_BLOCKED."""
+    c, log, h, done = _forward_docking(0.214, 0.08)
+    assert done is False and h.canceled
+    assert c.dock_fail == 'DOCK_BLOCKED' and c.dk['stage'] == ''
+    line = [s for s in log.lines if 'DOCK_BLOCKED' in s][0]
+    assert '+200 mm short' in line and 'tol 40 mm' in line
+    assert 'front lidar 80 mm' in line
+
+
+def test_forward_docking_front_lidar_near_arrives():
+    """전진 도킹: 도크 2 mm 앞에서 정지 → 도착(trim), 허용 거리도 로그에."""
+    c, log, h, _ = _forward_docking(0.016, 0.08)
+    assert h.canceled and c.dock_fail == '' and c.dk['front_stop']
+    assert any('+2 mm short' in s and 'tol 40 mm' in s for s in log.lines)
+
+
+def test_no_fresh_scan_far_from_dock_fails():
+    """후진 도킹: 1초 넘게 새 뒤 스캔 없음 + 20 cm 남음 → DOCK_BLOCKED."""
+    c, log = _ctrl(backwards=True)
+    h = _docking(c)
+    c.x = 0.214
+    c.rear_since = time.time() - 2.0
+    c.rear_wanted = time.time() + 2.0
+    c.rear, c.rear_t = None, 0.0
+    assert c._dock_segment((1, 1), DOCK, True, 0.05, PREV) is False
+    assert h.canceled and c.dock_fail == 'DOCK_BLOCKED'
+    line = [s for s in log.lines if 'DOCK_BLOCKED' in s][0]
+    assert 'rear lidar no fresh scan for 1 s' in line and 'tol 40 mm' in line
+
+
+def test_no_fresh_scan_near_dock_arrives():
+    """후진 도킹: 스캔 없음이어도 2 mm 앞이면 예전처럼 도착."""
+    c, _ = _ctrl(backwards=True)
+    h = _docking(c)
+    c.x = 0.016
+    c.rear_since = time.time() - 2.0
+    c.rear_wanted = time.time() + 2.0
+    c.rear, c.rear_t = None, 0.0
+    c._dock_segment((1, 1), DOCK, True, 0.05, PREV)
+    assert h.canceled and c.dock_fail == '' and c.dk['front_stop']

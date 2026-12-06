@@ -13,6 +13,8 @@
   <exec_depend>launch</exec_depend>
   <!-- [수정 2026-11-24] 런치가 로봇 등록부(robots.yaml)를 읽음 -->
   <exec_depend>python3-yaml</exec_depend>
+  <!-- [수정 2026-12-05] 작업 지시 33: occupancy_cam 이 패키지 구역 초안을 찾음 -->
+  <exec_depend>ament_index_python</exec_depend>
   <test_depend>python3-pytest</test_depend>
   <export><build_type>ament_python</build_type></export>
 </package>

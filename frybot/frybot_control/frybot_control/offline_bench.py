@@ -152,6 +152,8 @@ class OfflineWorld(MockFleet, RestaurantIO):
         # 할 일 (시각, 종류 arrive·order·leave, 대본 줄 또는 visit id)
         self.todo = [(a[0], 'arrive', a) for a in scenario]
         self.plan_of = {}  # visit -> scenario row
+        # [수정 2026-12-05] 착석 확인(편집장 요청): 다음 자리 점유 관측 시각
+        self.cam_next = 0.0
         # 서비스 시간(초): 접수->착석, 주문->전달, 조리 완료->전달, 테이블
         # 회전(TABLE_AVAILABLE 의 turnaround), 접수 거절 수
         self.stats = dict(
@@ -191,8 +193,17 @@ class OfflineWorld(MockFleet, RestaurantIO):
             cb: 결과를 받을 콜백(FleetCore.submit_task 의 반환값).
             **kw: 임무 인자. task_type 은 FleetCore 의 type 으로 바꿔 넘김.
         """
-        kw['type'] = kw.pop('task_type')
-        cb(self.core.submit_task(**kw))
+        # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 관제가 거절(ValueError)하면
+        # central_control 과 같이 업무 모델에 돌려줌(전에는 예외가 벤치를
+        # 멈춤). kw 는 재요청에 다시 쓰므로 고치지 않음
+        args = dict(kw)
+        args['type'] = args.pop('task_type')
+        try:
+            tid = self.core.submit_task(**args)
+        except ValueError as e:
+            self.rest.on_task_rejected(dict(kw), str(e), cb)
+            return
+        cb(tid)
 
     def fleet_command(self, cmd, target, arg=''):
         """매장 -> 관제 명령.
@@ -205,7 +216,11 @@ class OfflineWorld(MockFleet, RestaurantIO):
         Returns:
             FleetCore.command 의 반환값((성공 여부, 메시지)).
         """
-        return self.core.command(cmd, target, arg)
+        ok, msg = self.core.command(cmd, target, arg)
+        # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 거절을 업무 모델에 돌려줌
+        if not ok:
+            self.rest.on_command_refused(cmd, str(target), str(arg), msg)
+        return ok, msg
 
     def persist(self, table, row):
         """DB 저장(모의에서는 하지 않음)."""
@@ -229,11 +244,25 @@ class OfflineWorld(MockFleet, RestaurantIO):
                     self.plan_of[vid] = a
             elif kind == 'order':
                 v = self.rest.visits[a]
-                self.rest.place_order(v['table'], self.plan_of[a][2])
+                # [수정 2026-12-05] 착석 확인(편집장 요청): 착석이 확인되기
+                # 전이면 손님은 1초 뒤 다시 주문(주문이 거절되어 사라지지 않게)
+                ok, _, _ = self.rest.place_order(v['table'], self.plan_of[a][2])
+                if not ok and self.rest.tables[v['table']]['state'] not in (
+                        'IN_USE', 'VACANT_CHECK') and v['state'] == 'SEATED':
+                    self.todo.append((t + 1.0, 'order', a))
             elif kind == 'leave':
                 self.rest.end_use(self.rest.visits[a]['table'], 'TABLET')
         self.move_robots()
         self.rest.tick(t)
+        # [수정 2026-12-05] 착석 확인(편집장 요청): 자리 점유 카메라 대역.
+        # 안내 도착(SEATED)한 방문의 테이블에 1초마다 '사람 있음'을 보냄
+        if t >= self.cam_next:
+            self.cam_next = t + 1.0
+            for v in self.rest.visits.values():
+                if v['state'] == 'SEATED':
+                    tb = self.rest.tables[v['table']]
+                    self.rest.on_table_occupancy(tb['id'], tb['seats'],
+                                                 v['party'])
         self.core.tick(t)
         # 임무 이벤트를 매장에 넘기고, 안내 도착이면 주문을, 마지막 음식
         # 전달이면 떠날 시각을 대본 값만큼 뒤에 예약함

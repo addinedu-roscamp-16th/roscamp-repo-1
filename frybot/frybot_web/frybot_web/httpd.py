@@ -5,6 +5,8 @@ import json
 import mimetypes
 import os
 import threading
+# [수정 2026-12-05] 작업 지시 29 Q-1: 처리 오류를 로그로 남김
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -73,7 +75,11 @@ def serve(port, static_dir, get_routes, post_routes, pages=None,
                         return self._send(200, body, ctype)
                 self._send(404, {'ok': False, 'message': 'not found'})
             # 처리 중 예외는 500 과 예외 메시지로 돌려줌
-            except Exception as e:  # noqa
+            # [수정 2026-12-05] 작업 지시 29 Q-1: HTTP 경계라 넓게 받음.
+            # get_routes 의 처리 함수(상태 조회·이력 읽기 등)가 무엇을 낼지
+            # 정해져 있지 않고, 놓치면 응답 없이 연결이 끊김. 로그를 남김
+            except Exception as e:  # noqa: BLE001
+                traceback.print_exc()
                 self._send(500, {'ok': False, 'message': str(e)})
 
         # POST: Content-Type·Origin·post_guard 검사를 통과하면 post_routes 로.
@@ -104,7 +110,11 @@ def serve(port, static_dir, get_routes, post_routes, pages=None,
                     return self._send(200, post_routes[u.path](body))
                 self._send(404, {'ok': False, 'message': 'not found'})
             # 처리 중 예외는 500 과 예외 메시지로 돌려줌
-            except Exception as e:  # noqa
+            # [수정 2026-12-05] 작업 지시 29 Q-1: HTTP 경계라 넓게 받음.
+            # 본문 JSON·Content-Length 오류(ValueError) 말고도 post_routes 의
+            # 처리 함수(서비스 호출)가 낼 예외가 정해져 있지 않음. 로그를 남김
+            except Exception as e:  # noqa: BLE001
+                traceback.print_exc()
                 self._send(500, {'ok': False, 'message': str(e)})
 
         # 요청마다 찍히는 기본 접근 로그를 끔

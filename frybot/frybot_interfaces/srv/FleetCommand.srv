@@ -7,6 +7,26 @@
 #   ESTOP (robot / note)   RESUME (robot)   RETRY_TASK | REASSIGN | CANCEL_TASK (task id)
 #   SET_SCHEDULER | SET_PLANNER (name)   SET_STANDBY (on | off)   MOVE_TO_VERTEX (robot / roadmap node)
 #   GO_HOME (robot, or ALL = every connected robot): idle robots drive to their home node; busy or stopped ones are skipped
+# [수정 2026-12-05] 작업 지시 28 6번: 전체 비상 정지(필드는 그대로, target 값 ALL 추가)
+#   ESTOP (ALL / note): 모든 로봇 정지 + 진행 중 조리 팔 작업 취소, 조리는 SUSPENDED(E_STOP), 해제 전까지 새 조리 공정 없음
+#   RESUME (ALL): 멈춘 로봇을 모두 풀고 전체 정지로 보류한 조리를 이어서 함(아래 작업 지시 31·32 로 정정)
+# [수정 2026-12-05] 작업 지시 31 R05-03·04: 위 RESUME (ALL) 정정. 이번 ESTOP ALL 이 새로 세운 로봇만 풀고
+#   그때 E_STOP 으로 보류한 임무만 재개. 그 전에 개별 ESTOP·PAUSE 이던 로봇, 전체 정지 중 개별 ESTOP 한 로봇,
+#   다른 사유(NO_PROGRESS 등)로 보류된 임무는 그대로 두고 message 에 "유지 N대(...)", "보류 유지 N건(...)" 으로 알림.
+#   전체 정지 중 개별 RESUME (robot)·RETRY_TASK 는 ok = false "전체 정지 중: 전체 재개(RESUME ALL)를 먼저 하세요."
+# [수정 2026-12-05] 작업 지시 32 R05-05~07: RESUME (ALL) 은 조리를 자동 재개하지 않음. 전체 정지로 보류된 COOK 은
+#   SUSPENDED(E_STOP)·잡은 팔·웍·받는 곳 칸을 그대로 두고 message 에 "조리 보류 유지 N건(확인 뒤 RETRY_TASK: ...)".
+#   사람이 팔 자세·주걱·접시를 확인한 뒤 RETRY_TASK(멈춘 공정부터, 정지 중 성공한 공정은 건너뜀) 또는 CANCEL_TASK.
+#   그 팔 작업의 정지 결과가 아직 없으면 RETRY_TASK 는 ok = false "팔 정지 결과 대기 중: ..."(최대 10초 뒤 받음)
+# [수정 2026-12-05] 작업 지시 28 10.3: 안내 테이블 바꾸기(Central Control 이 자리 점유 재확인에서 보냄)
+#   SET_GUIDE_TABLE (GUIDE 임무 id / 새 테이블 번호): 손님을 만나기 전(AT_START 전)에만.
+#     지금 가는 입구 경로는 그대로, 테이블로 안내하는 단계의 목적지만 바꾸고 TaskEvent RETABLED 를 냄
+# [수정 2026-12-05] 작업 지시 35 C: 조리 팔 대기 자세 복귀
+#   ARM_RECOVER (cook_arm_a | cook_arm_b | ALL / note): 그 팔에 ArmJob RECOVER(지금 자세에서 기본 자세로 속도 20 곧게,
+#     오른팔은 그리퍼를 먼저 엶)를 보냄. ALL 은 오른팔(cook_arm_a) 먼저, 성공 결과 뒤 웍 팔(cook_arm_b), 실패하면 나머지 건너뜀.
+#     팔이 작업 중이거나 그 팔을 잡은 COOK 이 IN_PROGRESS 면, 전체 정지 중이면, 이미 복귀 중이면 ok = false.
+#     보류된 COOK 은 복귀 뒤에도 보류 그대로(자동 재개 없음). 복귀 중인 팔의 COOK RETRY_TASK 는 ok = false "조리 팔 복귀 중".
+#     결과는 /fms/state cooking.recover 와 기록 ARM_RECOVER. 두 팔·웍 간섭 검사 없음(실기기 확인 필요)
 # Failure: ok = false and message says why.
 # command: 명령 이름(위 목록)
 string command

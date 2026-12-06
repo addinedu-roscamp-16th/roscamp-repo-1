@@ -60,6 +60,7 @@ def test_cancel_cook_cancels_running_arm_job_and_keeps_arms():
     core, io = _core()
     tid = core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
     core.tick(1.0)
+    # [수정 2026-12-04] 정정 3: 셀 공정의 첫 작업은 웍 팔 STIR_FRY(웍질 1)
     assert io.jobs == [('cook_arm_b', 'STIR_FRY')]
     ok, msg = core.command('CANCEL_TASK', tid)
     assert ok, msg
@@ -92,10 +93,12 @@ def test_cook_arm_job_times_out_to_suspended():
     """F7: 조리 팔 작업 결과가 오지 않으면 제한 시간 뒤 보류·취소."""
     core, io = _core()
     tid = core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
-    core.tick(1.0)
-    core.on_arm_result('cook_arm_b', tid, True, 'OK')
     core.tick(1.1)
-    assert io.jobs[-1] == ('cook_cell', 'STIR_ASSIST')    # duration 0
+    # [수정 2026-12-04] 정정 3: 웍질 1 뒤 셀 STIR_ASSIST(젓기 45 s, duration 0)
+    # 가 120 s 안에 끝나지 않으면 보류
+    core.on_arm_result('cook_arm_b', tid, True, 'OK')
+    core.tick(1.2)
+    assert io.jobs[-1] == ('cook_cell', 'STIR_ASSIST')     # duration 0
     core.tick(30.0)
     assert core.tasks[tid].state == 'IN_PROGRESS'
     core.tick(400.0)

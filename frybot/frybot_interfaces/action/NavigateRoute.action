@@ -23,6 +23,18 @@ int32 reached_index
 #         20초) 동안 위치·방향이 거의 바뀌지 않음(허가·관제·위치 추정·손님
 #         대기는 제외). 관제는 다시 시도하지 않고 임무를 보류(SUSPENDED)함
 #         REJECTED is not sent by the robot: the Task Manager uses it when the robot refuses the goal.
+# [수정 2026-12-05] 작업 지시 28 10.2 5번: DOCK_BLOCKED 추가. 도킹 중 라이다 정지·스캔 끊김으로
+#         섰는데 도크 자세까지 dock_arrive_tol(기본 0.04 m) 넘게 남음. 관제는 NAV2_FAILED 와
+#         같이 route_retries 번 다시 시도한 뒤 보류. 남은 거리가 그 이하면 지금처럼 도착(OK)
+#         E_STOP 결과: 관제는 정지가 풀린 로봇의 E_STOP(해제 직후 옛 정지 목록)을 재시도
+#         횟수 없이 다시 계획함(작업 지시 28 7번)
+#         ARM_BUSY, ARM_* (serving arm fold failed before moving) are also sent by the robot.
+# [수정 2026-12-05] 작업 지시 30 R05-01: DOCK_NO_ENTRY 추가. 도크로 끝나는 한 노드
+#         경로(route = [도크])를 받았는데 도크에서 dock_arrive_tol 넘게 떨어져 있음.
+#         로봇은 움직이지 않고 돌려줌(그 경로로는 도킹이 아닌 일반 구간이 됨). 관제는
+#         DOCK_BLOCKED 와 같이 도크 앞 노드부터 다시 계획해 route_retries 번 재시도 뒤 보류.
+#         도크 근처에서 끝난 실패(DOCK_BLOCKED·REJECTED·FMS_RESTART·E_STOP)의 재시도
+#         경로도 관제가 도크 앞 노드에서 시작함(작업 지시 30)
 string reason
 ---
 # 피드백: 경로 수락, 노드 도착, 손님 대기 때 보냄. 관제는 plan_version,

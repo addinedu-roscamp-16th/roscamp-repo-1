@@ -16,5 +16,7 @@
   <!-- [수정 2026-11-23] 작업 지시 18: ceiling_view·ceiling_locator 가 씀 -->
   <exec_depend>python3-opencv</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
+  <!-- [수정 2026-12-05] 작업 지시 29 11.2 C-6: 시험이 import 하는데 선언이 없던 것 -->
+  <test_depend>python3-pytest</test_depend>
   <export><build_type>ament_python</build_type></export>
 </package>

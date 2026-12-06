@@ -92,6 +92,10 @@ def _driver(path: str) -> 'sad.ServingArmDriver':
     d.lock = threading.Lock()
     d.speed, d.tol, d.move_timeout = 60, 3.0, 2.0
     d.q_deg, d.q_t = None, 0.0
+    # [수정 2026-12-05] 작업 지시 28 10.2 4번: 생존 신호 감시(받은 적 없음 =
+    # 막지 않음)
+    from frybot_mobile.fms_watch import FmsWatch
+    d.fms = FmsWatch(3.0, ['pinky1'])
     return d
 
 
@@ -236,3 +240,60 @@ def test_bad_home_rejected(tmp_path, bad):
     """home 이 6개가 아니거나 한계 밖이면 ValueError."""
     with pytest.raises(ValueError):
         sad.load_home(_write(tmp_path, YAML + bad))
+
+
+# [수정 2026-12-05] 작업 지시 28 10.2 3·4번: 동시 목표 거절, 생존 신호 감시
+class SlowArm(FakeArm):
+    """send_angles 를 받아도 움직이지 않는 가짜 팔(이동 중 상태 유지)."""
+
+    def send_angles(self, q: list[float], speed: int) -> None:
+        self.calls.append(('angles', list(q), speed))
+
+
+def _guarded(tmp_path, timeout: float = 0.3):
+    """생존 신호 감시·작업 잠금을 채운 구동부(pinky1)."""
+    from frybot_mobile.fms_watch import FmsWatch
+    d = _driver(_write(tmp_path, YAML))
+    d.mc = SlowArm()
+    d.busy = threading.Lock()
+    d.fms = FmsWatch(timeout, ['pinky1'])
+    d.fms_warned = False
+    log = type('Log', (), {'warn': lambda self, msg: None})()
+    d.get_logger = lambda: log
+    return d
+
+
+def test_second_goal_rejected_at_accept(tmp_path):
+    """3번: 수락 단계에서 잠금을 잡아 두 번째 목표는 거절."""
+    from rclpy.action import GoalResponse
+    d = _guarded(tmp_path)
+    g = type('Goal', (), {'job': 'LOAD', 'task_id': 'S1'})()
+    assert d._goal(g) == GoalResponse.ACCEPT
+    assert d._goal(g) == GoalResponse.REJECT
+
+
+def test_fms_lost_stops_move(tmp_path):
+    """4번: 한 번 받은 뒤 끊기면(mobile_controller 가 죽어도) 팔이 섬."""
+    d = _guarded(tmp_path, timeout=0.3)
+    d.fms.beat([])
+    reason = d._run(FakeGoal(), 'LOAD')
+    assert reason == 'FMS_LOST'
+    assert d.mc.calls[-1] == ('stop',)
+
+
+def test_estop_list_stops_move(tmp_path):
+    """4번: 정지 목록에 자기 robot_id 가 있으면 섬(E_STOP)."""
+    d = _guarded(tmp_path, timeout=10.0)
+    d.fms.beat([])
+    threading.Timer(0.2, lambda: d.fms.beat(['pinky1'])).start()
+    reason = d._run(FakeGoal(), 'LOAD')
+    assert reason == 'E_STOP'
+    assert d.mc.calls[-1] == ('stop',)
+
+
+def test_other_robot_estop_ignored(tmp_path):
+    """4번: 다른 로봇만 정지 목록에 있으면 계속(가짜 팔이 안 닿아 시간 초과)."""
+    d = _guarded(tmp_path, timeout=10.0)
+    d.move_timeout = 0.5
+    d.fms.beat(['pinky2'])
+    assert d._run(FakeGoal(), 'LOAD') == 'ARM_TIMEOUT'

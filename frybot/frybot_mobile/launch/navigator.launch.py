@@ -37,7 +37,9 @@ def setup(context):
         ValueError: initial_pose 를 시뮬(mode:=sim)에서 주었거나 유한한
             숫자 세 개가 아닐 때(숫자가 아니면 float() 의 ValueError).
     """
-    g = lambda k: LC(k).perform(context)
+    # [수정 2026-12-05] 작업 지시 29 Q-6: E731 lambda 대입 → def
+    def g(k):
+        return LC(k).perform(context)
     real = g('mode') == 'real'  # real: 실기기, 그 밖: 시뮬
     if real and not os.path.isfile(g('map')):
         raise RuntimeError('mode:=real needs map:=<store map yaml> (ros2 run frybot_control export_map <dir>)')

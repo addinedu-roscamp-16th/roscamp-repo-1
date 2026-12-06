@@ -20,6 +20,9 @@ STATE = {            # variable: (code, Korean meaning)
     'CHARGING':       ('STA_007', '충전 중'),
     'HOLDING':        ('STA_008', '동작 보류 중'),
     'FAULT_HANDLING': ('STA_009', '이상 대응 중'),
+    # [수정 2026-12-05] 작업 지시 29 Q-4: 아래 둘은 Confluence State
+    # Diagram V1.0(13697058, 조치·사용 제한)에 정의돼 있으나 아직 이
+    # 상태를 내는 코드가 없음(정의만 있음)
     'RECOVERY_CHECK': ('STA_010', '복구 점검 중'),
     'OUT_OF_SERVICE': ('STA_011', '운용 제외'),
     'OFFLINE':        ('STA_012', '연결 두절'),
@@ -33,6 +36,9 @@ ERROR = {
     'SENSOR_ERROR':        ('ERR_002', '센서 이상'),
     'DRIVE_ERROR':         ('ERR_003', '주행 구동 이상'),
     'ARM_ERROR':           ('ERR_004', '팔 구동 이상'),
+    # [수정 2026-12-05] 작업 지시 29 Q-4: ERR_005~007 은 Confluence State
+    # Diagram V1.0(13697058) 오류 표에 정의돼 있으나 아직 보고하는 코드가
+    # 없음(정의만 있음)
     'GRIPPER_ERROR':       ('ERR_005', '말단 장치 이상'),
     'CHARGING_ERROR':      ('ERR_006', '충전 이상'),
     'BATTERY_ERROR':       ('ERR_007', '배터리 이상'),

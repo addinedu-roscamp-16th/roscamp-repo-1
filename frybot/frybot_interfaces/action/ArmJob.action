@@ -23,7 +23,14 @@ string arm_id
 #   셀 모드에서 cook_arm_b 의 STIR_FRY 는 wok_toss 웍질 궤적(기본
 #   two_pose, 두 자세 0.6초 왕복)의 키프레임으로 보냄([수정 2026-12-01] 작업
 # 지시 24 C: 주석 정정)
-string job             # HOME REST LOAD UNLOAD COLLECT_DISHES RETURN_DISHES LOAD_BASKET DROP_IN_FRYER LIFT_DRAIN PLATE PLACE_HANDOFF TO_WOK ADD_SAUCE ADD_INGREDIENTS STIR_FRY STIR_ASSIST FETCH_BOWL POUR WOK_HOLD
+# [수정 2026-12-04] 정정 3(정정 1 의 셀 STIR_FRY 묶음 폐기): 관제의 볶음밥
+#   셀 공정은 cook_arm_b STIR_FRY(웍질 1) → 셀 STIR_ASSIST(젓기) →
+#   cook_arm_b STIR_FRY(웍질 2) → 셀 PLATE → 셀 PLACE_HANDOFF. 셀
+#   STIR_ASSIST 는 Master 가 자세 파일 cell_timelines 의 시각대로 오른팔
+#   STIR_ASSIST(잡기·젓기)와 웍 팔 WOK_HOLD 를 겹쳐 보냄
+# [수정 2026-12-05] 작업 지시 35 C: RECOVER(조리 팔, 관제 ARM_RECOVER). 자세 파일의 작업이 아니라
+#   구동부가 지금 자세에서 base 로 속도 20 곧게 감(그리퍼가 있으면 먼저 엶, 제한 30초). 취소·정지 목록·FMS_LOST 로 멈춤
+string job             # HOME REST LOAD UNLOAD COLLECT_DISHES RETURN_DISHES LOAD_BASKET DROP_IN_FRYER LIFT_DRAIN PLATE PLACE_HANDOFF TO_WOK ADD_SAUCE ADD_INGREDIENTS STIR_FRY STIR_ASSIST FETCH_BOWL POUR WOK_HOLD RECOVER
 # duration: 관제가 계획한 작업 시간(초). 대역(serving_arm_sim,
 #   arm_controller)은 이 시간(최소 0.2초) 동안 진행함. serving_arm_driver
 #   는 쓰지 않고, cook_arm_driver 는 hold·repeat 작업에만 씀. 키프레임
