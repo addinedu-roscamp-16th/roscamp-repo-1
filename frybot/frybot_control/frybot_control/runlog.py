@@ -69,5 +69,7 @@ def _commit():
         return subprocess.check_output(['git', 'rev-parse', '--short', 'HEAD'], cwd=os.path.dirname(__file__),
                                        stderr=subprocess.DEVNULL, timeout=2).decode().strip()
     # git 이 없거나 저장소 밖(설치본)이거나 2초 안에 끝나지 않으면
-    except Exception:
+    # [수정 2026-12-05] 작업 지시 29 Q-1: git 없음(FileNotFoundError =
+    # OSError), 저장소 밖(CalledProcessError), 2초 초과(TimeoutExpired)
+    except (OSError, subprocess.SubprocessError):
         return 'uncommitted'

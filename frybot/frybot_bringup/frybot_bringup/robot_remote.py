@@ -109,7 +109,9 @@ def load_registry(path=''):
             raise ValueError(f'{path}: robot {rid} has no host')
         out[rid] = cfg
     # 이름 안의 숫자로 정렬(pinky10 이 pinky2 뒤로 가게)
-    number = lambda rid: int(''.join(c for c in rid if c.isdigit()) or 0)
+    # [수정 2026-12-05] 작업 지시 29 Q-6: E731 lambda 대입 → def
+    def number(rid):
+        return int(''.join(c for c in rid if c.isdigit()) or 0)
     return dict(sorted(out.items(), key=lambda kv: number(kv[0])))
 
 
@@ -287,7 +289,10 @@ def stop_script():
     Returns:
         셸 문자열.
     """
-    kill = lambda sig: ' ; '.join(f'pkill -{sig} -f {shlex.quote(p)}' for p in STACK)
+    # [수정 2026-12-05] 작업 지시 29 Q-6: E731 lambda 대입 → def
+    def kill(sig):
+        return ' ; '.join(f'pkill -{sig} -f {shlex.quote(p)}'
+                          for p in STACK)
     busy = ' || '.join(f'pgrep -f {shlex.quote(p)} >/dev/null' for p in STACK)
     return f'if {busy}; then {kill("INT")}; sleep 4; {kill("9")}; sleep 1; echo "stopped the old robot stack"; fi; true'
 

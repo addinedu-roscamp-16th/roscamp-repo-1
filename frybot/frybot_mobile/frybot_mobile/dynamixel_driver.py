@@ -130,7 +130,10 @@ class DynamixelDriver:
             try: 
                 self.packetHandler.reboot(self.portHandler, dxl_id)
                 time.sleep(0.5)
-            except Exception as e:
+            # [수정 2026-12-05] 작업 지시 29 Q-1: reboot 은 통신 결과를 값으로
+            # 돌려주고, 직렬 포트 쓰기 오류만 pyserial SerialException
+            # (OSError 의 하위)으로 냄. 실기기 확인 필요
+            except OSError as e:
                 print(f"Warning: Could not reboot motor {dxl_id}. Error: {e}")
 
             # 운영 모드 1 = 속도 제어

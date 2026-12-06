@@ -34,19 +34,44 @@ class Store:
         self.c = sqlite3.connect(path, check_same_thread=False)
         self.lock = threading.Lock()
         self.c.executescript(SCHEMA)
+        # [수정 2026-12-05] 작업 지시 29 11.2 C-7(T-94): 표 -> 기본 키 열
+        self.pk = {t: next((r[1] for r in self.c.execute(
+            f'PRAGMA table_info({t})') if r[5]), None)
+            for (t,) in self.c.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
 
-    def upsert(self, table, row):
-        """한 행을 넣거나 같은 기본 키의 행을 바꾼다(INSERT OR REPLACE).
+    # [수정 2026-12-05] 작업 지시 29 11.2 C-7(T-94): INSERT OR REPLACE 는
+    # 부분 유니크 인덱스(uk_visit_active_table) 위반 때도 충돌한 기존 행을
+    # 지우고 넣었음. 기본 키 충돌만 갱신하고 다른 유니크 위반은 오류로 냄
+    def upsert(self, table: str, row: dict) -> None:
+        """한 행을 넣거나 같은 기본 키의 행을 바꾼다.
 
+        기본 키가 같으면 준 열만 갱신하고(ON CONFLICT(기본 키) DO UPDATE),
+        다른 유니크 인덱스를 어기면 기존 행을 그대로 두고 오류를 낸다.
         표·열 이름은 SQL 에 그대로 들어가므로 코드 안의 고정 이름만 넘긴다.
 
         Args:
             table: 표 이름(SCHEMA 의 표).
             row: 열 이름 -> 값.
+
+        Raises:
+            sqlite3.IntegrityError: 기본 키가 아닌 유니크 인덱스를 어겼을 때
+                (이 행은 저장되지 않고 기존 행은 남음).
         """
         cols = ','.join(row)
+        sql = (f'INSERT INTO {table}({cols}) '
+               f'VALUES({",".join("?" * len(row))})')
+        pk = self.pk.get(table)
+        if pk in row:
+            sets = ','.join(f'{c}=excluded.{c}' for c in row if c != pk)
+            sql += (f' ON CONFLICT({pk}) DO UPDATE SET {sets}' if sets
+                    else f' ON CONFLICT({pk}) DO NOTHING')
         with self.lock:
-            self.c.execute(f'INSERT OR REPLACE INTO {table}({cols}) VALUES({",".join("?" * len(row))})', list(row.values()))
+            try:
+                self.c.execute(sql, list(row.values()))
+            except sqlite3.IntegrityError:
+                self.c.rollback()
+                raise
             self.c.commit()
 
     def event(self, t, event, detail):

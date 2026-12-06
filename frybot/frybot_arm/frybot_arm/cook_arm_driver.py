@@ -13,6 +13,13 @@ arm_controller(대역)와 같은 인터페이스로 떠서 대신 씁니다.
 쓰지 않음). 지금 값은 자리 표시(J1 좌우 흔들기)입니다. 구역에 없는 작업은
 NO_POSE, 제시간에 못 닿으면 ARM_TIMEOUT, 팔이 응답하지 않으면 ARM_OFFLINE,
 취소가 오면 그 자리에 세우고 CANCELED.
+[수정 2026-12-04] 팀 동작 JSON 의 시간 구간(motion·windows)을 적은 작업은
+궤적 재생: 시작 자세로 천천히 간 뒤 팀 재생기(lead 방식)처럼 hz 번/초
+'lead 초 앞 자세'를 send_angles 로 흘려 보내고 그리퍼 명령을 그 시각에
+냅니다. 작업은 job@구간/메뉴 → job/메뉴 → job@구간 → job 순서로 찾습니다.
+
+[수정 2026-12-05] 작업 지시 35 C: 작업 RECOVER(자세 파일에 없어도 받음)는
+그리퍼를 연 뒤(있으면) base 자세로 속도 20 으로 돌아갑니다.
 
 backend:=fake 는 pymycobot 없이 명령을 기록하고 fake_move_sec 뒤에 닿은
 것으로 칩니다(PC 확인용). 팔 Pi 에는 frybot_interfaces 와 frybot_arm 만
@@ -31,22 +38,64 @@ from rclpy.action import ActionServer
 from rclpy.action import CancelResponse
 from rclpy.action import GoalResponse
 from rclpy.action.server import ServerGoalHandle
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 import yaml
 
+from frybot_arm import team_motion
 from frybot_arm.arm_motion import JOINTS
 from frybot_arm.arm_motion import cook_status_state
+from frybot_arm.fms_watch import FmsWatch
 from frybot_interfaces.action import ArmJob
 from frybot_interfaces.msg import ArmStatus
+from frybot_interfaces.msg import FleetHeartbeat
 
 # pymycobot MyCobot280 명령 한계(도). 출처:
 # docs/2026-11-20_SERVING_ARM_REST_POSE.md 1절(pymycobot 3.9.2)
 LIMITS_DEG = ((-168, 168), (-135, 135), (-150, 150), (-145, 145),
               (-165, 165), (-180, 180))
 GRIPPER_MIN, GRIPPER_MAX = 0, 100
+# [수정 2026-12-04] 궤적 재생: 시작 자세로 갈 때의 속도(팀 재생기와 같음)와
+# 피드백 간격(초)
+TRAJ_START_SPEED = 20
+_TRAJ_FB_SEC = 0.2
+# [수정 2026-12-05] 작업 지시 35 C: 대기 자세 복귀 작업. 그리퍼가 있으면 연
+# 뒤 base 자세로 저속(2026-12-05 수동 복귀와 같은 속도 20) 이동. 중간 자세
+# 에서 base 로 가는 직선 이동의 두 팔·웍 간섭은 검증되지 않음(실기기 확인
+# 필요). 이동 제한 시간은 move_timeout 과 RECOVER_TIMEOUT 중 큰 값
+RECOVER_JOB = 'RECOVER'
+RECOVER_SPEED = 20
+RECOVER_TIMEOUT = 30.0
+
+
+# [수정 2026-12-04] 신규: 구동부와 Master 가 같은 순서로 작업을 찾음
+def find_spec(jobs: dict, job: str, phase: str = '', menu: str = ''):
+    """작업 값을 찾는다: job@phase/menu → job/menu → job@phase → job.
+
+    Args:
+        jobs: load_arm_config() 의 jobs.
+        job: 작업 이름.
+        phase: 구간 이름(params_json 의 phase).
+        menu: 메뉴(params_json 의 menu).
+
+    Returns:
+        작업 값 dict 또는 None.
+    """
+    keys = []
+    if phase and menu:
+        keys.append(f'{job}@{phase}/{menu}')
+    if menu:
+        keys.append(f'{job}/{menu}')
+    if phase:
+        keys.append(f'{job}@{phase}')
+    keys.append(job)
+    for k in keys:
+        if k in jobs:
+            return jobs[k]
+    return None
 
 
 # [수정 2026-12-01] 작업 지시 24 C: 주석 정정: Returns 에서
@@ -60,8 +109,9 @@ def load_arm_config(path: str, arm_id: str) -> dict:
 
     Returns:
         dict: role, gripper(bool), base,
-        jobs(작업 → {'steps', 'repeat', 'hold'}), speed, tolerance_deg,
-        move_timeout.
+        jobs(작업 → {'steps', 'repeat', 'hold', 'traj'}), speed,
+        tolerance_deg, move_timeout. traj 는 궤적 재생 작업의
+        team_motion.Segment(아니면 None). [수정 2026-12-04] traj 추가
 
     Raises:
         OSError: 파일을 읽지 못할 때.
@@ -99,15 +149,48 @@ def load_arm_config(path: str, arm_id: str) -> dict:
             return ('gripper', v)
         return ('pose', pose(name, s))
 
+    # [수정 2026-12-04] 팀 동작 JSON: 최상위 motions(이름 → config 기준
+    # 경로)와 팔의 motion_robot(팀 로봇 이름)으로 그 팔의 궤적을 고름
+    tracks = {}
+
+    def traj(name, spec):
+        mname = spec['motion']
+        rel = (data.get('motions') or {}).get(mname)
+        if not rel:
+            raise ValueError(f'{name}: motions 에 {mname!r} 이 없습니다')
+        if mname not in tracks:
+            mpath = rel if os.path.isabs(rel) else os.path.join(
+                os.path.dirname(os.path.abspath(path)), rel)
+            tracks[mname] = team_motion.load_tracks(mpath)
+        robot = spec.get('robot') or a.get('motion_robot')
+        if robot not in tracks[mname]:
+            raise ValueError(f'{name}: {mname} 에 로봇 {robot!r} 이 없습니다'
+                             f' (있는 로봇: {sorted(tracks[mname])})')
+        seg = team_motion.cut(tracks[mname][robot], spec.get('windows')
+                              or [], float(spec.get('join_tol_deg',
+                                                    team_motion.JOIN_TOL_DEG)))
+        for k in ('speed', 'lead', 'hz'):
+            if k in spec:
+                seg.hint[k] = spec[k]
+        for i, q in enumerate(seg.angles):
+            pose(f'{name}@{seg.times[i]:.2f}s', [round(v, 2) for v in q])
+        for _, v in seg.grips:
+            step(name, {'gripper': v})
+        return seg
+
     jobs = {}
     for job, val in (a.get('jobs') or {}).items():
         spec = val if isinstance(val, dict) else {'steps': val}
         steps = [step(f'{arm_id}.{job}[{i}]', s)
                  for i, s in enumerate(spec.get('steps') or [])]
         jobs[job] = {'steps': steps, 'repeat': bool(spec.get('repeat')),
-                     'hold': bool(spec.get('hold'))}
+                     'hold': bool(spec.get('hold')),
+                     'traj': (traj(f'{arm_id}.{job}', spec)
+                              if spec.get('motion') else None)}
     return {'role': str(a.get('role', arm_id)),
             'gripper': bool(a.get('gripper', False)),
+            # [수정 2026-12-05] 작업 지시 35 C: RECOVER 가 여는 값
+            'gripper_open': grip_open,
             'base': pose(f'{arm_id}.base', a.get('base', [0] * 6)),
             'jobs': jobs, 'speed': int(data.get('speed', 40)),
             'tolerance_deg': float(data.get('tolerance_deg', 3.0)),
@@ -168,6 +251,23 @@ class FakeBackend:
         """그리퍼 값(기록만)."""
         self.log.append(('gripper', value, speed))
 
+    # [수정 2026-12-04] 궤적 재생용: 흘려 보내기·fresh mode(기록만)
+    def stream_angles(self, target, speed: int) -> None:
+        """궤적 재생 중 목표 자세(기다리지 않음)."""
+        with self._lock:
+            self._from, self._to = self._now(), list(target)
+            self._t0 = time.time()
+        self.log.append(('stream', list(target), speed))
+
+    def get_fresh_mode(self) -> int:
+        """지금 fresh mode(가짜: 마지막으로 정한 값, 처음 0)."""
+        return getattr(self, '_fresh', 0)
+
+    def set_fresh_mode(self, mode: int) -> None:
+        """Fresh mode 를 정한다(기록만)."""
+        self._fresh = mode
+        self.log.append(('fresh_mode', mode))
+
 
 class MyCobotBackend:
     """pymycobot MyCobot280 을 그대로 감싼 실물 백엔드."""
@@ -204,6 +304,29 @@ class MyCobotBackend:
         """그리퍼 값."""
         self.mc.set_gripper_value(value, speed)
 
+    # [수정 2026-12-04] 궤적 재생용(팀 robot_link/agent.py send_fast 참고).
+    # send_angles 는 닿을 때까지 돌아오지 않을 수 있어(jetcobot1 약 1.6초)
+    # _async=True 로 보내고, 그 인자가 없는 판이면 그냥 보냄(실기기 확인 필요)
+    def stream_angles(self, target, speed: int) -> None:
+        """궤적 재생 중 목표 자세(기다리지 않음)."""
+        if not getattr(self, '_no_async', False):
+            try:
+                self.mc.send_angles(list(target), speed, _async=True)
+                return
+            except TypeError as e:
+                if '_async' not in str(e):
+                    raise
+                self._no_async = True
+        self.mc.send_angles(list(target), speed)
+
+    def get_fresh_mode(self):
+        """지금 fresh mode(1: 새 명령으로 바로 바꿈, 0: 줄 세움)."""
+        return self.mc.get_fresh_mode()
+
+    def set_fresh_mode(self, mode: int) -> None:
+        """Fresh mode 를 정한다."""
+        self.mc.set_fresh_mode(mode)
+
 
 class JobRunner:
     """작업 하나를 자세 목록대로 실행한다(ROS 없이 시험 가능)."""
@@ -220,15 +343,13 @@ class JobRunner:
         self.cfg = cfg
         self.lock = lock or threading.Lock()
 
-    def spec(self, job: str, phase: str = ''):
-        """작업의 자세 목록. job@phase 를 먼저 찾고 없으면 job."""
-        jobs = self.cfg['jobs']
-        if phase and f'{job}@{phase}' in jobs:
-            return jobs[f'{job}@{phase}']
-        return jobs.get(job)
+    # [수정 2026-12-04] menu 추가(find_spec 순서로 찾음)
+    def spec(self, job: str, phase: str = '', menu: str = ''):
+        """작업 값. job@phase/menu → job/menu → job@phase → job."""
+        return find_spec(self.cfg['jobs'], job, phase, menu)
 
     def run(self, job: str, phase: str, duration: float, canceled,
-            feedback=None) -> str:
+            feedback=None, menu: str = '') -> str:
         """작업을 실행하고 결과 사유를 돌려준다.
 
         Args:
@@ -237,13 +358,19 @@ class JobRunner:
             duration: 목표 시간(초). hold·repeat 작업에만 씀.
             canceled: 취소 요청 여부를 돌려주는 함수.
             feedback: (단계 이름, 진행률) 을 받는 함수.
+            menu: 메뉴(params_json 의 menu). [수정 2026-12-04] 추가
 
         Returns:
             'OK', 'CANCELED', 'NO_POSE', 'ARM_OFFLINE', 'ARM_TIMEOUT'.
         """
-        spec = self.spec(job, phase)
         fb = feedback or (lambda *_: None)
-        if spec is None or (not spec['steps'] and not spec['hold']):
+        # [수정 2026-12-05] 작업 지시 35 C: 대기 자세 복귀(자세 파일과 무관)
+        if job == RECOVER_JOB:
+            return self._recover(canceled, fb)
+        spec = self.spec(job, phase, menu)
+        # [수정 2026-12-04] 궤적 재생 작업도 받음
+        if spec is None or (not spec['steps'] and not spec['hold']
+                            and spec.get('traj') is None):
             return 'NO_POSE'
         with self.lock:
             q = self.b.get_angles()
@@ -260,6 +387,9 @@ class JobRunner:
             return 'OK'
         with self.lock:
             self.b.power_on()
+        # [수정 2026-12-04] 팀 동작 구간 재생
+        if spec.get('traj') is not None:
+            return self._play(spec['traj'], canceled, fb)
         steps = spec['steps']
         t0 = time.time()
         rounds = 0
@@ -286,10 +416,17 @@ class JobRunner:
                 return reason
         return 'OK'
 
-    def _move(self, target, canceled) -> str:
+    # [수정 2026-12-04] speed 인자 추가(궤적 시작 자세로 갈 때 천천히)
+    def _move(self, target, canceled, speed: int | None = None) -> str:
         """자세 하나로 이동하고 닿기·취소·시간 초과를 기다린다."""
         with self.lock:
-            self.b.send_angles(target, self.cfg['speed'])
+            self.b.send_angles(target, speed or self.cfg['speed'])
+        return self._wait(target, canceled)
+
+    # [수정 2026-12-05] 작업 지시 35 C: timeout 인자(RECOVER 가 더 길게 씀)
+    def _wait(self, target, canceled, timeout: float | None = None) -> str:
+        """[수정 2026-12-04] _move 에서 나눔: 닿기·취소·시간 초과 대기."""
+        limit = self.cfg['move_timeout'] if timeout is None else timeout
         t0 = time.time()
         tol = self.cfg['tolerance_deg']
         while True:
@@ -301,15 +438,129 @@ class JobRunner:
             if a and max(abs(x - y) for x, y in zip(a, target,
                                                     strict=True)) < tol:
                 return 'OK'
-            if time.time() - t0 > self.cfg['move_timeout']:
+            if time.time() - t0 > limit:
                 self._halt()
                 return 'ARM_TIMEOUT'
             time.sleep(0.05)
+
+    # [수정 2026-12-05] 작업 지시 35 C: 신규
+    def _recover(self, canceled, fb) -> str:
+        """그리퍼를 열고(있으면) base 자세로 천천히 돌아간다.
+
+        Args:
+            canceled: 멈춤 요청 여부를 돌려주는 함수(취소·관제 정지).
+            fb: (단계 이름, 진행률) 을 받는 함수.
+
+        Returns:
+            'OK', 'CANCELED', 'ARM_TIMEOUT', 'ARM_OFFLINE'.
+        """
+        with self.lock:
+            q = self.b.get_angles()
+        if q is None:
+            return 'ARM_OFFLINE'
+        if canceled():
+            return 'CANCELED'
+        with self.lock:
+            self.b.power_on()
+        if self.cfg['gripper']:
+            fb('gripper_open', 0.1)
+            with self.lock:
+                self.b.set_gripper_value(self.cfg['gripper_open'],
+                                         self.cfg['speed'])
+        fb('to_base', 0.2)
+        with self.lock:
+            self.b.send_angles(self.cfg['base'], RECOVER_SPEED)
+        reason = self._wait(self.cfg['base'], canceled,
+                            max(self.cfg['move_timeout'], RECOVER_TIMEOUT))
+        if reason == 'OK':
+            fb('to_base', 1.0)
+        return reason
 
     def _halt(self) -> None:
         """팔을 그 자리에 세운다."""
         with self.lock:
             self.b.stop()
+
+    # [수정 2026-12-04] 신규: 팀 동작 구간 재생(팀 재생기 lead 방식)
+    def _play(self, seg, canceled, fb) -> str:
+        """궤적 구간을 재생한다.
+
+        1) 그리퍼 시작 값(grip0)을 맞추고, 2) 시작 자세가 tolerance 밖이면
+        TRAJ_START_SPEED 로 가서 닿을 때까지 기다린 뒤, 3) fresh mode 1 에서
+        hz 번/초 '(지금 + lead) 초의 자세'를 stream_angles 로 보내고 그리퍼
+        명령은 그 시각(앞당기지 않음)에 내며, 4) 끝 자세에 닿기를 기다립니다.
+        취소되면 그 자리에 세웁니다.
+
+        Args:
+            seg: team_motion.Segment.
+            canceled: 취소 요청 여부를 돌려주는 함수.
+            fb: (단계 이름, 진행률) 을 받는 함수.
+
+        Returns:
+            'OK', 'CANCELED', 'ARM_TIMEOUT', 'ARM_OFFLINE'.
+        """
+        hint = seg.hint
+        speed = int(hint.get('speed', team_motion.DEFAULT_HINT['speed']))
+        lead = float(hint.get('lead', team_motion.DEFAULT_HINT['lead']))
+        period = 1.0 / float(hint.get('hz', team_motion.DEFAULT_HINT['hz']))
+        grip = self.cfg['gripper']
+        if grip and seg.grip0 is not None:
+            with self.lock:
+                self.b.set_gripper_value(seg.grip0, self.cfg['speed'])
+        with self.lock:
+            q = self.b.get_angles()
+        if q is None:
+            return 'ARM_OFFLINE'
+        start = seg.angles[0]
+        if max(abs(a - b) for a, b in zip(q, start, strict=True)) \
+                >= self.cfg['tolerance_deg']:
+            fb('to_start', 0.0)
+            reason = self._move(start, canceled, TRAJ_START_SPEED)
+            if reason != 'OK':
+                return reason
+        with self.lock:
+            prev_mode = self.b.get_fresh_mode()
+            if prev_mode != 1:
+                self.b.set_fresh_mode(1)
+        pend = list(seg.grips)
+        dur = seg.duration
+        try:
+            t0 = time.time()
+            nxt, last_fb = t0, -1.0
+            while True:
+                if canceled():
+                    self._halt()
+                    return 'CANCELED'
+                t = time.time() - t0
+                target = team_motion.angle_at(seg.times, seg.angles,
+                                              t + lead)
+                with self.lock:
+                    self.b.stream_angles([round(v, 2) for v in target],
+                                         speed)
+                while pend and pend[0][0] <= t:
+                    _, gv = pend.pop(0)
+                    if grip:
+                        with self.lock:
+                            self.b.set_gripper_value(gv, self.cfg['speed'])
+                if t - last_fb >= _TRAJ_FB_SEC:
+                    fb('traj', min(1.0, t / dur) if dur > 0 else 1.0)
+                    last_fb = t
+                if t >= dur:
+                    break
+                nxt += period
+                time.sleep(max(0.0, nxt - time.time()))
+        finally:
+            if isinstance(prev_mode, int) and 0 <= prev_mode != 1:
+                with self.lock:
+                    self.b.set_fresh_mode(prev_mode)
+        for _, gv in pend:
+            if grip:
+                with self.lock:
+                    self.b.set_gripper_value(gv, self.cfg['speed'])
+        reason = self._wait(seg.angles[-1], canceled)
+        if reason == 'OK':
+            fb('traj', 1.0)
+        return reason
 
 
 class CookArmDriver(Node):
@@ -340,8 +591,22 @@ class CookArmDriver(Node):
         # 실행 중인 작업도 멈추게 하는 표시
         self.stopping = threading.Event()
         self.job, self.task_id, self.error = 'IDLE', '', ''
+        # [수정 2026-12-05] 작업 지시 28 10.2 2번: 관제 생존 신호 감시. 한 번
+        # 받은 뒤 fms_timeout(s, 0 이하면 끊김은 안 봄) 넘게 끊기거나 정지
+        # 목록에 자기 팔 이름이 있으면 작업을 멈추고 FMS_LOST·E_STOP 으로 끝냄
+        self.fms = FmsWatch(float(p('fms_timeout', 3.0).value),
+                            [self.arm_id])
+        self.fms_warned = False   # 생존 신호 없이 작업한다는 경고를 냈는지
         # [수정 2026-12-01] 작업 지시 24 arm A-7 삭제: self.q_deg(쓰기만 함)
         cb = ReentrantCallbackGroup()
+        # [수정 2026-12-05] 작업 지시 35 A(T-99): 타이머와 생존 신호 구독을
+        # 각자 상호 배타 그룹으로. 전에는 모두 cb 하나라 관절값 읽기가 느리면
+        # 잠금을 기다리는 _publish 가 실행기 스레드를 채워 생존 신호 콜백이
+        # 3 s 넘게 돌지 못하고 FMS_LOST 로 멈췄음
+        cb_timer = MutuallyExclusiveCallbackGroup()
+        cb_fms = MutuallyExclusiveCallbackGroup()
+        self._hb_last = None      # 마지막 생존 신호 수신 시각(monotonic)
+        self._hb_gap_max = 0.0    # 작업 중 가장 긴 수신 간격(s)
         self.pub_js = self.create_publisher(
             JointState, f'/{self.arm_id}/joint_states', 10)
         self.pub_status = self.create_publisher(
@@ -350,8 +615,13 @@ class CookArmDriver(Node):
                      execute_callback=self._job, goal_callback=self._goal,
                      cancel_callback=lambda _: CancelResponse.ACCEPT,
                      callback_group=cb)
-        self.create_timer(0.2, self._publish, callback_group=cb)
-        self.create_timer(0.5, self._status, callback_group=cb)
+        # [수정 2026-12-05] 작업 지시 35 A(T-99): cb → cb_timer, cb_fms
+        self.create_timer(0.2, self._publish, callback_group=cb_timer)
+        self.create_timer(0.5, self._status, callback_group=cb_timer)
+        # [수정 2026-12-05] 작업 지시 28 10.2 2번
+        self.create_subscription(
+            FleetHeartbeat, '/fms/heartbeat', self._on_heartbeat, 10,
+            callback_group=cb_fms)
         jobs = ', '.join(sorted(self.cfg['jobs']))
         self.get_logger().info(
             f'{self.arm_id} ({self.cfg["role"]}) ready, backend {backend},'
@@ -365,9 +635,24 @@ class CookArmDriver(Node):
         return os.path.join(get_package_share_directory('frybot_arm'),
                             'config', 'cook_arm_poses.yaml')
 
+    # [수정 2026-12-05] 작업 지시 28 10.2 2·3번: 수락 때 작업 잠금을 기다리지
+    # 않고 잡음(검사와 획득을 한 번에, 전에는 locked() 검사 뒤 _job 에서 잡아
+    # 거의 동시에 온 두 번째 목표가 대기 뒤 실행됨). 잠금은 _job 이 끝날 때
+    # 풂. 관제 정지 중(정지 목록·끊김)이면 받지 않음
     def _goal(self, goal: ArmJob.Goal) -> GoalResponse:
-        """다른 작업을 하는 중이면 받지 않는다."""
-        if self.busy.locked():
+        """다른 작업 중이거나 관제가 세운 동안이면 받지 않는다.
+
+        Args:
+            goal: 받은 목표.
+
+        Returns:
+            ACCEPT 면 작업 잠금(busy)을 잡은 상태.
+        """
+        why = self.fms.reason()
+        if why:
+            self.get_logger().warning(f'{goal.job} 거절: {why}')
+            return GoalResponse.REJECT
+        if not self.busy.acquire(blocking=False):
             self.get_logger().warning(f'{goal.job} 거절: 다른 작업 수행 중')
             return GoalResponse.REJECT
         return GoalResponse.ACCEPT
@@ -380,17 +665,36 @@ class CookArmDriver(Node):
         except json.JSONDecodeError:
             params = {}
         phase = str(params.get('phase', ''))
-        with self.busy:
+        # [수정 2026-12-04] 메뉴별 작업 값(예: PLATE/SEASONED)
+        menu = str(params.get('menu', ''))
+        # [수정 2026-12-05] 작업 지시 28 10.2 3번: 잠금은 _goal 이 잡았음.
+        # 여기서는 끝날 때 풂(with self.busy 대신)
+        # 2번: 생존 신호를 한 번도 받지 않았으면 막지 않고 경고 한 번
+        if not self.fms.ever and not self.fms_warned:
+            self.fms_warned = True
+            self.get_logger().warning(
+                '관제 생존 신호(/fms/heartbeat)를 받은 적 없음: 관제 끊김·'
+                '비상 정지를 보지 못한 채 작업함(팔 단독 시험)')
+        why = []   # 관제 쪽 정지 사유(E_STOP, FMS_LOST)
+        self._hb_gap_max = 0.0   # [수정 2026-12-05] 작업 지시 35 A(T-99)
+        try:
             self.job = g.job
             self.task_id = params.get('cook_task_id', '') or g.task_id
             # [수정 2026-12-01] 작업 지시 24 F2: 취소뿐 아니라 노드 종료도
             # 멈춤 조건(전에는 Ctrl+C 뒤에도 다음 send_angles 가 나갈 수 있었음)
             reason = self.runner.run(
                 g.job, phase, float(g.duration),
-                lambda: self._stop_requested(gh),
+                lambda: self._stop_requested(gh, why),
                 lambda name, pr: gh.publish_feedback(ArmJob.Feedback(
-                    phase=f'{g.job}:{name}', progress=float(pr))))
+                    phase=f'{g.job}:{name}', progress=float(pr))),
+                menu)
             self.job = 'IDLE'
+        finally:
+            if self.busy.locked():
+                self.busy.release()
+        # [수정 2026-12-05] 작업 지시 28 10.2 2번: 관제 정지로 멈췄으면 그 사유
+        if reason == 'CANCELED' and why and not gh.is_cancel_requested:
+            reason = why[0]
         self.error = 'ARM_OFFLINE' if reason == 'ARM_OFFLINE' else ''
         if reason == 'OK':
             gh.succeed()
@@ -399,6 +703,9 @@ class CookArmDriver(Node):
         else:
             gh.abort()
         msg = f'{g.job}{"@" + phase if phase else ""}: {reason}'
+        # [수정 2026-12-05] 작업 지시 35 A(T-99): 작업 중 최대 수신 간격
+        if self.fms.ever:
+            msg += f' (생존 신호 최대 간격 {self._hb_gap_max:.2f} s)'
         if reason == 'OK':
             self.get_logger().info(msg)
         else:
@@ -406,22 +713,55 @@ class CookArmDriver(Node):
         return ArmJob.Result(success=reason == 'OK', reason=reason)
 
     # [수정 2026-12-01] 작업 지시 24 F2: 신규
-    def _stop_requested(self, gh) -> bool:
-        """작업을 멈춰야 하는지(취소 요청, 노드 종료, ROS 종료).
+    # [수정 2026-12-05] 작업 지시 28 10.2 2번: 관제 정지(why 에 사유 기록)
+    def _stop_requested(self, gh, why: list | None = None) -> bool:
+        """작업을 멈춰야 하는지(취소 요청, 노드 종료, ROS 종료, 관제 정지).
 
         Args:
             gh: 실행 중인 목표 핸들.
+            why: 주면 관제 정지 사유(E_STOP, FMS_LOST)를 처음 한 번 붙임.
 
         Returns:
             멈춰야 하면 True.
         """
-        return (gh.is_cancel_requested or self.stopping.is_set()
-                or not rclpy.ok())
+        if gh.is_cancel_requested or self.stopping.is_set() \
+                or not rclpy.ok():
+            return True
+        fms = getattr(self, 'fms', None)
+        r = fms.reason() if fms is not None else ''
+        if r and why is not None and not why:
+            why.append(r)
+        return bool(r)
 
+    # [수정 2026-12-05] 작업 지시 35 A(T-99): 신규. 수신 간격이 1 s 를 넘으면
+    # 경고(원인 확인용 기록), 작업 중 최대 간격은 작업 끝 로그에 남김
+    def _on_heartbeat(self, m: FleetHeartbeat) -> None:
+        """관제 생존 신호를 반영하고 수신 간격을 잰다.
+
+        Args:
+            m: 받은 생존 신호.
+        """
+        now = time.monotonic()
+        self.fms.beat(m.estop, now)
+        if self._hb_last is not None:
+            gap = now - self._hb_last
+            self._hb_gap_max = max(self._hb_gap_max, gap)
+            if gap > 1.0:
+                self.get_logger().warning(
+                    f'생존 신호 수신 간격 {gap:.2f} s (작업 {self.job})')
+        self._hb_last = now
+
+    # [수정 2026-12-05] 작업 지시 35 A(T-99): 잠금을 기다리지 않음(작업이
+    # 백엔드를 쓰는 중이면 이번 회차는 건너뜀). 전에는 기다리며 실행기
+    # 스레드를 붙잡았음
     def _publish(self) -> None:
-        """관절값을 라디안으로 발행한다(읽지 못하면 쉼)."""
-        with self.lock:
+        """관절값을 라디안으로 발행한다(읽지 못하거나 바쁘면 쉼)."""
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
             a = self.backend.get_angles()
+        finally:
+            self.lock.release()
         if a is None:
             return
         js = JointState()

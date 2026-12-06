@@ -74,6 +74,8 @@ def test_store_tables_accept_check_in_and_order():
     r.on_task_event(dict(task_id='G1', task_type='GUIDE', state='ARRIVED',
                          robot_id='pinky1', visit_id=vid, order_id=0,
                          item_id=0, table_id=tid))
+    # [수정 2026-12-05] 착석 확인(편집장 요청): 도착 뒤 관리자 착석 확인
+    assert r.admin('SEAT_CONFIRM', str(tid))[0]
     ok, _, _ = r.place_order(tid, [('FRIED', 1)])
     assert ok and io.tasks[-1]['task_type'] == 'COOK'
 

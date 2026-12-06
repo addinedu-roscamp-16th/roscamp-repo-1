@@ -10,5 +10,7 @@
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>frybot_interfaces</exec_depend>
   <exec_depend>frybot_control</exec_depend>
+  <!-- [수정 2026-12-05] 작업 지시 29 11.2 C-6: 코드가 import 하는데 선언이 없던 것(R16-42) -->
+  <exec_depend>ament_index_python</exec_depend>
   <export><build_type>ament_python</build_type></export>
 </package>

@@ -11,13 +11,18 @@ from frybot_control.mock_fleet import MockFleet  # noqa: E402
 from frybot_control.mock_fleet import TimeModel  # noqa: E402
 
 
-def _world(p1: str = 'H1', p2: str = 'H2') -> MockFleet:
-    """pinky1 을 p1, pinky2 를 p2 에 세운 모의 관제."""
+# [수정 2026-12-05] 작업 지시 28(사용자 지시: 확인은 세 대): pinky3 을 H3
+# 에 함께 세움(p3 를 빈 문자열로 주면 예전 두 대)
+def _world(p1: str = 'H1', p2: str = 'H2', p3: str = 'H3') -> MockFleet:
+    """pinky1 을 p1, pinky2 를 p2, pinky3 을 p3 에 세운 모의 관제."""
     os.environ['FRYBOT_MAP_ID'] = 'test_map_v06b'
-    w = MockFleet(['pinky1', 'pinky2'], TimeModel('ideal', 0.08), dt=0.1,
+    ids = ['pinky1', 'pinky2'] + (['pinky3'] if p3 else [])
+    w = MockFleet(ids, TimeModel('ideal', 0.08), dt=0.1,
                   pv_base=0, scheduler='min_cost_eta_rh', planner='sipp')
     w.place('pinky1', p1)
     w.place('pinky2', p2)
+    if p3:
+        w.place('pinky3', p3)
     for _ in range(5):
         w.step()
     return w
@@ -60,13 +65,17 @@ def test_cancel_task_mid_segment_goes_home():
 def test_rebalance_released_robot_goes_home():
     """재배정(TASK_REBALANCE)으로 임무를 놓은 로봇이 홈으로."""
     w = _world('H1', 'B1')
-    ok, msg = w.core.command('PAUSE', 'pinky2', 'test')
-    assert ok, msg
+    # [수정 2026-12-05] 작업 지시 28: 세 대. H3 의 pinky3 도 처음에는 세워
+    # pinky1 이 받게 하고, 둘을 함께 풀어 B1 의 pinky2 로 재배정되는지 봄
+    for rid in ('pinky2', 'pinky3'):
+        ok, msg = w.core.command('PAUSE', rid, 'test')
+        assert ok, msg
     tid = w.core.submit_task('SERVE', table_id=1, menu='FRIED')
     _run(w, 2.0)
     assert w.core.tasks[tid].robot_id == 'pinky1'
-    ok, msg = w.core.command('RESUME', 'pinky2')
-    assert ok, msg
+    for rid in ('pinky2', 'pinky3'):
+        ok, msg = w.core.command('RESUME', rid)
+        assert ok, msg
     _run(w, 15.0)
     assert [e for e in w.events if e.get('event') == 'TASK_REBALANCE']
     assert w.core.tasks[tid].robot_id == 'pinky2'
@@ -275,3 +284,171 @@ def test_home_return_blocked_for_good_gives_up_once():
     n = len(_logs(w, 'YIELD_STAY', 'pinky1'))
     _run(w, 30.0)
     assert len(_logs(w, 'YIELD_STAY', 'pinky1')) == n   # 더 시도하지 않음
+
+
+# [수정 2026-12-05] 작업 지시 28 10.1 A-2: 구간 중간에서 취소했는데 홈 가는
+# 길이 계속 막히면 복귀를 풀고 알람 한 번
+def test_cancel_mid_segment_blocked_for_good_alerts_once():
+    """구간 중간(heading 남음) 취소 뒤 홈 길이 계속 막힘: HOME_RETURN_FAIL.
+
+    구간 중간에 세우려고 보고를 잠시 끊고(위 재연결 시험과 같은 방법), 그
+    사이 홈 가는 길(B5)을 관리자 이동 명령으로 세운 pinky2 가 막는다.
+    """
+    w = _world()
+    dropped = _drop_reports(w)
+    tid = w.core.submit_task('SERVE', table_id=1, menu='FRIED')
+    _run(w, 8.0)
+    r = w.core.robots['pinky1']
+    assert r.heading
+    dropped.add('pinky1')
+    _run(w, 2.0)
+    ok, msg = w.core.command('CANCEL_TASK', tid)
+    assert ok, msg
+    ok, msg = w.core.command('MOVE_TO_VERTEX', 'pinky2', 'B5')
+    assert ok, msg
+    _run(w, 30.0)
+    assert _settled_at(w, 'pinky2', 'B5')
+    dropped.clear()
+    _run(w, 200.0)
+    assert not r.returning and r.node != 'H1'
+    assert len(_alerts(w, 'pinky1')) == 1
+    assert 'HOME_RETURN_FAIL' in r.fault_since
+
+
+def _yielding_with_task() -> tuple:
+    """SERVE 중인 pinky1 이 pinky2 에게 비켜 서는 중인 상태를 만든다.
+
+    2대 모의에서는 임무 중 양보가 저절로 잘 생기지 않아 관제의 양보
+    처리(_retreat)를 직접 부른다(12-04 경량 시뮬 demo 에서 실제로 일어난
+    RETREAT yield_to=... 과 같은 상태: 경로는 비켜 설 자리, pending_goal 은
+    임무 목적지, yield_to 는 상대).
+    """
+    w = _world()
+    tid = w.core.submit_task('SERVE', table_id=1, menu='FRIED')
+    _run(w, 8.0)
+    r, o = w.core.robots['pinky1'], w.core.robots['pinky2']
+    goal = w.core.graph.resolve(r.goal)
+    assert w.core._retreat(r, o)
+    assert r.yield_to == 'pinky2' and r.pending_goal[0] == goal
+    _run(w, 1.0)
+    return w, tid, r, goal
+
+
+def _plans_to(w: MockFleet, rid: str, node: str, since: int) -> list:
+    """since 번째 기록 뒤로 rid 로봇이 node 로 낸 계획."""
+    return [e for e in w.events[since:]
+            if e.get('robot_id') == rid and e.get('zone_id') == node
+            and e.get('event') in ('PLAN', 'REPLAN')]
+
+
+# [수정 2026-12-05] 작업 지시 28 10.1 A-3: 비켜 서는 중(yield_to 있음) 취소
+def test_cancel_while_yielding_goes_home_not_to_old_goal():
+    """비켜 서는 중 CANCEL_TASK: 취소된 목적지로 다시 가지 않고 홈으로."""
+    w, tid, r, goal = _yielding_with_task()
+    n0 = len(w.events)
+    ok, msg = w.core.command('CANCEL_TASK', tid)
+    assert ok, msg
+    assert r.pending_goal is None or r.pending_goal[0] == 'H1'
+    _run(w, 90.0)
+    assert not _plans_to(w, 'pinky1', goal, n0)
+    assert _settled_at(w, 'pinky1', 'H1'), (r.node, r.heading)
+
+
+# [수정 2026-12-05] 작업 지시 28 10.1 A-3: 비켜 서는 중 보류 임무 REASSIGN
+def test_reassign_while_yielding_goes_home_not_to_old_goal():
+    """비켜 서는 중 보류된 임무의 REASSIGN: 옛 목적지로 가지 않고 홈으로."""
+    w, tid, r, goal = _yielding_with_task()
+    w.core._suspend(r.task, 'NO_PROGRESS')
+    w.core.serving_robots = {'pinky2'}
+    ok, msg = w.core.command('PAUSE', 'pinky2', 'keep pinky2 out')
+    assert ok, msg
+    n0 = len(w.events)
+    ok, msg = w.core.command('REASSIGN', tid)
+    assert ok, msg
+    assert r.pending_goal is None or r.pending_goal[0] == 'H1'
+    _run(w, 90.0)
+    assert not _plans_to(w, 'pinky1', goal, n0)
+    assert _settled_at(w, 'pinky1', 'H1'), (r.node, r.heading)
+
+
+# [수정 2026-12-05] 작업 지시 28(사용자 지시: 세 대, A-3 은 실제 양보로):
+# 세 대 주행에서 임무를 든 로봇이 실제로 양보(RETREAT)하는 순간에 명령을
+# 넣음(_retreat 직접 호출 아님). 씨앗별 임무는 아래 _natural_plan 으로 만들고,
+# 탐색 기록은 archive/sim_runs_2026-12-05/wo28_checks/a3_search3_out.txt
+def _natural_plan(seed: int) -> list:
+    """씨앗으로 정한 (시각, 종류, 테이블) 임무 목록(3~6건, 0~25 s)."""
+    import random
+    rnd = random.Random(seed)
+    n = rnd.randint(3, 6)
+    return sorted((rnd.uniform(0, 25), rnd.choice(['SERVE', 'COLLECT']),
+                   rnd.randint(1, 6)) for _ in range(n))
+
+
+def _until_yield_with_task(seed: int, unloaded: bool = False) -> tuple:
+    """세 대를 돌려 임무를 든 로봇이 처음 RETREAT 한 순간에 멈춘다."""
+    w = _world()
+    plan, i, seen = _natural_plan(seed), 0, 0
+    while w.t < 260.0:
+        while i < len(plan) and plan[i][0] <= w.t:
+            _, kind, tab = plan[i]
+            if kind == 'SERVE':
+                w.core.submit_task('SERVE', table_id=tab, menu='FRIED')
+            else:
+                w.core.submit_task('COLLECT', table_id=tab)
+            i += 1
+        w.step()
+        new = [e for e in w.events[seen:] if e.get('event') == 'RETREAT']
+        seen = len(w.events)
+        for rid in sorted({e.get('robot_id') for e in new} - {None, ''}):
+            r = w.core.robots[rid]
+            if (r.yield_to and r.task is not None
+                    and r.task.state == 'IN_PROGRESS'
+                    and not (unloaded and r.task.carrying)):
+                goal = r.pending_goal[0] if r.pending_goal else r.goal
+                return w, r, r.task.id, goal, len(w.events)
+    raise AssertionError(f'seed {seed}: no yield with a task')
+
+
+def _stale_plans(w: MockFleet, rid: str, tid: str, goal: str,
+                 since: int) -> list:
+    """명령 뒤 다시 배정되기 전, 같은 임무로 옛 목적지를 계획한 기록."""
+    out = []
+    for e in w.events[since:]:
+        if e.get('robot_id') != rid:
+            continue
+        if e.get('event') == 'TASK_ASSIGN':
+            break
+        if (e.get('event') in ('PLAN', 'REPLAN') and e.get('zone_id') == goal
+                and e.get('task_id') in (tid, '', None)):
+            out.append(e)
+    return out
+
+
+def test_cancel_during_natural_yield_three_robots():
+    """세 대 실제 양보 중 CANCEL_TASK: 홈 복귀 먼저, 옛 목적지 재계획 없음."""
+    # [수정 2026-12-05] 작업 지시 28 10.5 A-11: seed 2 는 낡은 yield_to 를
+    # 지운 뒤 임무를 든 로봇의 RETREAT 가 260 s 안에 나지 않아(양보 장면이
+    # 없음) 양보가 나는 seed 3 으로 바꿈. 시험 내용은 그대로
+    for seed in (0, 1, 3):
+        w, r, tid, goal, since = _until_yield_with_task(seed)
+        ok, msg = w.core.command('CANCEL_TASK', tid)
+        assert ok, msg
+        _run(w, 120.0)
+        assert not _stale_plans(w, r.id, tid, goal, since), seed
+        assert [e for e in w.events[since:]
+                if e.get('event') == 'RETURN_HOME'
+                and e.get('robot_id') == r.id], seed
+
+
+def test_reassign_during_natural_yield_three_robots():
+    """세 대 실제 양보 중(음식 싣기 전) 보류 → REASSIGN: 같은 결과."""
+    for seed in (0, 3, 11):
+        w, r, tid, goal, since = _until_yield_with_task(seed, unloaded=True)
+        w.core._suspend(r.task, 'TEST')     # REASSIGN 은 보류 임무에만
+        ok, msg = w.core.command('REASSIGN', tid)
+        assert ok, msg
+        _run(w, 120.0)
+        assert not _stale_plans(w, r.id, tid, goal, since), seed
+        assert [e for e in w.events[since:]
+                if e.get('event') == 'RETURN_HOME'
+                and e.get('robot_id') == r.id], seed

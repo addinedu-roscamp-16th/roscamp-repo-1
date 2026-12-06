@@ -1,7 +1,7 @@
 """TABLE_OCCUPANCY 사람 없음 확인(occupancy_gate) 시험.
 
 [수정 2026-12-02] 신규. 손님이 이용 종료를 누른 뒤 식기 회수(COLLECT)
-요청 전(확인 ①)과 테이블을 비우기 전(확인 ②)에 천장 카메라의 '사람
+요청 전(확인 ①)과 테이블을 비우기 전(확인 ②)에 자리 점유 카메라의 '사람
 없음'(occupied_seats == 0)을 확인하는지 본다. ROS 없이 Restaurant 만 쓴다.
 """
 import pytest
@@ -65,6 +65,8 @@ def _seat(r, party=4):
     ok, vid, tid, _ = r.check_in(party)
     assert ok
     r.on_task_event(_ev('GUIDE', 'ARRIVED', visit_id=vid, table_id=tid))
+    # [수정 2026-12-05] 착석 확인(편집장 요청): 도착 뒤 관리자 착석 확인
+    assert r.admin('SEAT_CONFIRM', str(tid))[0]
     assert r.tables[tid]['state'] == 'IN_USE'
     return vid, tid
 

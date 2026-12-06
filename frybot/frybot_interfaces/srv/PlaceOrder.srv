@@ -4,6 +4,8 @@
 # /frybot/central/submit_order -> PlaceOrder, /frybot/place_order
 # 주문 접수. web_service -> Central Control, /frybot/place_order
 # table_id: 주문한 테이블. 착석 중(IN_USE, VACANT_CHECK)이어야 함
+# [수정 2026-12-05] 착석 확인(편집장 요청): 안내 도착만 하고 착석 확인 전인 테이블은 거절
+#   (자리 점유 관측 또는 관리자 SEAT_CONFIRM 뒤 IN_USE)
 int32 table_id
 # menu_codes: 메뉴 코드 목록. quantities 와 같은 순서로 짝지음
 string[] menu_codes    # FRIED SEASONED FRIED_RICE

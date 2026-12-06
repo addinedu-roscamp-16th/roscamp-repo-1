@@ -29,7 +29,8 @@ from rclpy.time import Time
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import Int32
-from tf2_ros import Buffer, TransformListener
+# [수정 2026-12-05] 작업 지시 29 Q-1: TransformException 으로 좁힘
+from tf2_ros import Buffer, TransformException, TransformListener
 
 from frybot_control import layout as L
 # [수정 2026-11-18] P1(D1): 지도 이름 없이 뜨지 않음
@@ -148,7 +149,10 @@ class ArucoDockDetector(Node):
         """base <- camera optical frame (fixed mounting, read once from TF; the listener is then removed)."""
         try:
             t = self.tf_buf.lookup_transform(self.base_frame, self.camera_frame, Time()).transform
-        except Exception:
+        # [수정 2026-12-05] 작업 지시 29 Q-1: lookup_transform 은 TF 가 아직
+        # 없으면 Lookup·Connectivity·ExtrapolationException(모두
+        # TransformException)을 냄. 다음 영상에서 다시 시도
+        except TransformException:
             return
         R = quat_matrix(t.rotation)
         if not self.optical:

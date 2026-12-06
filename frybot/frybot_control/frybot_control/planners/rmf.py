@@ -98,7 +98,9 @@ class RmfServer:
         """도우미 프로세스를 끝낸다(이미 끝났어도 오류 없음)."""
         try:
             self.proc.kill()
-        except Exception:
+        # [수정 2026-12-05] 작업 지시 29 Q-1: 이미 끝난 프로세스에 보내는
+        # 신호 오류(ProcessLookupError 등 OSError)만 무시
+        except OSError:
             pass
 
     def obstacles(self, table, base):

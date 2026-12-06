@@ -69,9 +69,14 @@ def test_default_recipe_unchanged():
     assert not [o for o in ops if o[0] == 'arm' and o[1] == 'CELL']
 
 
+# [수정 2026-12-04] 정정 3: 5단계, A 는 젓기·담기·내놓기 때만
 def test_cell_recipe_order_and_ready():
-    """셀 공정: 웍질 -> 젓기(셀) -> 웍질 -> 담기(셀) -> 내놓기(셀) -> 완료."""
+    """셀 공정: 웍질1(B) -> 젓기(셀) -> 웍질2(B) -> 담기 -> 내놓기 -> 완료."""
     core, io = _core(True)
+    ops = core._recipe('FRIED_RICE')
+    assert [(o[1], o[2]) for o in ops if o[0] == 'arm'] == [
+        ('B', 'STIR_FRY'), ('CELL', 'STIR_ASSIST'), ('B', 'STIR_FRY'),
+        ('CELL', 'PLATE'), ('CELL', 'PLACE_HANDOFF')]
     tid = core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
     t = 1.0
     seen_a = []
@@ -86,13 +91,13 @@ def test_cell_recipe_order_and_ready():
     assert io.jobs == [('cook_arm_b', 'STIR_FRY'), ('cook_cell', 'STIR_ASSIST'),
                        ('cook_arm_b', 'STIR_FRY'), ('cook_cell', 'PLATE'),
                        ('cook_cell', 'PLACE_HANDOFF')]
-    # 오른팔 A 는 첫·둘째 웍질 동안 잡지 않음(튀김 주문이 쓸 수 있음)
-    assert seen_a[0] is None and seen_a[2] is None
-    assert seen_a[1] == tid and seen_a[3] == tid
+    # 오른팔 A 는 웍질 1·2 동안 비고, 젓기·담기·내놓기 때만 잡힘
+    assert seen_a == [None, tid, None, tid, tid]
     assert core.tasks[tid].state == 'DONE'
     assert [lg for lg in io.logs if lg['event'] == 'COOK_READY']
     steps = [lg['robot_id'] for lg in io.logs if lg['event'] == 'COOK_STEP']
     assert steps.count('cook_cell') == 3
+    assert steps.count('cook_arm_b') == 2
     assert all(v is None for v in core.res_owner.values())
 
 
@@ -101,7 +106,9 @@ def test_cell_job_offline_suspends_cook():
     core, io = _core(True)
     tid = core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
     _step(core, 1.0)
-    _finish_last(core, io, tid)              # 첫 웍질 성공
+    # [수정 2026-12-04] 정정 3: 웍질 1 뒤 셀 STIR_ASSIST(젓기)
+    assert io.jobs[-1] == ('cook_arm_b', 'STIR_FRY')
+    _finish_last(core, io, tid)
     _step(core, 1.1)
     assert io.jobs[-1] == ('cook_cell', 'STIR_ASSIST')
     _finish_last(core, io, tid, ok=False, reason='ARM_OFFLINE')
@@ -124,3 +131,18 @@ def test_cook_arm_error_does_not_block_amr():
     r = core.robots['pinky1']
     assert core._fault(r) == ''
     assert core._available(r)
+
+
+# [수정 2026-12-04] 정정 3: 웍질 동안 오른팔 A 가 비어 튀김이 씀
+def test_wok_toss_frees_arm_a_for_fried():
+    """볶음밥 웍질 1 동안 튀김 COOK 이 오른팔 A 를 잡아 작업을 보냄."""
+    core, io = _core(True)
+    t1 = core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
+    _step(core, 1.0)
+    assert io.jobs == [('cook_arm_b', 'STIR_FRY')]
+    assert core.res_owner['ARM_A'] is None
+    t2 = core.submit_task('COOK', menu='FRIED', table_id=2)
+    _step(core, 1.1)
+    assert core.res_owner['ARM_A'] == t2
+    assert ('cook_arm_a', 'LOAD_BASKET') in io.jobs
+    assert core.res_owner['ARM_B'] == t1

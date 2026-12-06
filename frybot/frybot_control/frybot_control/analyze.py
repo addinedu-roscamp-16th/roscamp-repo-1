@@ -70,8 +70,15 @@ def summarize(path):
     """
     rows = list(csv.DictReader(open(path)))
     # f: 값 목록의 개수·중앙값·최소·최대, c: 이벤트 건수
-    f = lambda a: f'n={len(a)} median={st.median(a):.1f} min={min(a):.1f} max={max(a):.1f}' if a else 'n=0'
-    c = lambda e: sum(1 for r in rows if r['event'] == e)
+    # [수정 2026-12-05] 작업 지시 29 Q-6: E731 lambda 대입 → def
+    def f(a):
+        if not a:
+            return 'n=0'
+        return (f'n={len(a)} median={st.median(a):.1f} '
+                f'min={min(a):.1f} max={max(a):.1f}')
+
+    def c(e):
+        return sum(1 for r in rows if r['event'] == e)
     # [수정 2026-12-01] T-70: 요청을 같은 (로봇, 노드)의 다음 허가와 짝지으면
     # 목적지가 바뀌어 버려진 요청이 나중의 무관한 허가와 짝지어졌음(demo3
     # 79.4 s). 로봇마다 열린 요청 하나를 두고 버려진 요청은 따로 셈

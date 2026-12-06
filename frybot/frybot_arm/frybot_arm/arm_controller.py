@@ -90,8 +90,11 @@ class ArmController(Node):
         self.get_logger().info(f'{self.arm_id} ready')
 
     # [수정 2026-12-01] 키프레임 하위 작업만 취소를 받음
+    # [수정 2026-12-05] 작업 지시 35 C: 대기 자세 복귀(RECOVER)도 받음
     @staticmethod
     def _on_cancel(gh: ServerGoalHandle) -> CancelResponse:
+        if gh.request.job == 'RECOVER':
+            return CancelResponse.ACCEPT
         try:
             params = json.loads(gh.request.params_json or '{}')
         except json.JSONDecodeError:
@@ -112,6 +115,10 @@ class ArmController(Node):
         # [수정 2026-12-01] 양팔 조리 셀의 하위 작업은 키프레임 재생
         if 'keyframes' in params:
             return self._play(gh, params)
+        # [수정 2026-12-05] 작업 지시 35 C: 대기 자세 복귀(실물 구동부와 같은
+        # 이름). 지금 자세에서 휴식 자세로 duration 동안 직선 이동, 취소 받음
+        if g.job == 'RECOVER':
+            return self._recover(gh)
         # 보고용 임무 id: 조리 임무 id(params), 없으면 목표의 task_id
         self.job = g.job
         self.task_id = params.get('cook_task_id', '') or g.task_id
@@ -136,6 +143,37 @@ class ArmController(Node):
                 need=params.get('fry_time', 30.0) * (1.0 + extra))
         elif g.job == 'LIFT_DRAIN':
             self.basket = None
+        self.q, self.job = list(REST), 'IDLE'
+        gh.succeed()
+        return ArmJob.Result(success=True, reason='OK')
+
+    # [수정 2026-12-05] 작업 지시 35 C: 신규
+    def _recover(self, gh: ServerGoalHandle) -> ArmJob.Result:
+        """지금 자세에서 휴식 자세로 돌아간다(대역).
+
+        Args:
+            gh: 목표 핸들(job RECOVER).
+
+        Returns:
+            ArmJob.Result(취소되면 CANCELED, 그 자리에 멈춤).
+        """
+        g = gh.request
+        self.job, self.task_id = g.job, g.task_id
+        start = list(self.q)
+        t0, dur = time.time(), max(0.2, min(g.duration, 5.0))
+        while rclpy.ok():
+            if gh.is_cancel_requested:
+                gh.canceled()
+                self.job = 'IDLE'
+                return ArmJob.Result(success=False, reason='CANCELED')
+            pr = min(1.0, (time.time() - t0) / dur)
+            self.q = [a + (b - a) * pr for a, b in zip(start, REST,
+                                                        strict=True)]
+            gh.publish_feedback(ArmJob.Feedback(phase='RECOVER:to_base',
+                                                progress=float(pr)))
+            if pr >= 1.0:
+                break
+            time.sleep(0.05)
         self.q, self.job = list(REST), 'IDLE'
         gh.succeed()
         return ArmJob.Result(success=True, reason='OK')

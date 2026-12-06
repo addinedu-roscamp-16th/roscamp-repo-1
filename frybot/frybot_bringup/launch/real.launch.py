@@ -62,6 +62,24 @@ cooking:=true(작업 지시 20)로 연결함.
       store_ops(지도 roadmap.json 의 store 테이블로 접수·주문, 화면이 매장
       을 그림)와 아래 cooking 경로를 함께 켬. 손님·AI·조리 팔 대역과 손님
       시뮬레이터는 띄우지 않음(사람·실물이 대신)
+  occupancy_guide:=true  [수정 2026-12-05] 작업 지시 28 10.3: 기본 false.
+      true 면 central_control 이 TABLE_OCCUPANCY(자리 점유 카메라 착석
+      인원)로 접수 배정(사람 있는 테이블 제외, 빈 테이블 우선)과 안내 전
+      재확인을 함. 자리 점유 카메라는 로봇 위치 판정 카메라
+      (ceiling_locator)와 다른 USB 카메라(장치 이름·설치 위치 확인 필요).
+      occupancy_gate:=true 는 회수·비우기 전 사람 없음 확인(따로 켬),
+      occupancy_valid_sec:=5.0 은 관측 유효 시간(초). store:=true 일 때만 의미
+  occupancy_camera:=true  [수정 2026-12-05] 작업 지시 33: 기본 false.
+      true 이고 store:=true 면 관제 PC 의 자리 점유 카메라 판정·송신
+      (frybot_ai occupancy_cam run)을 띄워 1초마다 테이블별
+      TABLE_OCCUPANCY 를 central_control(:ai_http_port)로 보냄.
+      occupancy_device:= 기본은 Logitech C920 의 by-id 경로. 기준 화면·구역
+      은 ~/.frybot/occupancy/(ros2 run frybot_ai occupancy_cam ref). 없거나
+      카메라가 다르면 보내지 않음(관제는 '모름'). 배정에 쓰려면
+      occupancy_guide:=true 를 함께 줌. occupancy_show:=true 면 판정 화면
+      창(테이블 구역, 없음 초록·있음 빨강·모름 회색, 시각)을
+      occupancy_show_geometry:=WxH+X+Y(기본 960x540+0+0)로 띄움(녹화용,
+      화면이 없으면 표시만 건너뜀)
   guest_track_required:=false  [수정 2026-12-01] 작업 지시 21: 비우면(기본)
       로봇 런치 기본값(true: 손님 추적 값이 없으면 안내 구간을 출발하지
       않음). false 면 원격 기동한 로봇에 guest_track_required:=false 를 넘김
@@ -108,7 +126,9 @@ def setup(context):
         ValueError: map_id 가 실측 지도가 아니거나, discovery 값이 틀리거나,
             로봇의 출발 노드(homes)가 지도에 없을 때.
     """
-    g = lambda k: LC(k).perform(context)  # 런치 인자 값(문자열)
+    # [수정 2026-12-05] 작업 지시 29 Q-6: E731 lambda 대입 → def
+    def g(k):  # 런치 인자 값(문자열)
+        return LC(k).perform(context)
     # remote:=false 면 등록부를 보지 않음: 원격 기동 없음, robots 가
     # 비면 pinky1
     reg = registered(g('robots_file')) if g('remote') != 'false' else {}
@@ -144,7 +164,12 @@ def setup(context):
              parameters=[{'run_id': g('run_id'), 'scenario': 'real', 'robot_ids': robots,
                           'ai_http_port': int(g('ai_http_port')),
                           # [수정 2026-12-01] 작업 지시 21: 매장 접수·주문
-                          'store_ops': store}]),
+                          'store_ops': store,
+                          # [수정 2026-12-05] 작업 지시 28 10.3: 자리 점유
+                          'occupancy_guide': g('occupancy_guide') == 'true',
+                          'occupancy_gate': g('occupancy_gate') == 'true',
+                          'occupancy_valid_sec':
+                              float(g('occupancy_valid_sec'))}]),
         Node(package='frybot_control', executable='task_manager', output='screen',
              parameters=[{'scheduler': g('scheduler'), 'planner': g('planner'), 'speed': float(g('speed')),
                           'guide_speed': float(g('guide_speed')), 'cook_time_scale': float(g('cook_time_scale')),
@@ -175,6 +200,23 @@ def setup(context):
             output='screen',
             parameters=[{'device': g('ceiling_device'),
                          'robot_ids': robots}]))
+    # [수정 2026-12-05] 작업 지시 33: 자리 점유 카메라 판정·송신(매장
+    # 기능을 켤 때만. 카메라가 없는 실행이 깨지지 않게 기본 끔)
+    if g('occupancy_camera') == 'true':
+        if store:
+            nodes.append(Node(
+                package='frybot_ai', executable='occupancy_cam',
+                output='screen',
+                arguments=['run', '--device', g('occupancy_device'),
+                           '--central-url',
+                           f"http://127.0.0.1:{g('ai_http_port')}"
+                           '/ai/result',
+                           *(['--show', '--show-geometry',
+                              g('occupancy_show_geometry')]
+                             if g('occupancy_show') == 'true' else [])]))
+        else:
+            nodes.append(LogInfo(msg='occupancy_camera:=true 는 store:=true '
+                                     '일 때만 띄움(이번에는 안 띄움)'))
     # [수정 2026-12-01] 작업 지시 20: 조리 팔 Master Controller(양팔 셀).
     # 팔 구동부·대역·모델은 띄우지 않음(실물 구동부는 팔 Pi 에서 사용자가)
     if cooking:
@@ -287,6 +329,17 @@ def generate_launch_description():
             ('cooking', 'false'),
             # [수정 2026-12-01] 작업 지시 21: 매장 기능(기본 꺼짐), 로봇의
             # 손님 추적 요구(비우면 로봇 런치 기본값)
-            ('store', 'false'), ('guest_track_required', '')]
+            ('store', 'false'), ('guest_track_required', ''),
+            # [수정 2026-12-05] 작업 지시 28 10.3: 자리 점유(TABLE_OCCUPANCY)
+            ('occupancy_guide', 'false'), ('occupancy_gate', 'false'),
+            ('occupancy_valid_sec', '5.0'),
+            # [수정 2026-12-05] 작업 지시 33: 자리 점유 카메라 판정·송신
+            # (store:=true 일 때만)과 장치(by-id)
+            ('occupancy_camera', 'false'),
+            # 작업 지시 33 추가: 판정 화면 창(녹화용, 크기·위치 WxH+X+Y)
+            ('occupancy_show', 'false'),
+            ('occupancy_show_geometry', '960x540+0+0'),
+            ('occupancy_device', '/dev/v4l/by-id/'
+             'usb-046d_HD_Pro_Webcam_C920-video-index0')]
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in args] +
                              [OpaqueFunction(function=setup)])

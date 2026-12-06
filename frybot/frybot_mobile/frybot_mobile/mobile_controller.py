@@ -44,7 +44,11 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 # [수정 2026-11-19] T-41: 기본 QoS 이벤트 처리기를 끄는 데 씀
 from rclpy.event_handler import PublisherEventCallbacks
 from rclpy.event_handler import SubscriptionEventCallbacks
+# [수정 2026-12-05] 작업 지시 29 11.1(T-89): 종료 처리
+# (pinky_driver T-59·T-62 방식)
+from rclpy.executors import ExternalShutdownException
 from rclpy.executors import MultiThreadedExecutor
+from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
 from rclpy.node import Node
 from rclpy.time import Time
 from rclpy.qos import DurabilityPolicy
@@ -224,6 +228,13 @@ class MobileController(Node):
         self.yield_reverse = p('yield_reverse', True).value
         self.lidar_yaw = p('lidar_yaw', math.pi).value
         self.rear_stop = p('rear_stop_dist', 0.10).value     # m from the lidar (the rear edge is 4.5 cm behind it)
+        # [수정 2026-12-05] 작업 지시 28 10.2 5번(B-2): 도킹 중 라이다 정지·스캔
+        # 끊김으로 섰을 때 도크 자세까지 남은 거리가 이 값(m) 이하면 도착,
+        # 넘으면 경로를 DOCK_BLOCKED 로 돌려줌(전에는 거리와 관계없이 도착).
+        # 0.04: v06b·v07 D1_STOP 설계상 약 2 mm, 11-27 H2 후진 도킹 로그 +25~
+        # +34 mm(실제는 추정보다 벽 쪽, 5 cm 지도)를 도착으로 남기는 값
+        self.dock_arrive_tol = float(p('dock_arrive_tol', 0.04).value)
+        self.dock_fail = ''   # 도킹 구간 실패 사유(경로 실행 루프가 읽고 비움)
         self.rear, self.rear_t = None, 0.0                   # nearest return behind the robot, wall time of the scan
         # [수정 2026-11-26] 후진 도킹: 뒤 라이다 평가를 켠 시각(_rear_clear)
         self.rear_since = 0.0
@@ -734,7 +745,9 @@ class MobileController(Node):
         동행·무진행을 확인한 뒤, 구간마다 정밀 도킹 / cmd_vel 직접 주행 /
         Nav2 / 직선 주행 중 하나로 움직인다. 결과 reason: OK, E_STOP,
         FMS_RESTART, CANCELED, PREEMPTED, GUEST_LOST, NO_PROGRESS,
-        NAV2_FAILED.
+        NAV2_FAILED, DOCK_BLOCKED(도킹 중 라이다로 섰는데 도크까지
+        dock_arrive_tol 넘게 남음), DOCK_NO_ENTRY(도크 한 노드 경로, 작업
+        지시 30), ARM_BUSY, ARM_*(서빙 팔 접기 실패).
         """
         goal = gh.request
         # route: Waypoint 목록, pv: 경로 번호, guide: 손님 안내(후진·저속)
@@ -760,6 +773,26 @@ class MobileController(Node):
         if reached == 0:
             self.node_id = route[0].node_id
         self._fb(gh, pv, reached, 'ACCEPTED')  # 수락 피드백
+        # [수정 2026-12-05] 작업 지시 30 R05-01: 도크로 끝나는 한 노드 경로는
+        # 도킹 분기(tgt > 0)를 타지 못해 일반 구간으로 도크에 들어갔음(라이다
+        # 정지·DOCK_BLOCKED 판정·도크 방향 맞춤 없음). 도크에서
+        # dock_arrive_tol 넘게 떨어져 있으면 움직이지 않고 돌려줌(관제가 도크
+        # 앞 노드부터 다시 계획). 이미 도크에 선 경우(같은 노드 재정렬)는 그대로
+        if len(route) == 1 and reached < 0:
+            off = math.hypot(route[0].x - self.x, route[0].y - self.y)
+            if (self.docks.get((round(route[0].x, 3), round(route[0].y, 3)))
+                    is not None and off > self.dock_arrive_tol):
+                self._stop()
+                self.get_logger().error(
+                    f'{self.rid}: route is only the dock {route[0].node_id}, '
+                    f'{off * 1000:.0f} mm away (> '
+                    f'{self.dock_arrive_tol * 1000:.0f} mm): not driving into '
+                    'it as an ordinary segment, giving the route back '
+                    '(DOCK_NO_ENTRY)')
+                self.nav_state = 'IDLE'
+                res.reached_index, res.reason = reached, 'DOCK_NO_ENTRY'
+                gh.abort()
+                return res
         # [수정 2026-11-26] 서빙 팔 자세 연동: 실물 팔이 작업 중이면 경로를
         # 시작하지 않음(관제도 순서를 지키지만 로봇 쪽에서도 막음)
         # [수정 2026-12-01] 실물 팔 자세 연동일 때만(arm_link)
@@ -926,6 +959,15 @@ class MobileController(Node):
                     (pv, tgt), dock,
                     True if self.dock_backwards else rev[tgt], dt,
                     route[tgt - 1])
+                # [수정 2026-12-05] 작업 지시 28 10.2 5번: 도크 앞에서 막혀
+                # 섰으면 도착이 아니라 실패로 돌려줌(관제가 재시도 뒤 보류)
+                if self.dock_fail:
+                    why, self.dock_fail = self.dock_fail, ''
+                    self._stop()
+                    self.nav_state = 'IDLE'
+                    res.reached_index, res.reason = reached, why
+                    gh.abort()
+                    return res
             # [수정 2026-11-20] 막다른 노드에서 나가는 후진(dead_exit)도 같은
             # 방식(cmd_vel 직접, 뒤 라이다 검사)으로
             # [수정 2026-11-20] T-42(2차): 막다른 곳 첫 구간은 전진이어도 이
@@ -1035,6 +1077,12 @@ class MobileController(Node):
                 self.node_id, self.drive_error = route[tgt].node_id, False
                 self._fb(gh, pv, reached, 'MOVING')
             time.sleep(dt)
+        # [수정 2026-12-05] 작업 지시 29 11.1(T-89): 종료로 루프를 나왔으면
+        # 성공으로 보고하지 않고 멈추기만 함(전에는 닫힌 컨텍스트에 succeed
+        # 를 시도)
+        if not rclpy.ok():
+            self._stop()
+            return res
         # 경로 끝: 정지, 속도 제한 해제, 성공 결과
         self._stop()
         if self.drive == 'nav2':
@@ -1271,13 +1319,21 @@ class MobileController(Node):
         # [수정 2026-11-17] R1-1/T-22: 직접 주행(양보 후진, 도킹 creep) 중
         # 취소·선점되면 마지막 cmd_vel이 남아 계속 움직였음.
         # 정지할 때 항상 0 속도를 한 번 보냄
-        if self.drive != 'kinematic':
-            self.pub_cmd.publish(Twist())
-        self._dock_cancel()
-        if self.drive == 'cmd_vel':
-            self.pub_cmd.publish(Twist())
-        elif self.drive == 'nav2':
-            self._nav2_cancel()
+        # [수정 2026-12-05] 작업 지시 29 11.1(T-89): 종료 중(rclpy.ok() 거짓)
+        # 닫힌 컨텍스트에 발행·취소하다 난 RCLError 만 받음(traceback 이
+        # 남았음).
+        # 컨텍스트가 살아 있을 때의 RCLError 는 그대로 올림
+        try:
+            if self.drive != 'kinematic':
+                self.pub_cmd.publish(Twist())
+            self._dock_cancel()
+            if self.drive == 'cmd_vel':
+                self.pub_cmd.publish(Twist())
+            elif self.drive == 'nav2':
+                self._nav2_cancel()
+        except _rclpy.RCLError:
+            if rclpy.ok():
+                raise
 
     # ------------------------------------------------------------ precise docking
     def _detected(self, m):
@@ -1296,7 +1352,9 @@ class MobileController(Node):
         start -> turn (to the dock heading) -> docking (Nav2 docking server) -> trim (heading), or, when the dock is
         not straight ahead of the node the robot comes from or docking fails, drive (ordinary segment) -> trim.
         align(출발 전 방향 맞춤, T-44)·settle(creep) 단계도 있음. 앞 라이다로
-        멈추면(T-46) 도크 자세 앞이어도 True(그 자리를 도착으로 침)."""
+        멈추면(T-46) 도크 자세 앞이어도 True(그 자리를 도착으로 침).
+        [수정 2026-12-05] 작업 지시 28: 단, 남은 거리가 dock_arrive_tol 을
+        넘으면 False 를 돌려주고 self.dock_fail = 'DOCK_BLOCKED'."""
         k = self.dk
         fk = (round(d['x'], 3), round(d['y'], 3))  # 도크 키(지도 좌표)
         if k['key'] != fk:
@@ -1401,7 +1459,28 @@ class MobileController(Node):
                         f'{dist * 1000:.0f} mm < '
                         f'{stop_d * 1000:.0f} mm' if front is False
                         else 'no fresh scan for 1 s') + '), '
-                    f'{along * 1000:+.0f} mm short of the dock pose')
+                    f'{along * 1000:+.0f} mm short of the dock pose'
+                    # [수정 2026-12-05] 작업 지시 30 R05-02: 정상 도착도 남은
+                    # 거리 분포를 모을 수 있게 허용 거리를 함께 남김
+                    f' (tol {self.dock_arrive_tol * 1000:.0f} mm)')
+                # [수정 2026-12-05] 작업 지시 28 10.2 5번: 남은 거리가
+                # dock_arrive_tol 을 넘으면 도착으로 치지 않고 실패
+                if along > self.dock_arrive_tol:
+                    # [수정 2026-12-05] 작업 지시 30 R05-02: 남은 거리·라이다
+                    # 거리·허용 거리를 한 줄에(실기기 분포 수집용)
+                    self.get_logger().error(
+                        f'{self.rid}: docking at {d["name"]} blocked '
+                        f'{along * 1000:+.0f} mm short (> tol '
+                        f'{self.dock_arrive_tol * 1000:.0f} mm, {side} lidar '
+                        + (f'{dist * 1000:.0f} mm' if front is False
+                           else 'no fresh scan for 1 s')
+                        + '), giving the route back (DOCK_BLOCKED)')
+                    k.update(key=None, stage='', state='', handle=None,
+                             marker=-1, lat0=None, trim_t=None)
+                    if self.drive == 'nav2':
+                        self.pub_dock_target.publish(Int32(data=-1))
+                    self.dock_fail = 'DOCK_BLOCKED'
+                    return False
                 k.update(stage='trim', state='', handle=None,
                          front_stop=True)
             elif k['state'] == 'SUCCEEDED':
@@ -1958,22 +2037,56 @@ class MobileController(Node):
         self.pub_arm_js.publish(aj)
 
 
+# [수정 2026-12-05] 작업 지시 29 11.1(T-89): 종료 정리를 한곳에 모음
+def _on_exit(n: 'MobileController') -> None:
+    """종료 때 0 속도를 한 번 내고 마지막 자세·감시 요약을 남긴다.
+
+    컨텍스트가 살아 있고 cmd_vel 로 주행하는 구성(kinematic 이 아님)일 때만
+    0 속도를 낸다. 신호로 컨텍스트가 이미 내려갔으면 낼 수 없고, 그때의
+    정지는 pinky_driver 의 cmd_vel_timeout 이 맡는다. 자세 저장은 0 속도
+    발행이 실패해도 한다.
+
+    Args:
+        n: 끝나는 제어기 노드.
+
+    Raises:
+        RCLError: 컨텍스트가 살아 있는데 0 속도 발행이 실패했을 때.
+    """
+    try:
+        if n.drive != 'kinematic' and rclpy.ok():
+            try:
+                n.pub_cmd.publish(Twist())
+            except _rclpy.RCLError:
+                if rclpy.ok():
+                    raise
+    finally:
+        # [수정 2026-11-20] T-49: 끝날 때 마지막 자세 저장
+        if n.locz is not None:
+            n.locz.save(force=True)
+            # [수정 2026-11-20] T-52: 감시 요약 한 줄
+            if n.locz.p['monitor']:
+                n.locz.summary()
+
+
 def main():
-    """노드를 띄우고 6 스레드 실행기로 돈다. 끝날 때 마지막 자세 저장."""
+    """노드를 띄우고 6 스레드 실행기로 돈다. 끝날 때 정지·자세 저장."""
     rclpy.init()
     n = MobileController()
     ex = MultiThreadedExecutor(num_threads=6)
     ex.add_node(n)
+    # [수정 2026-12-05] 작업 지시 29 11.1(T-89): 신호로 컨텍스트가 내려간 길
+    # (ExternalShutdownException)도 받고, 종료 중 난 RCLError 만 정상 종료로
+    # 봄. 어느 길로 끝나도 0 속도(가능하면)·자세 저장·요약을 함
     try:
         ex.spin()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
-    # [수정 2026-11-20] T-49: 끝날 때 마지막 자세 저장
-    if n.locz is not None:
-        n.locz.save(force=True)
-        # [수정 2026-11-20] T-52: 감시 요약 한 줄
-        if n.locz.p['monitor']:
-            n.locz.summary()
+    except _rclpy.RCLError:
+        if rclpy.ok():
+            raise
+    finally:
+        _on_exit(n)
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

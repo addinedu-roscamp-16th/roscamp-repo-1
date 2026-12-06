@@ -10,6 +10,8 @@ Arms, guests and food stay simulated by the lightweight nodes.
 로봇마다 서빙 팔 대역(serving_arm_sim), serving_arm:=real 이면 그 로봇은 대역을
 띄우지 않고 /<robot>/serving_arm/arm_job 을 받을 구동부를 따로 띄워 시험.
 """
+# [수정 2026-12-05] 작업 지시 29 11.5 B-7a: 임시 폴더를 런치 종료 때 삭제
+import atexit
 import os
 import shutil
 import subprocess
@@ -27,6 +29,8 @@ from launch_ros.actions import Node
 from frybot_bringup.sim_net import apply_sim_network
 from frybot_bringup.urdf_tools import pinky_gz_urdf
 from frybot_control.layout import Graph, robot_ids
+# [수정 2026-12-05] 작업 지시 29 11.2 C-5c(T-93): 가상 매장 지도 이름
+from frybot_control.map_catalog import PROTO_MAP_ID
 from frybot_mobile.navigator import navigator_nodes
 from frybot_sim.gz_world_gen import world_sdf
 
@@ -56,7 +60,14 @@ def setup(context):
         런치 액션 목록(맨 앞이 gz sim 실행).
     """
     share = get_package_share_directory('frybot_bringup')
+    # [수정 2026-12-05] 작업 지시 29 11.2 C-5c(T-93): Gazebo 월드는 가상 매장
+    # 전용. 셸의 FRYBOT_MAP_ID 가 실측 지도면 로봇 출발 위치(Graph)·Nav2 는
+    # 그 지도, sim.launch(관제)도 그 지도로 떠 월드와 어긋날 수 있었음.
+    # 이 런치 안에서는 proto 로 고정하고 sim.launch 에도 map_id 로 넘김
+    os.environ['FRYBOT_MAP_ID'] = PROTO_MAP_ID
     tmp = tempfile.mkdtemp(prefix='frybot_gz_')  # 월드·URDF 임시 폴더
+    # [수정 2026-12-05] 작업 지시 29 11.5 B-7a: 런치가 정상 종료할 때 지움
+    atexit.register(shutil.rmtree, tmp, ignore_errors=True)
     # [수정 2026-11-17] A2: 통신 범위 설정을 sim_net 으로 옮김(sim.launch.py 와 공용)
     apply_sim_network(LC('net').perform(context),
                       LC('sim_domain').perform(context))
@@ -121,7 +132,11 @@ def setup(context):
     # 관제·매장·AMR 노드는 sim.launch.py 를 그대로 씀(drive, sim_time 등 전달)
     acts.append(IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(share, 'launch', 'sim.launch.py')),
-        launch_arguments={'drive': drive, 'rviz': LC('rviz'), 'scheduler': LC('scheduler'), 'planner': LC('planner'),
+        # [수정 2026-12-05] 작업 지시 29 11.2 C-5c(T-93): map_id:=proto 명시
+        launch_arguments={'map_id': PROTO_MAP_ID,
+                          'drive': drive, 'rviz': LC('rviz'),
+                          'scheduler': LC('scheduler'),
+                          'planner': LC('planner'),
                           'sim_time': 'true' if nav2 else 'false', 'standby': LC('standby'),
                           'robots': LC('robots'), 'net': LC('net'),
                           'sim_domain': LC('sim_domain'),

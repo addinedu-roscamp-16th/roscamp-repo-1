@@ -96,7 +96,11 @@ class RmfTaskScheduler(MinCostScheduler):
         # arm 단계의 작업 시간
         for t in tasks:
             moves = [(i, ph) for i, ph in enumerate(t.phases) if ph[0] == 'move']
-            wait = lambda i: sum(ph[2] for ph in t.phases[i + 1:i + 2] if ph[0] == 'arm')
+            # [수정 2026-12-05] 작업 지시 29 Q-6: E731 → def, B023 은 지금
+            # 반복의 t 를 기본 인자로 묶음(같은 반복 안에서만 불러 동작 같음)
+            def wait(i, t=t):
+                return sum(ph[2] for ph in t.phases[i + 1:i + 2]
+                           if ph[0] == 'arm')
             (i0, first), (i1, last) = moves[0], moves[-1]
             lines.append(f'{t.id} {srv.index[g.resolve(first[1])]} {wait(i0)} {srv.index[g.resolve(last[1])]} {wait(i1)} '
                          f'0 {1 if t.priority >= 3 else 0}')

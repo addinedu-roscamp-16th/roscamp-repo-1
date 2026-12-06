@@ -40,7 +40,9 @@ from sensor_msgs.msg import JointState
 import yaml
 
 from frybot_interfaces.action import ArmJob
+from frybot_interfaces.msg import FleetHeartbeat
 from frybot_mobile.arm_common import JOINTS
+from frybot_mobile.fms_watch import FmsWatch
 
 # myCobot 280 의 관절 한계(도), J1~J6. pymycobot 3.9.2 의 검사 값과 같음
 LIMITS_DEG = ((-168, 168), (-135, 135), (-150, 150), (-145, 145),
@@ -169,6 +171,12 @@ class ServingArmDriver(Node):
         # 않게 함
         self.lock = threading.Lock()
         self.busy = threading.Lock()         # 작업은 한 번에 하나만 받음
+        # [수정 2026-12-05] 작업 지시 28 10.2 4번(B-1): 관제 생존 신호 감시.
+        # mobile_controller 가 죽거나 네트워크가 끊겨도 팔이 섬. 한 번 받은 뒤
+        # fms_timeout(s, 0 이하면 끊김은 안 봄) 넘게 끊기거나 정지 목록에
+        # robot_id 가 있으면 멈추고 FMS_LOST·E_STOP 으로 끝냄
+        self.fms = FmsWatch(float(p('fms_timeout', 3.0).value), [self.rid])
+        self.fms_warned = False   # 생존 신호 없이 작업한다는 경고를 냈는지
         self.q_deg = None                    # 마지막으로 읽은 관절값(도)
         self.q_t = 0.0                       # q_deg 를 읽은 시각(time.time())
         # 작업 실행(_job, 끝날 때까지 블로킹)과 관절값 타이머가 함께 돌도록
@@ -184,6 +192,10 @@ class ServingArmDriver(Node):
                      callback_group=cb)
         # 5 Hz 로 관절값 발행
         self.create_timer(0.2, self._publish, callback_group=cb)
+        # [수정 2026-12-05] 작업 지시 28 10.2 4번
+        self.create_subscription(
+            FleetHeartbeat, '/fms/heartbeat',
+            lambda m: self.fms.beat(m.estop), 10, callback_group=cb)
         # 자세가 비어 있는 작업 이름(기동 로그용)
         empty = sorted(j for j, w in self.jobs.items() if not w)
         self.get_logger().info(
@@ -199,9 +211,24 @@ class ServingArmDriver(Node):
             return self.q_deg
         return None
 
+    # [수정 2026-12-05] 작업 지시 28 10.2 3·4번: 수락 때 작업 잠금을 기다리지
+    # 않고 잡음(검사와 획득을 한 번에, 전에는 locked() 검사 뒤 _job 에서 잡아
+    # 거의 동시에 온 두 번째 목표가 대기 뒤 실행됨). 잠금은 _job 이 풂.
+    # 관제 정지 중(정지 목록·끊김)이면 받지 않음
     def _goal(self, goal: ArmJob.Goal) -> GoalResponse:
-        """다른 작업을 하는 중이면 새 작업을 받지 않는다."""
-        if self.busy.locked():
+        """다른 작업 중이거나 관제가 세운 동안이면 새 작업을 받지 않는다.
+
+        Args:
+            goal: 받은 목표.
+
+        Returns:
+            ACCEPT 면 작업 잠금(busy)을 잡은 상태.
+        """
+        why = self.fms.reason()
+        if why:
+            self.get_logger().warn(f'{goal.job} 거절: {why}')
+            return GoalResponse.REJECT
+        if not self.busy.acquire(blocking=False):
             self.get_logger().warn(f'{goal.job} 거절: 다른 작업 수행 중')
             return GoalResponse.REJECT
         return GoalResponse.ACCEPT
@@ -229,8 +256,18 @@ class ServingArmDriver(Node):
     def _job(self, gh: ServerGoalHandle) -> ArmJob.Result:
         """작업 하나를 수행한다: 경유 자세를 차례로 지난다."""
         g = gh.request
-        with self.busy:
+        # [수정 2026-12-05] 작업 지시 28 10.2 3·4번: 잠금은 _goal 이 잡았고
+        # 여기서 풂. 생존 신호를 한 번도 못 받았으면 막지 않고 경고 한 번
+        if not self.fms.ever and not self.fms_warned:
+            self.fms_warned = True
+            self.get_logger().warn(
+                '관제 생존 신호(/fms/heartbeat)를 받은 적 없음: 관제 끊김·'
+                '비상 정지를 보지 못한 채 작업함(팔 단독 시험)')
+        try:
             reason = self._run(gh, g.job)
+        finally:
+            if self.busy.locked():
+                self.busy.release()
         if reason == 'OK':
             gh.succeed()
         elif reason == 'CANCELED':
@@ -253,7 +290,8 @@ class ServingArmDriver(Node):
 
         Returns:
             'OK', 'CANCELED', 'NO_POSE'(자세 미정), 'ARM_OFFLINE'(팔 무응답),
-            'ARM_TIMEOUT'(제시간에 자세에 닿지 못함) 중 하나.
+            'ARM_TIMEOUT'(제시간에 자세에 닿지 못함), [수정 2026-12-05] 작업
+            지시 28: 'E_STOP'(정지 목록), 'FMS_LOST'(관제 끊김) 중 하나.
         """
         path = self._waypoints(job)
         if not path:
@@ -306,6 +344,11 @@ class ServingArmDriver(Node):
             if gh.is_cancel_requested:
                 self._halt()
                 return 'CANCELED'
+            # [수정 2026-12-05] 작업 지시 28 10.2 4번: 관제 끊김·정지 목록
+            why = self.fms.reason()
+            if why:
+                self._halt()
+                return why
             a = self._angles()
             if a and max(abs(x - y) for x, y
                          in zip(a, target, strict=True)) < self.tol:

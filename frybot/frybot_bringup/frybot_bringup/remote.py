@@ -3,7 +3,10 @@
 See robot_remote.py and the registry ~/.config/frybot/robots.yaml.
 [수정 2026-11-18] P2: 등록부 위치를 실제 경로로(예전 config/robots.yaml).
 """
+# [수정 2026-12-05] 작업 지시 29 11.5 B-7a: RViz 임시 폴더를 런치 종료 때 삭제
+import atexit
 import os
+import shutil
 
 from ament_index_python.packages import get_package_prefix
 from launch.actions import ExecuteProcess, LogInfo
@@ -137,8 +140,11 @@ def fleet_rviz_config(robot_ids, hide_displays: bool = False):
     if hide_displays:
         out = out.replace('Panels:\n- Class: rviz_common/Displays\n'
                           '  Name: Displays\n', 'Panels: []\n', 1)
-    # 임시 폴더는 지우지 않음
-    path = os.path.join(tempfile.mkdtemp(prefix='frybot_fleet_rviz_'), 'fleet.rviz')
+    # [수정 2026-12-05] 작업 지시 29 11.5 B-7a: 지우지 않던 임시 폴더를
+    # 런치 프로세스(real·fleet_rviz)가 정상 종료할 때 atexit 로 지움
+    folder = tempfile.mkdtemp(prefix='frybot_fleet_rviz_')
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    path = os.path.join(folder, 'fleet.rviz')
     with open(path, 'w') as stream:
         stream.write(out)
     return path

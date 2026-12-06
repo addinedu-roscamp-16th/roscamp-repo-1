@@ -72,9 +72,10 @@ function show(name) {
 const cart = () => Object.entries(qty).filter(e => e[1] > 0);
 // 메뉴 카드와 담은 수 다시 그리기
 function renderMenu() {
+  // [수정 2026-12-05] 작업 지시 29 11.2 C-5b(T-92): 서버 값을 esc() 로
   $id('menu').innerHTML = Object.entries(MENU).map(([k, m]) => '<div class="item"><div class="pic">' + (ICON[k] || '🍽') + '</div><b>' + esc(m.name) +
-    '</b><div class="qty"><button type="button" data-menu="' + k + '" data-d="-1">−</button><span>' + (qty[k] || 0) +
-    '</span><button type="button" data-menu="' + k + '" data-d="1">+</button></div></div>').join('');
+    '</b><div class="qty"><button type="button" data-menu="' + esc(k) + '" data-d="-1">−</button><span>' + (qty[k] || 0) +
+    '</span><button type="button" data-menu="' + esc(k) + '" data-d="1">+</button></div></div>').join('');
   const n = cart().reduce((s, e) => s + e[1], 0);
   $id('cartCount').textContent = n;
   $id('toConfirm').disabled = !n;
@@ -154,26 +155,29 @@ async function tick() {
   if (!Object.keys(MENU).length && R.menu) { MENU = R.menu; renderMenu(); }
   const t = (R.tables || []).find(x => x.id === id);
   if (!t) return;
-  $id('tstate').textContent = TABLE_KO[t.state] || t.state;
+  // [수정 2026-12-05] 착석 확인(편집장 요청): 안내 도착 뒤 착석 확인 전
+  // (seat_wait)에는 메뉴를 열지 않고 착석 안내만 보여 줌
+  $id('tstate').textContent = t.seat_wait ? '착석 확인 중' : (TABLE_KO[t.state] || t.state);
   const inUse = t.state === 'IN_USE' || t.state === 'VACANT_CHECK';
   if (t.visit !== visit) { visit = t.visit; wanted = ''; for (const k in qty) qty[k] = 0; renderMenu(); $id('endNote').textContent = ''; }
   const orders = (R.orders || []).filter(o => o.table === id && o.visit === t.visit);
   $id('toStatus').hidden = !(inUse && orders.length && view !== 't3');
   if (!inUse) {
     $id('t5').hidden = true;
-    $id('idleTitle').textContent = {AVAILABLE: '어서 오세요', ASSIGNED: '손님이 오고 계세요', COLLECTING: '테이블을 정리하고 있어요', CLOSED: '지금은 이용할 수 없는 테이블이에요'}[t.state] || '';
-    $id('idleSub').textContent = {AVAILABLE: '입구에서 접수하면 안내 로봇이 이 테이블로 모셔 와요.', ASSIGNED: '착석하면 여기에서 주문할 수 있어요.',
+    $id('idleTitle').textContent = t.seat_wait ? '자리에 앉아 주세요' : {AVAILABLE: '어서 오세요', ASSIGNED: '손님이 오고 계세요', COLLECTING: '테이블을 정리하고 있어요', CLOSED: '지금은 이용할 수 없는 테이블이에요'}[t.state] || '';
+    $id('idleSub').textContent = t.seat_wait ? '착석이 확인되면 여기에서 메뉴를 고를 수 있어요.' : {AVAILABLE: '입구에서 접수하면 안내 로봇이 이 테이블로 모셔 와요.', ASSIGNED: '착석하면 여기에서 주문할 수 있어요.',
       COLLECTING: '이용해 주셔서 감사합니다. 식기를 회수하고 있어요.'}[t.state] || '';
     show('idle');
   } else {
     const next = wanted || (orders.length ? 't3' : 't1');
     if (view !== next) show(next);
+    // [수정 2026-12-05] 작업 지시 29 11.2 C-5b(T-92): 서버 값을 esc() 로
     $id('orders').innerHTML = orders.length ? orders.slice().reverse().map(o => {
       const now = ORDER_STEP[o.state];
-      return '<div class="ord" style="margin-bottom:14px"><h3>주문 #' + o.id + '<span class="tagc">' + ko(o.state) + '</span></h3><div class="stepper">' +
+      return '<div class="ord" style="margin-bottom:14px"><h3>주문 #' + esc(o.id) + '<span class="tagc">' + esc(ko(o.state)) + '</span></h3><div class="stepper">' +
         ['접수', '조리 중', '서빙', '완료'].map((label, i) => '<div class="' + (now === undefined ? '' : i < now || now === 3 ? 'done' : i === now ? 'now' : '') +
           '"><i></i>' + label + '</div>').join('') + '</div><div class="lines">' + o.items.map(i => '<div><span>' + esc(i.name) + '</span><span class="sub">' +
-          (ITEM_KO[i.state] || ko(i.state)) + '</span></div>').join('') + '</div></div>';
+          esc(ITEM_KO[i.state] || ko(i.state)) + '</span></div>').join('') + '</div></div>';
     }).join('') : '<div class="panel">주문 내역이 없습니다.</div>';
     $id('end').disabled = !t.can_end;
     if (!$id('endNote').textContent || t.can_end) $id('endNote').textContent = t.can_end ? '' : '모든 음식이 전달된 뒤에 이용을 마칠 수 있어요.';

@@ -15,9 +15,19 @@ UIs:  http://localhost:8080 (reception / table / admin)   http://localhost:8090 
 
 경량 시뮬레이션 전체(관제, 웹, 가상 로봇, 매장·손님·조리 팔 대역, RViz)를
 한 번에 띄우는 런치. 로봇은 Nav2 없이 자세를 직접 움직임(drive:=kinematic).
+
+[수정 2026-12-05] 작업 지시 33: 실물 자리 점유 카메라 값으로 시험
+  sim_occupancy:=false occupancy_camera:=true
+  대역 ai_server 의 TABLE_OCCUPANCY 를 끄고 관제 PC 의 자리 점유 카메라
+  판정(frybot_ai occupancy_cam, occupancy_device 기본 C920 by-id)을 보냄.
+  시뮬 손님은 카메라에 보이지 않음(착석 뒤 '사람 없음'으로 이용 종료될 수 있음)
+  occupancy_show:=true occupancy_show_geometry:=WxH+X+Y 면 판정 화면 창
 """
+# [수정 2026-12-05] 작업 지시 29 11.5 B-7a: RViz 임시 폴더를 런치 종료 때 삭제
+import atexit
 import os
 import re
+import shutil
 import tempfile
 
 from ament_index_python.packages import get_package_share_directory
@@ -305,9 +315,12 @@ def rviz_config(robots, nav2=False, store=True, focus=None, costmaps=False):
     if focus:
         text = re.sub(r'(Focal Point:\n\s+X: )\S+(\n\s+Y: )\S+',
                       lambda k: f'{k.group(1)}{focus[0]:.2f}{k.group(2)}{focus[1]:.2f}', text)
-    # 실행마다 새 임시 폴더에 씀(지우지 않음)
-    path = os.path.join(tempfile.mkdtemp(prefix='frybot_rviz_'),
-                        'sim_store.rviz')
+    # 실행마다 새 임시 폴더에 씀
+    # [수정 2026-12-05] 작업 지시 29 11.5 B-7a(R16-45): 지우지 않던 폴더를
+    # 런치 프로세스가 정상 종료할 때 atexit 로 지움(SIGKILL 이면 남음)
+    folder = tempfile.mkdtemp(prefix='frybot_rviz_')
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    path = os.path.join(folder, 'sim_store.rviz')
     open(path, 'w').write(text)
     return path
 
@@ -344,12 +357,15 @@ def measured_nodes(map_id, robots, g, st):
     nodes = [
         # Central Control: 식당 상태, 실행 기록(runs/<run_id>)
         # [수정 2026-12-01] store_ops·qr_vacant_sec: 매장 시뮬 접수·주문
+        # [수정 2026-12-05] 작업 지시 28 10.6: qr_vacant_sec -> vacant_sec
         Node(package='frybot_control', executable='central_control',
              output='screen',
              parameters=[{'run_id': g('run_id'),
                           'scenario': g('scenario_name'), 'robot_ids': robots,
                           'store_ops': ops,
-                          'qr_vacant_sec': float(g('qr_vacant_sec'))}]),
+                          'vacant_sec': float(g('vacant_sec')),
+                          # [수정 2026-12-05] 작업 지시 28 10.3
+                          **occupancy_params(g)}]),
         # Task Manager: 스케줄러·플래너·속도와 출발 노드 자동 이동 등
         Node(package='frybot_control', executable='task_manager', output='screen',
              parameters=[{'scheduler': g('scheduler'), 'planner': g('planner'), 'speed': speed, 'guide_speed': guide,
@@ -430,8 +446,10 @@ def store_nodes(store: dict, g) -> list:
     Returns:
         런치 노드 목록.
     """
-    nodes = [Node(package='frybot_sim', executable=name, output='screen')
-             for name in ('ai_server', 'world', 'customer_ui')]
+    # [수정 2026-12-05] 작업 지시 28 10.3: ai_server 에 시험용 추가 착석 인원
+    nodes = [ai_server_node(g)] + occupancy_camera_nodes(g)
+    nodes += [Node(package='frybot_sim', executable=name, output='screen')
+              for name in ('world', 'customer_ui')]
     nodes += cooking_nodes(tuple(COOK_ARMS),
                            undercooked_prob=float(g('undercooked_prob')))
     arm_full = jetcobot_urdf(1.0)
@@ -454,6 +472,63 @@ def store_nodes(store: dict, g) -> list:
     return nodes
 
 
+# [수정 2026-12-05] 작업 지시 28 10.3: 신규
+def occupancy_params(g) -> dict:
+    """central_control 의 자리 점유 파라미터(런치 인자 그대로).
+
+    Args:
+        g: 런치 인자 이름을 받아 값을 돌려주는 함수.
+
+    Returns:
+        occupancy_guide, occupancy_gate, occupancy_valid_sec.
+    """
+    return {'occupancy_guide': g('occupancy_guide') == 'true',
+            'occupancy_gate': g('occupancy_gate') == 'true',
+            'occupancy_valid_sec': float(g('occupancy_valid_sec'))}
+
+
+# [수정 2026-12-05] 작업 지시 28 10.3: 신규
+def ai_server_node(g) -> Node:
+    """AI 서버 대역 노드(occupancy_extra 를 주면 시험용 추가 인원 파일).
+
+    Args:
+        g: 런치 인자 이름을 받아 값을 돌려주는 함수.
+
+    Returns:
+        런치 노드.
+    """
+    extra = g('occupancy_extra')
+    args = ['--occupancy-extra', extra] if extra else []
+    # [수정 2026-12-05] 작업 지시 33: sim_occupancy:=false 면 대역의
+    # TABLE_OCCUPANCY 를 보내지 않음(실물 자리 점유 카메라 값과 섞이지 않게)
+    if g('sim_occupancy') == 'false':
+        args.append('--no-occupancy')
+    return Node(package='frybot_sim', executable='ai_server', output='screen',
+                arguments=args)
+
+
+# [수정 2026-12-05] 작업 지시 33: 신규
+def occupancy_camera_nodes(g) -> list:
+    """실물 자리 점유 카메라 판정·송신 노드(occupancy_camera:=true 일 때).
+
+    Args:
+        g: 런치 인자 이름을 받아 값을 돌려주는 함수.
+
+    Returns:
+        런치 노드 목록(끄면 빈 목록).
+    """
+    if g('occupancy_camera') != 'true':
+        return []
+    return [Node(package='frybot_ai', executable='occupancy_cam',
+                 output='screen',
+                 arguments=['run', '--device', g('occupancy_device'),
+                            '--central-url',
+                            'http://127.0.0.1:8100/ai/result',
+                            *(['--show', '--show-geometry',
+                               g('occupancy_show_geometry')]
+                              if g('occupancy_show') == 'true' else [])])]
+
+
 def setup(context):
     """런치 인자를 읽어 띄울 노드 목록을 만든다(OpaqueFunction 콜백).
 
@@ -471,7 +546,9 @@ def setup(context):
             모자랄 때.
     """
     # g('이름'): 런치 인자 값을 문자열로 읽음
-    g = lambda k: LC(k).perform(context)
+    # [수정 2026-12-05] 작업 지시 29 Q-6: E731 lambda 대입 → def
+    def g(k):
+        return LC(k).perform(context)
     # [수정 2026-11-17] A2: 통신 범위 설정을 sim_net 으로 옮김. 기본(net:=sim)은
     # 시뮬 전용 도메인이라 켜져 있는 Pinky 가 시뮬의 경로를 받지 않음
     apply_sim_network(g('net'), g('sim_domain'))
@@ -494,10 +571,15 @@ def setup(context):
         return measured_nodes(map_id, ROBOTS, g, st)
     # 가상 매장(proto): 관제 PC 노드 + 매장 대역(AI 서버, 매장·손님, 손님 UI)
     nodes = [
-        # Central Control: qr_vacant_sec = 의자 QR 이 보인 뒤 빈자리 판정까지(초)
+        # Central Control: vacant_sec = 자리 점유 카메라가 사람 없음을 본 뒤
+        # 이용 종료까지(초). [수정 2026-12-05] 작업 지시 28 10.6:
+        # qr_vacant_sec 에서 이름 바꿈(의자 QR 삭제)
         Node(package='frybot_control', executable='central_control', output='screen',
-             parameters=[{'run_id': g('run_id'), 'scenario': g('scenario_name'), 'qr_vacant_sec': float(g('qr_vacant_sec')),
-                          'robot_ids': ROBOTS}]),
+             parameters=[{'run_id': g('run_id'), 'scenario': g('scenario_name'),
+                          'vacant_sec': float(g('vacant_sec')),
+                          'robot_ids': ROBOTS,
+                          # [수정 2026-12-05] 작업 지시 28 10.3
+                          **occupancy_params(g)}]),
         # Task Manager: cook_time_scale = 조리 시간 축소 배율
         Node(package='frybot_control', executable='task_manager', output='screen',
              parameters=[{'scheduler': g('scheduler'), 'planner': g('planner'), 'speed': speed, 'guide_speed': guide,
@@ -515,7 +597,10 @@ def setup(context):
                           # [수정 2026-11-18] P3: 매장 시뮬 상태 구독
                           'sim_world': True}]),
         # AI 서버 대역(UDP :9100 수신, 결과를 HTTP :8100 으로)
-        Node(package='frybot_sim', executable='ai_server', output='screen'),
+        # [수정 2026-12-05] 작업 지시 28 10.3: TABLE_OCCUPANCY 도 보냄
+        ai_server_node(g),
+        # [수정 2026-12-05] 작업 지시 33: 실물 자리 점유 카메라(기본 끔)
+        *occupancy_camera_nodes(g),
         # 가상 매장·손님(/sim/world_state, RViz 마커)
         Node(package='frybot_sim', executable='world', output='screen'),
         # 손님 시뮬레이터 화면(HTTP :8090)
@@ -559,7 +644,10 @@ def generate_launch_description():
     # auto_home 기본 true 는 실측 지도 시뮬에만 쓰이고, 가상 매장은
     # setup 에서 False 로 고정함
     args = [('scheduler', 'min_cost_eta_rh'), ('planner', 'sipp'), ('rviz', 'true'), ('drive', 'kinematic'),
-            ('speed', '0.08'), ('guide_speed', '0.05'), ('cook_time_scale', '20.0'), ('qr_vacant_sec', '8.0'),
+            ('speed', '0.08'), ('guide_speed', '0.05'),
+            ('cook_time_scale', '20.0'),
+            # [수정 2026-12-05] 작업 지시 28 10.6: qr_vacant_sec -> vacant_sec
+            ('vacant_sec', '8.0'),
             ('undercooked_prob', '0.25'), ('run_id', ''), ('standby', 'true'), ('sim_time', 'false'), ('scenario_name', 'interactive'),
             # [수정 2026-11-17] A2: net 기본값 lan -> sim (시뮬 전용 도메인
             # sim_domain). 시뮬의 관제와 /pinky1..3 이 실기기와 같은 도메인(73)에
@@ -578,5 +666,19 @@ def generate_launch_description():
             ('serving_robots', ''),
             # [수정 2026-12-01] 실측 지도에 store 가 있으면 매장 기능을 켬.
             # false 면 예전 구성(노드 간 이동만)
-            ('store', 'true')]
+            ('store', 'true'),
+            # [수정 2026-12-05] 작업 지시 28 10.3: 자리 점유 기반 안내
+            # (occupancy_guide), 회수·비우기 전 확인(occupancy_gate), 관측
+            # 유효 시간(초), 시험용 추가 착석 인원 JSON 파일(ai_server)
+            ('occupancy_guide', 'false'), ('occupancy_gate', 'false'),
+            ('occupancy_valid_sec', '5.0'), ('occupancy_extra', ''),
+            # [수정 2026-12-05] 작업 지시 33: 대역 ai_server 의 자리 점유
+            # 송신(기본 true = 예전과 같음), 실물 자리 점유 카메라 판정·송신
+            # (frybot_ai occupancy_cam, 기본 끔)과 장치
+            # occupancy_show: 판정 화면 창(녹화용, 크기·위치 WxH+X+Y)
+            ('sim_occupancy', 'true'), ('occupancy_camera', 'false'),
+            ('occupancy_show', 'false'),
+            ('occupancy_show_geometry', '960x540+0+0'),
+            ('occupancy_device', '/dev/v4l/by-id/'
+             'usb-046d_HD_Pro_Webcam_C920-video-index0')]
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in args] + [OpaqueFunction(function=setup)])
