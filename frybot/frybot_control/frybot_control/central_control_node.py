@@ -310,9 +310,12 @@ class CentralControl(Node, RestaurantIO):
     def _place_order(self, req, res):
         with self.lock:
             self.rest.now = time.time()
+            res.replayed = bool(req.request_key and (req.visit_id, req.request_key) in self.rest.order_requests)
             res.accepted, res.order_id, res.message = self.rest.place_order(
-                req.table_id, list(zip(req.menu_codes, req.quantities)))
-        if res.accepted and self.pub_voice is not None:
+                req.table_id, list(zip(req.menu_codes, req.quantities)),
+                visit_id=req.visit_id, request_key=req.request_key)
+            res.replayed = res.replayed and res.accepted
+        if res.accepted and not res.replayed and self.pub_voice is not None:
             self.pub_voice.publish(String(data='order_received'))
         return res
 

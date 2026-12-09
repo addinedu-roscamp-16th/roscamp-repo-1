@@ -326,7 +326,8 @@ class WebService(Node):
         # [수정 2026-11-26] I/F v0.3 최종 판 이름: SubmitOrder -> PlaceOrder
         r = self._call('order', PlaceOrder.Request(
             table_id=int(b['table_id']), menu_codes=[m for m, _ in items],
-            quantities=[q for _, q in items]))
+            quantities=[q for _, q in items], visit_id=int(b.get('visit_id', 0)),
+            request_key=b.get('request_key', '')))
         return {'ok': r.accepted, 'order_id': r.order_id, 'message': r.message}
 
     # [수정 2026-11-25] I/F 정의서 v0.2 이름: EndUse -> EndVisit

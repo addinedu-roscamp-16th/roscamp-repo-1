@@ -109,6 +109,7 @@ class Restaurant:
         self.tables = {tid: dict(id=tid, seats=t['seats'], state='AVAILABLE', visit=0, vacant_since=None, t_end=0.0)
                        for tid, t in tables.items()}
         self.visits, self.orders, self.items = {}, {}, {}
+        self.order_requests = {}
         self.incidents = []
         # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 거절된 SERVE·COLLECT 재요청
         # 목록 [시각, 임무 인자, 콜백]과 거절 알람(열쇠 -> incident)
@@ -163,17 +164,31 @@ class Restaurant:
         return True, vid, t['id'], f"{t['id']}번 테이블로 안내해 드립니다."
 
     # ------------------------------------------------------------ table tablet
-    def place_order(self, table_id, items):
+    def place_order(self, table_id, items, *, visit_id=0, request_key=''):
         """주문 접수: 음식 한 접시마다 항목을 만들고 조리(COOK) 임무를 요청한다.
 
         Args:
             table_id: 테이블 번호(착석 중이어야 함).
             items: (메뉴 코드, 수량) 목록. 수량 0 이하는 빼고 본다.
+            visit_id: 외부 호출자가 지정하는 ROS 방문 번호.
+            request_key: 같은 방문에서 접수 결과를 재사용할 요청 키.
 
         Returns:
             (접수 여부, 주문 번호(거절이면 0), 안내 문구).
         """
         t = self.tables.get(table_id)
+        if request_key and (not visit_id or len(request_key) > 128):
+            return False, 0, '방문 번호 또는 주문 요청 키를 확인해 주세요.'
+        items = [(menu, int(qty)) for menu, qty in items if int(qty) > 0]
+        identity = (visit_id, request_key)
+        fingerprint = (table_id, tuple(sorted(items)))
+        if request_key and identity in self.order_requests:
+            prior, result = self.order_requests[identity]
+            if prior != fingerprint:
+                return False, 0, '같은 주문 요청 키에 다른 내용이 들어왔습니다.'
+            return result
+        if visit_id and (not t or t['visit'] != visit_id):
+            return False, 0, '현재 테이블의 방문 번호와 일치하지 않습니다.'
         # [수정 2026-12-05] 착석 확인(편집장 요청): 안내 도착만 하고 착석이
         # 확인되지 않은 테이블(ASSIGNED + 방문 SEATED)의 주문도 거절하고
         # 거절을 기록(전에는 도착만으로 IN_USE 가 되어 바로 COOK 이 나감)
@@ -187,7 +202,6 @@ class Restaurant:
                 if why == 'seat_unconfirmed':
                     return False, 0, '착석이 확인된 뒤에 주문할 수 있습니다.'
             return False, 0, '착석한 테이블에서만 주문할 수 있습니다.'
-        items = [(m_, int(q)) for m_, q in items if int(q) > 0]
         if not items or any(m_ not in MENU or q > self.max_qty for m_, q in items):
             return False, 0, '메뉴 또는 수량을 확인해 주세요.'
         self.seq['order'] += 1
@@ -207,7 +221,10 @@ class Restaurant:
                 self.io.submit_task(lambda tid, it=it: it.update(cook_task=tid), task_type='COOK', visit_id=o['visit'],
                                     order_id=oid, item_id=it['id'], table_id=table_id, menu=menu)
         self._save_order(o)
-        return True, oid, '주문이 접수되었습니다.'
+        result = (True, oid, '주문이 접수되었습니다.')
+        if request_key:
+            self.order_requests[identity] = (fingerprint, result)
+        return result
 
     def can_end_use(self, table_id):
         """이용 중인 테이블의 음식이 모두 전달(또는 취소)됐는지.
