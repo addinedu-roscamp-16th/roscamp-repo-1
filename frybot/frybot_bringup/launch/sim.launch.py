@@ -643,7 +643,9 @@ def generate_launch_description():
     # (인자 이름, 기본값). 뜻은 src/frybot/README.md 의 런치 인자 표.
     # auto_home 기본 true 는 실측 지도 시뮬에만 쓰이고, 가상 매장은
     # setup 에서 False 로 고정함
-    args = [('scheduler', 'min_cost_eta_rh'), ('planner', 'sipp'), ('rviz', 'true'), ('drive', 'kinematic'),
+    # [수정 2026-12-09] 기본 플래너 sipp -> ccbs. T-103: CCBS 수정 뒤 가상 매장
+    # 6조건·v07 30회 모두 --check 통과, 혼잡할 때 sipp 보다 빠름
+    args = [('scheduler', 'min_cost_eta_rh'), ('planner', 'ccbs'), ('rviz', 'true'), ('drive', 'kinematic'),
             ('speed', '0.08'), ('guide_speed', '0.05'),
             ('cook_time_scale', '20.0'),
             # [수정 2026-12-05] 작업 지시 28 10.6: qr_vacant_sec -> vacant_sec

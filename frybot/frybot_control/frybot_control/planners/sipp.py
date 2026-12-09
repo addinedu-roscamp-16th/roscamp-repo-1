@@ -18,13 +18,17 @@ class SippPlanner(PathPlanner):
     coordinated = True
     description = '우선순위 SIPP (연속 시간, 안전 구간 탐색)'
 
-    def plan(self, graph, req, table):
+    # [수정 2026-12-09] start_limit 추가: CCBS 하위 탐색에서 출발 노드
+    # 제약을 grace 로 늘리지 않고 그대로 지키게 함(기본 INF = 예전과 같음)
+    def plan(self, graph, req, table, start_limit=INF):
         """다른 로봇 예약을 피하는 시간 최단 경로를 찾는다.
 
         Args:
             graph: 로드맵(layout.Graph).
             req: 계획 요청(PlanRequest).
             table: 다른 로봇의 예약표.
+            start_limit: 출발 노드를 이 시각 전에 떠나 다음 노드에 닿아야
+                함(초). CCBS 제약용. 기본 INF 는 제한 없음.
 
         Returns:
             list[Step] | None: 출발부터 목적까지의 경로. 목적 노드에
@@ -37,6 +41,11 @@ class SippPlanner(PathPlanner):
             return None
         # 출발 노드는 지금 서 있는 곳이라 t0 부터 첫 안전 구간으로 둠
         s_end = start_interval_end(table, start, t0)
+        # [수정 2026-12-09] CCBS 제약: 출발 노드를 비워야 하는 시각을 넘기지
+        # 않음. 지금 바로 비워야 하면 지킬 수 없는 제약이라 None
+        s_end = min(s_end, start_limit)
+        if s_end <= t0:
+            return None
         s_key = (start, t0)                       # state key: (node, interval start)
         ivals = {start: [(t0, s_end)]}
 

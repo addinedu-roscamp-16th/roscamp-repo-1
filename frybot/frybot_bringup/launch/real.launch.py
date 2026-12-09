@@ -298,7 +298,9 @@ def generate_launch_description():
         LaunchDescription. 인자의 뜻은 모듈 docstring 과 README 참고.
     """
     # (인자 이름, 기본값) 목록
-    args = [('robots', ''), ('scheduler', 'min_cost_eta_rh'), ('planner', 'sipp'), ('speed', '0.08'),
+    # [수정 2026-12-09] 기본 플래너 sipp -> ccbs. T-103: CCBS 수정 뒤 가상 매장
+    # 6조건·v07 30회 모두 --check 통과, 혼잡할 때 sipp 보다 빠름
+    args = [('robots', ''), ('scheduler', 'min_cost_eta_rh'), ('planner', 'ccbs'), ('speed', '0.08'),
             ('guide_speed', '0.05'), ('cook_time_scale', '20.0'), ('standby', 'false'),
             ('run_id', ''), ('map_id', ''), ('web_port', '8080'), ('ai_http_port', '8100'),
             ('remote', 'true'), ('robots_file', ''), ('rviz', 'true'), ('prefer_yield', 'true'), ('poses', ''),
