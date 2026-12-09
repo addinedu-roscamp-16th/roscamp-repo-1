@@ -1,0 +1,17 @@
+# FryBot 음성 안내와 LCD 표정
+
+ROS 2 Jazzy 환경에서 `colcon build --packages-select frybot_voice`로 빌드하고 작업 공간의 `install/setup.bash`를 불러옵니다.
+
+```bash
+ros2 launch frybot_voice voice.launch.py
+ros2 topic pub --once /voice_event std_msgs/msg/String "{data: 'serve_arrive'}"
+ros2 topic pub --once /voice_event std_msgs/msg/String "{data: 'serve_take'}"
+```
+
+음성은 실행 장치에서 재생됩니다. `pw-play` 또는 `paplay`와 오디오 출력 장치가 필요합니다. 패키지에 포함된 안내는 MP3를 재생합니다. 일반 문장 입력은 기존 TTS 경로를 사용합니다.
+
+LCD 표정을 쓰려면 실행 환경에 `pinky_interfaces`가 있어야 합니다. Pinky에서 `ros2 run pinky_emotion emotion_server`로 `/set_emotion` 서비스를 실행합니다.
+
+`idle`은 표정만 기본으로 되돌립니다. `welcome`, `guide_follow`, `guide_arrive`, `order_received`, `serve_arrive`, `serve_take`, `error_stop`은 음성과 표정을 함께 요청합니다.
+
+관제와 테이블 UI에서 이 이벤트를 발행하는 연동은 별도로 필요합니다. 예제 좌표 감시를 실행하려면 `monitor_demo_waypoints:=true`를 지정하세요.
