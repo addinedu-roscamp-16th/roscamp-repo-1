@@ -14,6 +14,7 @@ HTTP(:8100 POST)로 받아 DONENESS 는
 판정도 TABLE_OCCUPANCY 로 한다.
 """
 import json
+from uuid import uuid4
 import os
 # [수정 2026-12-05] 작업 지시 29 11.2 C-7(T-94): DB 저장 거절 처리
 import sqlite3
@@ -40,7 +41,7 @@ from frybot_interfaces.msg import GuestTrack, TaskEvent
 # EndVisit -> EndUse, RegisterVisit -> CheckIn,
 # RequestAdminOperation -> AdminCommand, SubmitOrder -> PlaceOrder
 from frybot_interfaces.srv import (AdminCommand, CheckIn, EndUse,
-                                   FleetCommand, PlaceOrder, SubmitTask)
+                                   FleetCommand, GetOrderState, PlaceOrder, SubmitTask)
 
 from .db import Store
 from .restaurant import Restaurant, RestaurantIO
@@ -170,6 +171,8 @@ class CentralControl(Node, RestaurantIO):
         # 식당 상태 JSON(Web Service 가 화면에 씀)
         # [수정 2026-11-26] I/F v0.3 최종 판 이름:
         # /frybot/central/view_state -> /frybot/state
+        self.order_session = str(uuid4())
+        self.create_service(GetOrderState, '/frybot/order_state', self._order_state)
         self.pub_state = self.create_publisher(
             String, '/frybot/state', 10)
         # Opt in for a single Pinky and its associated voice player.
@@ -308,12 +311,30 @@ class CentralControl(Node, RestaurantIO):
 
     # 주문: 테이블 번호와 (메뉴 코드, 수량) 목록. (수락, order_id, 문구)
     def _place_order(self, req, res):
+        if (req.session or req.request_key) and req.session != self.order_session:
+            res.message = 'ROS order session changed'
+            return res
+        if len(req.menu_codes) != len(req.quantities):
+            res.message = 'Menu and quantity counts do not match'
+            return res
         with self.lock:
             self.rest.now = time.time()
+            res.replayed = bool(req.request_key and (req.visit_id, req.request_key) in self.rest.order_requests)
             res.accepted, res.order_id, res.message = self.rest.place_order(
-                req.table_id, list(zip(req.menu_codes, req.quantities)))
-        if res.accepted and self.pub_voice is not None:
+                req.table_id, list(zip(req.menu_codes, req.quantities)),
+                visit_id=req.visit_id, request_key=req.request_key)
+            res.replayed = res.replayed and res.accepted
+        if res.accepted and not res.replayed and self.pub_voice is not None:
             self.pub_voice.publish(String(data='order_received'))
+        return res
+
+    def _order_state(self, req, res):
+        res.session = self.order_session
+        with self.lock:
+            order = self.rest.orders.get(req.order_id)
+            if order is not None:
+                res.visit_id = order['visit']
+                res.status = order['state']
         return res
 
     # 이용 종료: source 가 비면 'TABLET'(테이블 화면)으로 봄

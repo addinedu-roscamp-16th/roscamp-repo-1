@@ -1,0 +1,6 @@
+# Use order_id=0 to read the current coordinator session.
+int64 order_id
+---
+string session
+int64 visit_id
+string status
