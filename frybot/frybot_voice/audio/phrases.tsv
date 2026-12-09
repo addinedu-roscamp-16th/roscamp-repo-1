@@ -1,0 +1,17 @@
+welcome	어서 오세요. 프라이봇 매장입니다.
+guide_follow	자리로 안내해 드리겠습니다. 저를 따라오세요.
+guide_arrive	요청하신 자리에 도착했습니다. 편하게 앉으세요.
+order_received	주문이 접수되었습니다. 잠시만 기다려 주세요.
+cooking_start	조리를 시작합니다.
+cooking_done	조리가 완료되었습니다.
+serve_start	음식을 서빙하러 출발합니다.
+serve_arrive	주문하신 음식이 도착했습니다. 맛있게 드세요.
+serve_take	음식을 꺼내신 뒤 화면의 확인 버튼을 눌러 주세요.
+return_request	다 드신 식기를 로봇 위에 올려 주세요.
+return_done	식기를 회수했습니다. 감사합니다.
+go_home	대기 장소로 돌아갑니다.
+caution_path	지나가겠습니다. 길을 비켜 주세요.
+battery_low	배터리가 부족합니다. 충전하러 이동합니다.
+error_stop	문제가 발생해 잠시 멈춥니다. 직원을 불러 주세요.
+goodbye	이용해 주셔서 감사합니다. 안녕히 가세요.
+guide_seat	자리 안내 드릴게요.

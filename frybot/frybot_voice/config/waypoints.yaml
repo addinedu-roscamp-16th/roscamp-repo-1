@@ -1,0 +1,8 @@
+# Waypoints in the map frame. Get coordinates from RViz or tf2_echo map base_link.
+arrival_monitor:
+  ros__parameters:
+    radius: 0.25          # textbook Nav2 goal tolerance (m)
+    names: ["test_here", "origin"]
+    xs: [1.63, 0.0]
+    ys: [0.01, 0.0]
+    texts: ["테스트 지점에 도착했습니다", "출발 지점에 도착했습니다"]
