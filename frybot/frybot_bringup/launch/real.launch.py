@@ -163,6 +163,7 @@ def setup(context):
         Node(package='frybot_control', executable='central_control', output='screen',
              parameters=[{'run_id': g('run_id'), 'scenario': 'real', 'robot_ids': robots,
                           'ai_http_port': int(g('ai_http_port')),
+                          'voice_robot_id': g('voice_robot_id'),
                           # [수정 2026-12-01] 작업 지시 21: 매장 접수·주문
                           'store_ops': store,
                           # [수정 2026-12-05] 작업 지시 28 10.3: 자리 점유
@@ -303,6 +304,7 @@ def generate_launch_description():
     args = [('robots', ''), ('scheduler', 'min_cost_eta_rh'), ('planner', 'ccbs'), ('speed', '0.08'),
             ('guide_speed', '0.05'), ('cook_time_scale', '20.0'), ('standby', 'false'),
             ('run_id', ''), ('map_id', ''), ('web_port', '8080'), ('ai_http_port', '8100'),
+            ('voice_robot_id', ''),
             ('remote', 'true'), ('robots_file', ''), ('rviz', 'true'), ('prefer_yield', 'true'), ('poses', ''),
             # [수정 2026-11-20] T-48: auto_home 기본 false(이전 'true').
             # 연결된 로봇은 지금 자리에서 대기

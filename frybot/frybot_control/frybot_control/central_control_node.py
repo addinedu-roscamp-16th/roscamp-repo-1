@@ -172,6 +172,9 @@ class CentralControl(Node, RestaurantIO):
         # /frybot/central/view_state -> /frybot/state
         self.pub_state = self.create_publisher(
             String, '/frybot/state', 10)
+        # Opt in for a single Pinky and its associated voice player.
+        self.voice_robot_id = p('voice_robot_id', '').value
+        self.pub_voice = self.create_publisher(String, '/voice_event', 10) if self.voice_robot_id else None
         # 익힘 판정(DONENESS) JSON. Task Manager 가 조리 판단에 씀
         self.pub_ai = self.create_publisher(String, '/ai/results', 50)
         # [수정 2026-11-17] UR-03: AI 서버의 손님 추적 결과를 AMR 에게 전달
@@ -309,6 +312,8 @@ class CentralControl(Node, RestaurantIO):
             self.rest.now = time.time()
             res.accepted, res.order_id, res.message = self.rest.place_order(
                 req.table_id, list(zip(req.menu_codes, req.quantities)))
+        if res.accepted and self.pub_voice is not None:
+            self.pub_voice.publish(String(data='order_received'))
         return res
 
     # 이용 종료: source 가 비면 'TABLET'(테이블 화면)으로 봄
@@ -357,6 +362,14 @@ class CentralControl(Node, RestaurantIO):
         with self.lock:
             self.rest.now = time.time()
             self.rest.on_task_event(ev)
+        if self.pub_voice is not None and m.robot_id == self.voice_robot_id:
+            announcement = {
+                ('GUIDE', 'AT_START'): 'guide_follow',
+                ('GUIDE', 'ARRIVED'): 'guide_arrive',
+                ('SERVE', 'ARRIVED'): 'serve_arrive',
+            }.get((m.task_type, m.state))
+            if announcement:
+                self.pub_voice.publish(String(data=announcement))
         self.runlog.log('EVT_' + m.state, task_id=m.task_id, robot_id=m.robot_id, visit_id=m.visit_id or '',
                         order_id=m.order_id or '', zone_id=f'T{m.table_id}' if m.table_id else '',
                         plan_version=m.plan_version, result=m.task_type, reason=m.reason)
