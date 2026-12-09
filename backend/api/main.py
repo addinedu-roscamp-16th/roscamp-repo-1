@@ -6,6 +6,7 @@ import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Literal
+from urllib.request import Request, urlopen
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -87,6 +88,69 @@ def web_time(value):
     return value.replace(tzinfo=zone).isoformat()
 
 
+def ros_api(path, body=None):
+    base = os.environ['FRYBOT_ROS_WEB_URL'].rstrip('/')
+    request = Request(
+        base + path, data=json.dumps(body).encode() if body is not None else None,
+        headers={'Content-Type': 'application/json'},
+    )
+    try:
+        with urlopen(request, timeout=6) as reply:
+            return json.load(reply)
+    except (OSError, ValueError) as exc:
+        raise WebError(503, 'RESULT_UNCONFIRMED') from exc
+
+
+def ros_order_binding(visit_id):
+    try:
+        bindings = json.loads(os.environ.get('FRYBOT_ROS_VISIT_BINDINGS') or '{}')
+    except ValueError as exc:
+        raise WebError(503, 'RESULT_UNCONFIRMED') from exc
+    binding = bindings.get(str(visit_id)) if isinstance(bindings, dict) else None
+    if (not isinstance(binding, dict) or not isinstance(binding.get('session'), str)
+            or not binding['session'] or type(binding.get('visit_id')) is not int or binding['visit_id'] <= 0):
+        raise WebError(503, 'RESULT_UNCONFIRMED')
+    return binding
+
+
+def sync_ros_order_status(cur, orders):
+    if not orders or not os.environ.get('FRYBOT_ROS_WEB_URL'):
+        return
+    ids = [order['order_id'] for order in orders]
+    placeholders = ','.join('%s' for _ in ids)
+    cur.execute(
+        "SELECT operation_result FROM web_request WHERE operation='order' "
+        "AND JSON_UNQUOTE(JSON_EXTRACT(response, '$.order_id')) IN (" + placeholders + ') '
+        'AND operation_result IS NOT NULL', ids,
+    )
+    links = {}
+    for row in cur.fetchall():
+        link = json.loads(row['operation_result'])
+        links[link['web_order_id']] = link
+    if not links:
+        return
+    for order in orders:
+        link = links.get(order['order_id'])
+        if link is None or order['status'] in ('COMPLETED', 'CANCELED'):
+            continue
+        snapshot = ros_api(f"/api/order-state?order_id={link['ros_order_id']}")
+        if (snapshot.get('session'), snapshot.get('visit_id')) != (link['session'], link['visit_id']):
+            raise WebError(503, 'RESULT_UNCONFIRMED')
+        status = snapshot.get('status')
+        allowed = ('ORDERED', 'COOKING', 'READY', 'SERVING', 'ARRIVED', 'COMPLETED', 'ON_HOLD', 'CANCELED')
+        if status not in allowed:
+            raise WebError(503, 'RESULT_UNCONFIRMED')
+        if status == 'ARRIVED':
+            order['delivery_step'] = snapshot.get('delivery_step')
+        order['status'] = status
+        if status in ('COMPLETED', 'CANCELED'):
+            cur.execute(
+                "UPDATE orders SET status=%s, hold_from_status=NULL, completed_at=NOW(3), "
+                "received_by=IF(%s='COMPLETED', COALESCE(received_by, 'AUTO'), received_by) WHERE order_id=%s",
+                (status, status, order['order_id']),
+            )
+
+
 def web_orders(cur, condition, args=()):
     # Conditions are fixed SQL fragments from the two read routes.
     cur.execute(
@@ -110,7 +174,9 @@ def web_orders(cur, condition, args=()):
                 'order_item_id': str(row['order_item_id']), 'menu_id': row['menu_id'],
                 'name': row['name'], 'qty': row['qty'], 'ready_at': web_time(row['ready_at']),
             })
-    return list(orders.values())
+    result = list(orders.values())
+    sync_ros_order_status(cur, result)
+    return result
 
 
 @app.get('/api/tables')
@@ -295,14 +361,36 @@ def web_create_order(request: OrderRequest):
         if len(set(menu_ids)) != len(menu_ids):
             raise WebError(400, 'INVALID_INPUT')
         markers = ','.join('%s' for _ in menu_ids)
-        cur.execute(f'SELECT menu_id FROM menu WHERE is_available=TRUE AND menu_id IN ({markers}) FOR SHARE', menu_ids)
-        if len(cur.fetchall()) != len(menu_ids):
+        cur.execute(f'SELECT menu_id, name FROM menu WHERE is_available=TRUE AND menu_id IN ({markers}) FOR SHARE', menu_ids)
+        menu_rows = cur.fetchall()
+        if len(menu_rows) != len(menu_ids):
             raise WebError(409, 'MENU_UNAVAILABLE')
+        link = None
+        if os.environ.get('FRYBOT_ROS_WEB_URL'):
+            binding = ros_order_binding(request.visit_id)
+            codes = {'치킨': 'FRIED', '볶음밥': 'FRIED_RICE'}
+            menu_codes = {row['menu_id']: codes.get(row['name']) for row in menu_rows}
+            if any(code is None for code in menu_codes.values()):
+                raise WebError(409, 'MENU_UNAVAILABLE')
+            result = ros_api('/api/orders', {
+                'table_id': request.table_id, 'visit_id': binding['visit_id'],
+                'session': binding['session'], 'request_key': request.request_key,
+                'items': [{'menu': menu_codes[i.menu_id], 'qty': i.qty} for i in request.items],
+            })
+            if not result.get('ok'):
+                raise WebError(409, 'VISIT_NOT_ALLOWED')
+            if not isinstance(result.get('order_id'), int) or result['order_id'] <= 0:
+                raise WebError(503, 'RESULT_UNCONFIRMED')
+            link = {**binding, 'ros_order_id': result['order_id']}
         cur.execute('INSERT INTO orders (visit_id, table_id) VALUES (%s,%s)', (int(request.visit_id), request.table_id))
         order_id = cur.lastrowid
         cur.executemany('INSERT INTO order_item (order_id, menu_id, qty) VALUES (%s,%s,%s)',
                         [(order_id, item.menu_id, item.qty) for item in request.items])
-        return web_save_request(cur, 'order', request, {'order_id': str(order_id), 'status': 'ORDERED'})
+        if link is not None:
+            link['web_order_id'] = str(order_id)
+        return web_save_request(
+            cur, 'order', request, {'order_id': str(order_id), 'status': 'ORDERED'}, link,
+        )
 
 
 @app.post('/api/visits/{visit_id}/end')
@@ -319,6 +407,8 @@ def web_end_visit(visit_id: int, request: WebRequest):
             raise WebError(409, 'VISIT_NOT_ALLOWED')
         cur.execute("SELECT status FROM orders WHERE visit_id=%s AND status<>'CANCELED' FOR UPDATE", (visit_id,))
         orders = cur.fetchall()
+        if os.environ.get('FRYBOT_ROS_WEB_URL'):
+            orders = [o for o in web_orders(cur, 'o.visit_id=%s', (visit_id,)) if o['status'] != 'CANCELED']
         if any(order['status'] != 'COMPLETED' for order in orders):
             raise WebError(409, 'VISIT_NOT_ALLOWED')
         cur.execute("UPDATE visit SET status='END_OF_USE', ended_at=NOW(3) WHERE visit_id=%s", (visit_id,))
