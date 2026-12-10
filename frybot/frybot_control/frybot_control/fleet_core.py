@@ -61,6 +61,10 @@ COOK_ARM_IDS = {'A': 'cook_arm_a', 'B': 'cook_arm_b', 'CELL': 'cook_cell'}
 # 0 이라 하한만 적용
 COOK_ARM_TIMEOUT_MIN = 120.0
 COOK_ARM_TIMEOUT_FACTOR = 3.0
+# [수정 2026-12-10] False: 볶음밥 셀 공정을 젯코봇 도구 동작 COOK_FRIED_RICE
+#   하나로 보냄. True: 예전 5단계(STIR_FRY → STIR_ASSIST → STIR_FRY →
+#   PLATE → PLACE_HANDOFF)
+COOK_FRIED_RICE_STEPS = False
 # [수정 2026-12-01] 작업 지시 24 F1: COOK 취소 때 조리 팔 취소 결과를
 # 기다리는 시간(초). 이보다 늦으면 결과 없이 팔을 놓음(Master·구동부 없음)
 COOK_CANCEL_WAIT = 10.0
@@ -3281,6 +3285,17 @@ class FleetCore:
         # 하나(I/F v0.3 29번). 웍질 1 → 젓기(셀, 두 팔 타이밍은 Master 시간표)
         # → 웍질 2 → 담기 → 내놓기. 오른팔 A 는 젓기·담기·내놓기 때만 잡아
         # 웍질 동안 다른 주문(튀김)이 씀(정정 1 의 셀 STIR_FRY 묶음은 폐기)
+        # [수정 2026-12-10] 볶음밥(셀 공정) = 젯코봇 도구 동작 「볶음밥 22」
+        #   통째 하나(셀 작업 COOK_FRIED_RICE, 두 팔·자세 50개, 도구 미리보기
+        #   약 100초). Master 가 config/cell_motions.yaml 로 풀어 자세마다 그
+        #   팔에 보냄. 두 팔·웍을 처음부터 끝까지 잡음. 계획 시간 100초는
+        #   팔 작업 시간 제한(3배 = 300초)에만 씀. 아래 5단계(정정 3)는 쓰지
+        #   않으며 COOK_FRIED_RICE_STEPS 를 True 로 두면 다시 씀
+        if menu == 'FRIED_RICE' and self.cook_cell and not COOK_FRIED_RICE_STEPS:
+            return [('acq', {'ARM_A', 'ARM_B', 'WOK', 'SLOT:WOK_PICKUP'}),
+                    ('arm', 'CELL', 'COOK_FRIED_RICE', 100.0),
+                    ('rel', {'ARM_A', 'ARM_B', 'WOK'}),
+                    ('ready', 'WOK_PICKUP')]
         if menu == 'FRIED_RICE' and self.cook_cell:
             half = 150.0 / s  # 웍질 한 번(대역 시간, Master 궤적이면 안 씀)
             return [('acq', {'ARM_B', 'WOK', 'SLOT:WOK_PICKUP'}),
