@@ -11,7 +11,7 @@ r"""AI 서버: AMR 카메라 영상에서 사람을 찾아 GUEST_TRACK 을 보�
   그 최신 프레임을 가져간다(밀린 프레임은 버림).
 - 손님: 사람(COCO person)으로 탐지된 것 중 상자 높이가 가장 큰 것(가장 가까운
   사람). 안내 중이 아닐 때는 신원을 구분하지 않고, 안내 중에는 아래처럼
-  추적 번호로 고정한다([수정 2026-12-01] 작업 지시 24 C: 주석 정정).
+  추적 번호로 고정한다.
   [수정 2026-11-24] 안내 중에는 손님을 고정한다. Central Control 이 안내 중인
   (로봇, 방문) 목록을 POST /guides 로 보내면, 목록에 새로 들어온 로봇은 그때
   가장 앞(상자가 가장 큰) 사람의 추적 번호(track_id)로 고정하고, 그 뒤로는 그
@@ -303,9 +303,6 @@ class GuestTracker:
         # [수정 2026-11-24] 카메라마다 회전(지정이 없으면 --rotate)
         for cam in cameras:
             cam.rotate = cam.rotate or args.rotate
-        # [수정 2026-12-01] 작업 지시 24 web A-3 삭제: self.model(쓰기만 함.
-        # 추론은
-        # 카메라마다 cam.model)
         self.model_version = ''
         self.post_ok_after = 0.0  # 전송 실패 뒤 다시 시도할 시각
         self.last_post: dict[str, float] = {}
@@ -669,9 +666,8 @@ def build_parser() -> argparse.ArgumentParser:
                    choices=['botsort_reid', 'botsort', 'bytetrack'],
                    help='손님 고정용 추적기(시험 C에서 비교)')
     p.add_argument('--track-buffer', type=int, default=90,
-                   # [수정 2026-12-01] 작업 지시 24 C: 주석 정정: 카메라는 15
-                   # fps 이고 추적은 추론
-                   # 프레임 단위라 실제 유지 시간은 확인 필요
+                   # 카메라는 15 fps 이고 추적은 추론 프레임 단위라 실제
+                   # 유지 시간은 확인 필요
                    help='놓친 추적을 살려 두는 프레임 수(30 fps 에서 3 s)')
     p.add_argument('--imgsz', type=int, default=640)
     p.add_argument('--rotate', default='180', choices=sorted(_ROTATIONS),

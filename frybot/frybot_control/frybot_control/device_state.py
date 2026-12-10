@@ -68,8 +68,6 @@ def report(state, error=None):
     return {'state': state, 'code': code, 'ko': ko, 'error': error or '', 'error_code': ERROR[error][0] if error else ''}
 
 
-# [수정 2026-12-01] 작업 지시 24 control A-02 삭제: seen 인자와 '보고를
-# 받은 적 없음' 분기(호출처 fleet_core snapshot 이 넘기지 않아 늘 True)
 def mobile_state(activity, online=True, error=''):
     """Common device state of an AMR from the Task Manager's activity name (FleetCore.robot_state).
     `error`: what the robot reports itself in RobotStatus.error (an ERROR name); it is shown unless the Task Manager

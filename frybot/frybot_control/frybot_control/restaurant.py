@@ -4,7 +4,8 @@
 v4 에 정의가 없어("전체 생명주기는 확정하지 않는다") 자체 이름을 씀.
 State names (order, item: State Diagram v4; visit, table: our own):
   visit  ASSIGNED -> GUIDING -> SEATED -> LEFT        (REJECTED, GUIDE_FAILED, CANCELED)
-  table  AVAILABLE -> ASSIGNED -> IN_USE -> COLLECTING -> AVAILABLE   (VACANT_CHECK)
+  table  AVAILABLE -> ASSIGNED -> IN_USE -> COLLECTING -> AVAILABLE
+         (VACANT_CHECK, CLOSED)
          [수정 2026-12-05] 착석 확인: 안내 도착(방문 SEATED) 뒤에도 테이블은
          ASSIGNED 로 남고, 도착 뒤 자리 점유 관측 '사람 있음'이
          occupancy_hold_sec 넘게 이어지거나 관리자 SEAT_CONFIRM 이 와야
@@ -14,7 +15,10 @@ State names (order, item: State Diagram v4; visit, table: our own):
   order  ORDERED -> COOKING -> SERVING -> COMPLETED   (ON_HOLD, CANCELED)
   item   QUEUED -> COOKING -> READY -> LOADED -> SERVING -> DELIVERED
          (ON_HOLD, CANCELED)
-Safety rules kept here: no double table assignment; a table becomes AVAILABLE only after the dish return is confirmed.
+Safety rules kept here: no double table assignment; a table with delivered
+dishes becomes AVAILABLE only after the dish return is confirmed.
+전달한 음식이 없으면 회수 없이 바로 비우고, 관리자 SET_TABLE AVAILABLE
+로도 비울 수 있음.
 """
 from .layout import TABLES, MENU
 from .map_catalog import active_map_id
@@ -37,10 +41,6 @@ class RestaurantIO:
     # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 관제가 거절하면 구현이
     # Restaurant.on_task_rejected(kw, message, cb) 를 부름(응답이 오지 않은
     # 것은 거절로 보지 않음: 늦게 받아들여지면 임무가 둘이 됨)
-    # [수정 2026-11-25] I/F 정의서 v0.2 이름: /fms/command ->
-    # /frybot/tasks/control
-    # [수정 2026-11-26] I/F v0.3 최종 판 이름:
-    # /frybot/tasks/control -> /fms/command
     # fleet_command: 관제 명령(/fms/command) 보내기
     # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 관제가 ok=false 로 답하면
     # 구현이 Restaurant.on_command_refused(cmd, target, arg, message) 를 부름
@@ -54,8 +54,9 @@ class RestaurantIO:
 class Restaurant:
     """방문·테이블·주문·음식 항목의 상태를 가진 매장 업무 모델.
 
-    시각은 tick() 이 넣는 self.now 를 쓴다. 실측 지도에서는 테이블 표가
-    비어 있어 접수·주문을 받지 않는다.
+    시각은 tick() 이 넣는 self.now 를 쓴다. tables 를 주지 않으면 실측
+    지도에서는 테이블 표가 비어 있어 접수·주문을 받지 않고, 지도의 store
+    테이블을 주면(store_ops) 받는다.
 
     Args:
         io: 바깥 출력(RestaurantIO).
@@ -109,6 +110,7 @@ class Restaurant:
         self.tables = {tid: dict(id=tid, seats=t['seats'], state='AVAILABLE', visit=0, vacant_since=None, t_end=0.0)
                        for tid, t in tables.items()}
         self.visits, self.orders, self.items = {}, {}, {}
+        # [수정 2026-12-09] 주문 중복 방지: (방문, 요청 키) -> (내용, 결과)
         self.order_requests = {}
         self.incidents = []
         # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 거절된 SERVE·COLLECT 재요청
@@ -164,6 +166,7 @@ class Restaurant:
         return True, vid, t['id'], f"{t['id']}번 테이블로 안내해 드립니다."
 
     # ------------------------------------------------------------ table tablet
+    # [수정 2026-12-09] 주문 중복 방지: visit_id·request_key 인자
     def place_order(self, table_id, items, *, visit_id=0, request_key=''):
         """주문 접수: 음식 한 접시마다 항목을 만들고 조리(COOK) 임무를 요청한다.
 
@@ -177,6 +180,9 @@ class Restaurant:
             (접수 여부, 주문 번호(거절이면 0), 안내 문구).
         """
         t = self.tables.get(table_id)
+        # [수정 2026-12-09] 주문 중복 방지: 같은 요청 키는 앞 결과를 돌려주고
+        # 다른 내용이면 거절, 방문 번호가 지금 방문과 다르면 거절. 수량 0
+        # 이하 제외를 상태 확인 앞으로 옮김(요청 내용 비교용)
         if request_key and (not visit_id or len(request_key) > 128):
             return False, 0, '방문 번호 또는 주문 요청 키를 확인해 주세요.'
         items = [(menu, int(qty)) for menu, qty in items if int(qty) > 0]
@@ -221,6 +227,7 @@ class Restaurant:
                 self.io.submit_task(lambda tid, it=it: it.update(cook_task=tid), task_type='COOK', visit_id=o['visit'],
                                     order_id=oid, item_id=it['id'], table_id=table_id, menu=menu)
         self._save_order(o)
+        # [수정 2026-12-09] 주문 중복 방지: 요청 키가 있으면 결과를 기억
         result = (True, oid, '주문이 접수되었습니다.')
         if request_key:
             self.order_requests[identity] = (fingerprint, result)
@@ -557,9 +564,6 @@ class Restaurant:
                     and (not code or inc['reason'] == code)):
                 inc['resolved'] = how
 
-    # [수정 2026-12-05] 작업 지시 28 10.6 삭제: _qr_cross_check(의자 QR 과
-    # 자리 점유 판정 엇갈림 기록). 의자 QR 을 지우고 이용 종료도 자리 점유로 봄
-
     # [수정 2026-12-02] 사람 없음 확인 대기 상태로 두고 기록
     def _wait_empty(self, t, state):
         t['state'] = state
@@ -615,10 +619,6 @@ class Restaurant:
         return out
 
     # ------------------------------------------------------------ events from the task manager
-    # [수정 2026-11-25] I/F 정의서 v0.2 이름: TaskEvent, /fms/task_events ->
-    # TaskProgress, /frybot/tasks/progress
-    # [수정 2026-11-26] I/F v0.3 최종 판 이름(docstring):
-    # /frybot/tasks/progress -> /fms/task_events, TaskProgress -> TaskEvent
     def on_task_event(self, e):
         """관제의 임무 이벤트(/fms/task_events)로 업무 상태를 갱신한다.
 
@@ -861,10 +861,6 @@ class Restaurant:
             self.io.submit_task(accepted, **dict(kw))
 
     # ---------------------------------------------------- AI server results
-    # [수정 2026-12-05] 작업 지시 28 10.6 삭제: on_seat_qr(의자 QR 으로 빈자리
-    # 판정). 실제 QR 판독 코드가 없고 같은 사실을 TABLE_OCCUPANCY 가 직접
-    # 보므로 이용 종료 판정을 on_table_occupancy 로 옮김(사용자 결정)
-
     # [수정 2026-12-02] TABLE_OCCUPANCY 값 검증. central_control 이 이전
     # 관측을 읽기 전에 먼저 부름(잘못된 table_id 로 dict 를 조회하지 않게)
     @staticmethod
@@ -893,8 +889,9 @@ class Restaurant:
         """테이블 사람 유무 관측을 기억하고 빈자리·확인 대기를 판정한다.
 
         occupied_seats == 0 이 '사람 없음'. 이용 중(IN_USE)인 테이블은
-        착석 5초 뒤부터 사람 없음이면 VACANT_CHECK, 다시 사람이 보이면
-        IN_USE 로 돌린다(이용 종료는 tick() 이 vacant_sec 뒤에 함).
+        안내 도착(방문 seated 시각) 5초 뒤부터 사람 없음이면 VACANT_CHECK,
+        다시 사람이 보이면 IN_USE 로 돌린다(이용 종료는 tick() 이 vacant_sec
+        뒤에 함).
         WAIT_EMPTY_COLLECT 는 식기 회수(COLLECT)를 요청하고,
         WAIT_EMPTY_RELEASE 는 테이블을 비운다(AVAILABLE).
 
@@ -932,7 +929,9 @@ class Restaurant:
             return 'IN_USE' if self._seat_observed(t, occupied_seats, prev) \
                 else None
         # [수정 2026-12-05] 작업 지시 28 10.6: 의자 QR(on_seat_qr)에서 옮긴
-        # 빈자리 판정. 규칙(착석 5초 뒤부터, 잠깐 비움은 복귀)은 그대로
+        # 빈자리 판정. 규칙(안내 도착 5초 뒤부터, 잠깐 비움은 복귀)은 그대로
+        # 기준은 v['seated'](안내 도착 시각, T-102 뒤로는 착석 확인 시각이
+        # 아님)
         if t['state'] in ('IN_USE', 'VACANT_CHECK'):
             v = self.visits.get(t['visit'])
             if occupied_seats == 0 and v and self.now - v['seated'] > 5.0:
@@ -1044,7 +1043,7 @@ class Restaurant:
 
     # ------------------------------------------------------------ operator
     def admin(self, cmd, target, arg=''):
-        """매장 쪽 관리자 명령(SET_TABLE, END_USE)을 처리한다.
+        """매장 쪽 관리자 명령(SET_TABLE, END_USE, SEAT_CONFIRM)을 처리한다.
 
         Args:
             cmd: 명령 이름.
@@ -1132,10 +1131,6 @@ class Restaurant:
                                            cook_task_id=it['cook_task'], serve_task_id=it['serve_task'],
                                            ready_at=it['ready'], delivered_at=it['delivered']))
 
-    # [수정 2026-11-25] I/F 정의서 v0.2 이름: /frybot/state ->
-    # /frybot/central/view_state
-    # [수정 2026-11-26] I/F v0.3 최종 판 이름(docstring):
-    # /frybot/central/view_state -> /frybot/state
     def snapshot(self):
         """화면용 업무 상태(/frybot/state 의 본문)를 돌려준다.
 

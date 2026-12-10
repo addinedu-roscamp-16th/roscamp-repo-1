@@ -6,11 +6,12 @@
 | 이 폴더의 파일 | 원본 |
 | --- | --- |
 | `wok_2_crank_toss.json` | `motions/2_로봇2_크랭크_웍질_1.2초x5.json` (확정, 11.0초) |
+| `../../meshes/wok_round_d32_ringfix.stl` 외 3개 | `scenes/kitchen_table_wok_v2/meshes/` 의 같은 이름 |
 
 - [수정 2026-12-01] 작업 지시 24 arm A-2: 동작 1·3 사본(`wok_1_to_burner.json`,
   `wok_3_return.json`)은 지움. 코드는 화구로 가기·복귀를 `wok_toss.interpolate_motion`
   으로 만들어 이 파일들을 읽지 않았음. 원본은 팀 저장소 `motions/1_…`, `motions/3_…`
-| `../../meshes/wok_round_d32_ringfix.stl` 외 3개 | `scenes/kitchen_table_wok_v2/meshes/` 의 같은 이름 |
+- [수정 2026-12-09] 작업 지시 38: 표 가운데 끼어 표를 끊던 위 항목을 표 아래로 옮김
 
 - 형식: trajectory_msgs/JointTrajectory 구조(라디안, 0.05초 간격). 관절 이름은
   frybot_description 의 JetCobot URDF 와 같습니다.
@@ -30,8 +31,8 @@
 
 | 이 폴더의 파일 | 원본 이름 | meta.created | 쓰임 |
 | --- | --- | --- | --- |
-| `fried_rice_9_wok_stir.json` | `9_볶음밥_조합_웍질·젓기_자연스럽게.json` | 2026-12-04 18:26 | 적용(웍질·젓기, `cook_arm_poses.yaml` motions.fried_rice) |
-| `fried_rice_8_old.json` | `8_볶음밥_조합 .json`(이름 안 공백 포함) | 2026-12-04 17:11 | 비교용 사본만(읽는 코드 없음) |
+| `fried_rice_9_wok_stir.json` | `9_볶음밥_조합_웍질·젓기_자연스럽게.json` | 2026-12-04 18:26 | 적용(웍질·젓기, `cook_arm_poses.yaml` motions.fried_rice_9) |
+| `fried_rice_8_old.json` | `8_볶음밥_조합 .json`(이름 안 공백 포함) | 2026-12-04 17:11 | 비교용 사본(시험 `test_team_motion.py` 만 읽음) |
 | `chicken_plate_2.json` | `치킨담기2.json` | 2026-12-04 17:50 | 웍 팔 PLATE/SEASONED(양념치킨 담기) |
 
 - 공통: meta.author 192.168.0.16, status "시험", scene `kitchen_table_wok_v4`,
@@ -40,6 +41,8 @@
   robot1, 9·8번만). 치킨담기2 는 웍 팔 하나뿐입니다.
 - 파일의 notes: "충돌 검사 없음 — 3D 미리보기로 먼저 확인"(치킨담기2). 두 팔
   간섭은 팀도 frybot 도 계산하지 않았습니다(실기기 확인 필요).
+- [수정 2026-12-09] 작업 지시 38: 위 표의 키 이름(motions.fried_rice_9)과
+  8번 사본을 읽는 곳(시험) 정정.
 - 구간 나누기·관절 한계·속도 표는
   `archive/sim_runs_2026-12-04/20261204_cook_motion_json_REPORT.md`.
 

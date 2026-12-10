@@ -22,12 +22,8 @@ WARN_INTERVAL = 10.0
 
 
 # 학습 모델 대역: 튀김 익힘 판정, 안내 손님 추적
-# ([수정 2026-12-05] 작업 지시 28 10.6: 의자 QR 개수 삭제)
 class InferenceModel:
-    """Stand-in for the trained models (doneness, chair-QR, guest tracking).
-
-    [수정 2026-12-01] 작업 지시 24 C: 주석 정정: guest() 를 목록에 더함.
-    """
+    """Stand-in for the trained models (doneness, guest tracking)."""
     version = 'sim-threshold-0.1'  # 결과의 model_version
 
     def doneness(self, golden_ratio):
@@ -42,9 +38,6 @@ class InferenceModel:
         """
         # the team's OpenCV test: golden pixel ratio 96.2% (done) vs 30.4% (pale)
         return ('DONE' if golden_ratio >= 0.9 else 'UNDERCOOKED'), round(abs(golden_ratio - 0.9) / 0.9 + 0.5, 2)
-
-    # [수정 2026-12-05] 작업 지시 28 10.6 삭제: seat_qr(보이는 의자 QR 수).
-    # 의자 QR 을 지우고 자리 점유 카메라 프레임이 착석 인원(occupied)을 바로 줌
 
     # [수정 2026-11-17] 신규 (UR-03): 안내 중인 손님 추적 (대역)
     def guest(self, distance: float) -> tuple[bool, float]:
@@ -76,8 +69,6 @@ class AiInterface:
         # [수정 2026-12-05] 작업 지시 29 11.2 C-1(T-90): 오류 종류 →
         # (마지막 경고 시각, 그 뒤 버린 수)
         self.warned = {}
-        # [수정 2026-12-01] 작업 지시 24 web A-4 삭제: self.frames 카운터(읽는
-        # 곳 0건)
 
     def post(self, result):
         """판정 결과 하나를 central_control 에 POST 한다.
@@ -169,9 +160,7 @@ class AiInterface:
                 return
             extra = self._extra()
             for t in f['tables']:
-                # [수정 2026-12-05] 작업 지시 28 10.6: SEAT_QR 전송 삭제
-                # (의자 QR 을 지움). 착석 인원 = 프레임의 occupied +
-                # 시험용 추가 인원
+                # 착석 인원 = 프레임의 occupied + 시험용 추가 인원
                 occ = int(t['occupied'])
                 occ += extra.get(str(t['table_id']), 0)
                 self.post(dict(kind='TABLE_OCCUPANCY',
@@ -199,7 +188,10 @@ class AiInterface:
 
 
 def main():
-    """AI 서버 대역을 실행한다(--udp-port, --central-url)."""
+    """AI 서버 대역을 실행한다.
+
+    인자: --udp-port, --central-url, --occupancy-extra, --no-occupancy.
+    """
     ap = argparse.ArgumentParser()
     ap.add_argument('--udp-port', type=int, default=9100)
     ap.add_argument('--central-url', default='http://127.0.0.1:8100/ai/result')

@@ -58,9 +58,7 @@ arm_defaults:
   serial_port: /dev/ttyJETCOBOT
   # 지금 robot_remote --arm-command 는 baud 를 넘기지 않음
   baud: 1000000
-  # [수정 2026-11-20] 예시 speed 를 기본값과 같은 10 으로(예전 20)
-  # [수정 2026-11-20] 예시 speed 를 새 기본값 70 으로(예전 10)
-  # [수정 2026-11-20] 예시 speed 를 새 기본값 60 으로(예전 70)
+  # [수정 2026-11-20] 예시 speed 는 구동부 기본값 60(20 → 10 → 70 → 60)
   launch_args: {}               # serving_arm.launch.py 에 더 넘길 인자, 예: {speed: "60"}
 # 팔 이름: 설정. 켜진 팔은 host 가 있어야 하고 mount 의 로봇은
 # robots 에 있어야 함(robot_remote.load_arms)

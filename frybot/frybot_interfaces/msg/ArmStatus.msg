@@ -8,7 +8,7 @@
 # (serving_arm_driver)로 넘기지만, 이 보고는 그때도 mobile_controller 가 관제가
 # 보낸 작업 기준으로 낸다. error 는 조리 팔 대역·서빙 팔은 항상 비어 있고,
 # 조리 팔 실물 구동부(cook_arm_driver)는 팔과 통신이 끊기면 ARM_OFFLINE 을
-# 싣는다([수정 2026-12-01] 작업 지시 24 C: 주석 정정).
+# 싣는다.
 builtin_interfaces/Time stamp
 # stamp: 보내는 노드의 ROS 시계(get_clock) 기준 보고 시각
 # arm_id: 보고하는 팔. cook_arm_a | cook_arm_b, 서빙 팔은 로봇 id

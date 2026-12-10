@@ -35,7 +35,6 @@ from frybot_mobile.navigator import navigator_nodes
 from frybot_sim.gz_world_gen import world_sdf
 
 
-
 def urdf_to_model(urdf_path, name, x, y):
     """Convert the robot URDF to an SDF <model> named `name` at (x, y) for embedding in the world file."""
     out = subprocess.check_output(['gz', 'sdf', '-p', urdf_path]).decode()

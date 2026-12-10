@@ -1,7 +1,3 @@
-# [수정 2026-11-25] I/F 정의서 v0.2 이름: PlaceOrder, /frybot/place_order -> SubmitOrder
-# /frybot/central/submit_order
-# [수정 2026-11-26] I/F v0.3 최종 판 이름: SubmitOrder,
-# /frybot/central/submit_order -> PlaceOrder, /frybot/place_order
 # 주문 접수. web_service -> Central Control, /frybot/place_order
 # table_id: 주문한 테이블. 착석 중(IN_USE, VACANT_CHECK)이어야 함
 # [수정 2026-12-05] 착석 확인(편집장 요청): 안내 도착만 하고 착석 확인 전인 테이블은 거절
@@ -12,13 +8,22 @@ string[] menu_codes    # FRIED SEASONED FRIED_RICE
 # quantities: 메뉴별 수량. 0 이하는 빼고 보며, 최대 수량(max_qty)을
 #   넘거나 모르는 메뉴가 있으면 주문 전체를 거절
 int32[] quantities
-# 외부 주문에 지정. 기존 ROS 호출자는 기본값 0과 빈 문자열을 사용한다.
+# [수정 2026-12-09] 주문 중복 방지(외부 주문용, 기존 호출자는 기본값 0·'')
+# visit_id: 이 테이블의 지금 방문 번호. 0 이 아니면 일치해야 함.
+#   request_key 를 주면 0 이 아니어야 함
+# request_key: 같은 방문에서 같은 주문을 다시 보낼 때 쓰는 키(128자 이하).
+#   같은 키·같은 내용이면 앞 결과를 그대로 돌려주고(replayed), 다른
+#   내용이면 거절
+# session: 관제 기동마다 새로 정하는 주문 세션(GetOrderState 로 얻음).
+#   session 이나 request_key 를 주면 지금 세션과 일치해야 함(다르면 거절)
 int64 visit_id
 string request_key
 string session
 ---
 # accepted: 주문을 받았으면 true(음식 한 접시마다 COOK 임무 요청)
 bool accepted
+# [수정 2026-12-09] replayed: 같은 request_key 의 앞 접수 결과를 돌려줬으면
+#   true(새 COOK 요청 없음)
 bool replayed
 # order_id: 주문 번호 (거절이면 0)
 int64 order_id

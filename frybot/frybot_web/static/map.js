@@ -7,7 +7,6 @@ const API = window.FRYBOT_API || '';
 // GET API+p 의 응답을 JSON 으로 읽음(HTTP 오류 상태도 그대로 읽음)
 async function getJSON(p){const r=await fetch(API+p);return r.json()}
 // b 를 JSON 으로 POST(API+p)
-// [수정 2026-12-01] 작업 지시 24 web A-2 삭제: p 가 http 로 시작할 때의 분기(호출 8건 모두 '/api/...')
 async function postJSON(p,b){const r=await fetch(API+p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});return r.json()}
 // 상태 이름 -> 꼬리표 CSS 클래스(app.css). 목록에 없으면 t-blue
 const TAG={AVAILABLE:'t-ok',IDLE:'t-ok',STANDBY:'t-ok',CHARGING:'t-ok',DONE:'t-ok',COMPLETED:'t-ok',DELIVERED:'t-ok',SEATED:'t-blue',IN_USE:'t-blue',IN_PROGRESS:'t-blue',
@@ -86,7 +85,7 @@ function drawStoreOverlay(ctx,store,state,pixel,metres){
 }
 
 // 실측 지도(관리자 화면)를 canvas 에 그림. 관리자 화면 showMap 과 손님
-// 시뮬레이터(customer.html)가 부름([수정 2026-12-01] 작업 지시 24 C: 주석 정정)
+// 시뮬레이터(customer.html)가 부름
 //   map: /api/map 응답 + bitmap(디코딩한 지도 그림), stations(운영 지점)
 //   state: /api/state 응답(state.fms 의 robots, locks). 미리보기는 {}
 //   opt: showNodes(false 면 지점·락 없는 노드 숨김), showRoute(false 면

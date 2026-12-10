@@ -1,6 +1,3 @@
-# [수정 2026-11-25] I/F 정의서 v0.2 이름: /fms/submit_task -> /frybot/tasks/submit
-# [수정 2026-11-26] I/F v0.3 최종 판 이름: /frybot/tasks/submit ->
-# /fms/submit_task
 # 임무 접수. Central Control -> Task Manager, /fms/submit_task
 string task_type       # GUIDE SERVE COLLECT COOK
 # visit_id, order_id, item_id, table_id: 임무가 속한 방문·주문·음식·

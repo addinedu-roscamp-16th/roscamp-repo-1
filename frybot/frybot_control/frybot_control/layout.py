@@ -314,9 +314,6 @@ class Graph:
         # robots are bigger than the node spacing in places: nodes closer than this cannot be occupied together
         self.conflict = {n: {k for k in self.nodes if k != n and math.dist(self.nodes[n], self.nodes[k]) < SAFE_DIST}
                          for n in self.nodes}
-        # [수정 2026-12-05] 작업 지시 27 삭제: 지도 키 exclusive_pairs(12-04
-        # 추가 4)를 읽던 _add_exclusive_pairs 와 호출. 쓰던 test_map_v07b 를
-        # 사용자 결정으로 지워 쓰는 지도가 없어짐
         self._sp = {}  # sp_from() 의 결과 캐시: 출발 노드 -> 거리표
         if self.map_id:
             # [수정 2026-11-20] 실측 지도의 매장 지점(roadmap.json 의

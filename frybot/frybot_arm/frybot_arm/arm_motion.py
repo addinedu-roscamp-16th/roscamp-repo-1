@@ -1,6 +1,7 @@
 """조리 팔(JetCobot 280 = myCobot 280 Pi)의 관절 이름과 작업별 자세 (대역).
 
-팔 구동 방식이 정해지면 이 파일의 관절 애니메이션을 실제 궤적으로 바꿉니다.
+대역 arm_controller 의 관절 애니메이션에 씁니다. 실물 팔은 cook_arm_driver 가
+자세 파일(config/cook_arm_poses.yaml)로 움직입니다.
 """
 import math
 

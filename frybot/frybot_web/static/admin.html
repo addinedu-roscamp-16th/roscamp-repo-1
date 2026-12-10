@@ -595,15 +595,14 @@ $id('devList').addEventListener('click', e => {
 
 // [수정 2026-12-05] 작업 지시 34 T-98: 이용 중 테이블 수.
 // 관제 상태가 AVAILABLE 이 아니거나, 자리 점유 관측이 유효(occupancy 있고
-// occ_state 가 unknown 아님)하고 사람이 1명 이상인 테이블. camOnly 는 상태는
-// AVAILABLE 인데 카메라로만 찬 수, camSeen 은 카메라로 사람이 보이는 수
+// occ_state 가 unknown 아님)하고 사람이 1명 이상인 테이블. camSeen 은 카메라로
+// 사람이 보이는 수
 function occSeen(t) {
   return !!t.occupancy && t.occ_state !== 'unknown' && Number(t.occupancy.occupied) > 0;
 }
 function tableUse(tables) {
   const used = tables.filter(t => t.state !== 'AVAILABLE' || occSeen(t)).length;
-  const camOnly = tables.filter(t => t.state === 'AVAILABLE' && occSeen(t)).length;
-  return {used, camOnly, camSeen: tables.filter(occSeen).length};
+  return {used, camSeen: tables.filter(occSeen).length};
 }
 
 // ---- A2 테이블 · 주문 · 조리

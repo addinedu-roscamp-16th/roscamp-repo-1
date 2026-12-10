@@ -74,7 +74,10 @@ def test_ccbs_start_constraint_now_is_infeasible(graph):
 
 
 def test_ccbs_start_constraint_later_is_kept(graph):
-    """출발 노드를 c0 부터 비우라는 제약: c0 전에 다음 노드에 닿음."""
+    """출발 노드를 c0 부터 비우라는 제약: 해가 있으면 c0 전에 떠남.
+
+    해가 None 이면(지킬 수 없어 가지를 버림) 아무것도 확인하지 않음.
+    """
     req = _head_on(graph)[0]
     free = CcbsPlanner()._low(graph, req, _table(graph), ())
     c0 = free[1].arrive - 0.5          # 제약 없이 가면 지키지 못하는 시각
@@ -101,7 +104,11 @@ def test_ccbs_head_on_conflict_free(graph):
 
 
 def test_ccbs_rejects_long_wait(graph):
-    """대기 상한을 넘는 해는 돌려주지 않음(없으면 None)."""
+    """대기 상한을 넘는 해는 돌려주지 않음(없으면 None).
+
+    해가 None 이면 아무것도 확인하지 않음
+    (None 이 나오는지는 보지 않음).
+    """
     reqs = _head_on(graph)
     pl = CcbsPlanner(max_nodes=500, time_limit=5.0, wait_limit=0.5)
     plans = pl.plan_joint(graph, reqs, _table(graph))

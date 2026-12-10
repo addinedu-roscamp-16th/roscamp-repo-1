@@ -51,9 +51,8 @@ def generate_launch_description() -> LaunchDescription:
     Returns:
         LaunchDescription.
     """
-    # [수정 2026-11-20] speed 기본 '20' → '10'(구동부 기본과 같게)
-    # [수정 2026-11-20] speed 기본 '10' → '70'(구동부 기본과 같게)
-    # [수정 2026-11-20] speed 기본 '70' → '60'(구동부 기본과 같게)
+    # [수정 2026-11-20] speed 기본 '60'(구동부 기본과 같게, 20 → 10 → 70
+    # → 60)
     args = [('robot_id', 'pinky1'), ('port', '/dev/ttyJETCOBOT'),
             ('speed', '60'), ('python', '~/venv/jetcobot/bin/python3')]
     return LaunchDescription(

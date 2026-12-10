@@ -14,6 +14,7 @@ src/frybot/frybot_mobile/        Pinky Pi: mobile_controller, pinky_driver, pink
 src/frybot/frybot_arm/           조리 팔: master_controller, arm_controller(대역), camera_streamer
 src/frybot/frybot_sim/           시험: AI 서버 대역, 매장·손님, 시나리오, Gazebo 월드
 src/frybot/frybot_ai/            AI 서버(실제 추론): guest_tracker — Pinky 카메라에서 YOLO로 손님 추적, GUEST_TRACK 전송(2026-11-24)
+src/frybot/frybot_voice/         음성 안내: voice_player — 안내 문장 MP3 재생과 Pinky LCD 표정(2026-12-09, 팀 저장소 PR #20·#21)
 src/frybot/frybot_bringup/       장치별 launch, RViz 설정, 로봇 목록 예시(config/robots.example.yaml), robot_remote
 src/frybot/frybot_description/   로봇 모델 (Pinky Pro, JetCobot 280의 URDF·메시)
 ```
@@ -29,6 +30,7 @@ src/frybot/frybot_description/   로봇 모델 (Pinky Pro, JetCobot 280의 URDF�
 | FrybotArm Master Controller, FrybotArm Controller, Camera Streamer | `frybot_arm` | `master_controller`, `arm_controller` ×2 |
 | AI Server (대역) | `frybot_sim` | `ai_server` |
 | AI Server (손님 추적, 2026-11-24) | `frybot_ai` | `guest_tracker` (ROS 없음, 가상 환경 `~/venv/yolo`의 Python으로 실행) |
+| 음성 안내 (2026-12-09) | `frybot_voice` | `voice_player`, 선택: `arrival_monitor`, `server_bridge` |
 
 - `frybot_mobile`은 시뮬과 실제 Pinky에서 같은 코드를 씁니다.
 - 조리 팔은 구동 방식이 정해지지 않아 `arm_controller`가 대역입니다(관절 애니메이션, 가상 튀김기). 단독 실행: `ros2 launch frybot_arm cooking.launch.py`
@@ -95,6 +97,8 @@ flowchart TB
   보고 배터리는 전압 기반이라 주행 부하에서 낮게 읽히고 22~25 % 사이를 오르내릴 수 있어 25 % 에 해제 기준을 둡니다. 실기기 확인 필요. 경량 시뮬 v06 은 홈에서 충전하지 않습니다.
 - 착석 확인(2026-12-05, T-102, 편집장 요청): 안내 로봇이 테이블에 도착(GUIDE `ARRIVED`)하면 방문은 `SEATED`(안내 도착)지만 테이블은 `ASSIGNED`(착석 확인 대기)로 남고 주문을 받지 않습니다. 도착 뒤에 받은 자리 점유(`TABLE_OCCUPANCY`) '사람 있음'이 `occupancy_hold_sec`(3초) 넘게 끊김 없이 이어지거나 관리자가 `SEAT_CONFIRM <테이블>`(관리자 화면 "착석 확인")을 보내면 `IN_USE`가 되어 테이블 화면에 메뉴가 열리고, 그 뒤 "주문하기"에서만 COOK 을 요청합니다(확인 전 주문은 `ORDER_REJECT`). 자리 점유 카메라가 없으면 관리자 확인만 됩니다. 앉지 않고 떠난 손님은 관리자 `END_USE`. 실기기 확인 필요.
 - 관리자 명령(`/frybot/admin`): `PAUSE`(일시 중단)·`RESUME`, `ESTOP`, `ESTOP ALL`·`RESUME ALL`(2026-12-05 T-84: 로봇 전원 정지 + 진행 중 조리 팔 작업 취소·조리 보류. 관리자 화면 머리줄 버튼. T-97: `RESUME ALL`은 조리를 자동으로 재개하지 않음. 보류된 조리는 팔·웍·받는 곳 칸을 잡은 채 `SUSPENDED`(`E_STOP`)로 남고, 사람이 팔 자세·주걱·접시를 확인한 뒤 `RETRY_TASK`(멈춘 공정부터, 정지 중 성공한 공정은 건너뜀) 또는 `CANCEL_TASK`. 정지 결과가 오기 전(최대 10초)의 `RETRY_TASK`는 거절. 절차는 docs/COMMANDS.md. T-96: `RESUME ALL`은 그 `ESTOP ALL`이 새로 세운 로봇과 그때 보류한 임무만 되돌리고, 그 전부터 개별 정지·일시 중단이던 로봇, 정지 중 개별 `ESTOP`한 로봇, 다른 사유 보류 임무는 그대로 두고 응답·관리자 화면에 남은 것을 보여 줌. 전체 정지 중 개별 `RESUME`·`RETRY_TASK`는 거절, `CANCEL_TASK`·`ESTOP`은 받음. 실기기 확인 필요), `RETRY_TASK`·`REASSIGN`·`CANCEL_TASK`, `ARM_RECOVER`(`cook_arm_a`·`cook_arm_b`·`ALL`, 2026-12-05 작업 지시 35: 조리 팔을 지금 자세에서 기본 자세로 속도 20 곧게 되돌림, 오른팔은 그리퍼를 먼저 엶. 팔이 작업 중·그 팔의 조리가 진행 중·전체 정지 중이면 거절, `ALL`은 오른팔 다음 웍 팔, 보류된 조리는 그대로 보류. 관리자 화면 조리 팔 상세의 "대기 자세로" 버튼. 두 팔·웍 간섭 검사 없음, 실기기 확인 필요), `GO_HOME`, `MOVE_TO_VERTEX`, `SET_SCHEDULER`·`SET_PLANNER`, `SET_STANDBY`(`on`·`off`), `SET_TABLE`(`AVAILABLE`·`CLOSED`), `END_USE`, `SEAT_CONFIRM`(착석 확인, T-102).
+- 음성 안내(2026-12-09, 팀 저장소 `Pjt_1_20261209` PR #20·#21, hwangdongwuk): `frybot_voice`의 `voice_player`가 `/voice_event`(`std_msgs/String`)로 받은 안내 이름(`welcome`, `guide_follow`, `guide_arrive`, `order_received`, `serve_arrive`, `serve_take`, `error_stop` 등 `audio/phrases.tsv`의 17개)의 MP3 를 `pw-play`/`paplay`로 재생하고, `pinky_interfaces`가 있으면 Pinky `/set_emotion`으로 LCD 표정을 바꿉니다(`idle`은 표정만 기본으로). 목록에 없는 문장은 TTS(edge-tts, 없으면 gTTS, 인터넷·`~/addinedu/tools/tts_venv` 필요)로 읽습니다. 소리는 `voice_player`를 띄운 기기에서 납니다. `real.launch.py`는 `voice_player`를 띄우지 않으므로 따로 `ros2 launch frybot_voice voice.launch.py`를 실행합니다. `real.launch.py voice_robot_id:=pinky1`을 주면 `central_control`이 주문 접수(같은 요청 키의 재전송은 제외) 때 `order_received`, 그 로봇의 GUIDE `AT_START`·`ARRIVED`, SERVE `ARRIVED` 때 `guide_follow`·`guide_arrive`·`serve_arrive`를 냅니다(비우면 내지 않음, 경량 시뮬 런치에는 인자 없음. 2026-12-09 리뷰 R09-12: 관제의 SERVE 이벤트는 `LOADED`·`SERVING`·`DELIVERED`뿐이라 `serve_arrive`는 지금 코드에서 나가지 않음, 미수정). 선택 노드: `arrival_monitor`(`monitor_demo_waypoints:=true`, `config/waypoints.yaml`의 지도 좌표 25 cm 안에 들어가면 안내), `server_bridge`(`/voice_command` JSON → FastAPI `POST /voice/command` → 결과 문장을 `/voice_event`로). 경량 시뮬 demo 로 기존 흐름에 영향 없음을 확인, 스피커 재생·LCD 표정은 실기기 확인 필요.
+- 주문 중복 방지(2026-12-09, 같은 PR): `PlaceOrder`에 `visit_id`·`request_key`·`session`, 응답에 `replayed`를 더함. 같은 방문의 같은 `request_key`는 처음 결과를 다시 돌려주고(`replayed=true`, COOK 을 다시 요청하지 않음), 내용이 다르면 거절, `visit_id`가 그 테이블의 현재 방문과 다르면 거절. `session`은 `central_control`이 기동마다 만드는 값(`/frybot/order_state`의 `order_id=0`으로 조회)이고, `session`이나 `request_key`를 보냈는데 `session`이 지금 값과 다르면 거절(관제 재시작 뒤 재전송 방지). 두 값을 모두 비우면 예전과 같음(테이블 화면). 2026-12-09 경량 시뮬(`archive/sim_runs_2026-12-09/20261209_91_api_check_sim`)에서 HTTP `POST /api/orders`로 확인: 같은 키 재전송은 같은 주문 번호(ORDER 기록 1건), 내용이 다른 같은 키·다른 `session`·다른 `visit_id`·`session` 없는 키는 거절. FastAPI(backend)를 거친 경로와 실기기는 확인 필요.
 
 ## 인터페이스
 
@@ -118,6 +122,7 @@ flowchart TB
 | `/fleet/robot_status` | `RobotStatus` | DEFAULT 50 | AMR → task_manager (10 Hz) |
 | `/fleet/arm_status` | `ArmStatus` | DEFAULT 20 | 조리 팔 A·B, AMR 서빙 팔 → task_manager (2 Hz, 상태·오류 보고) |
 | `/frybot/guest_track` | `GuestTrack` | DEFAULT 10 | central_control → AMR (안내 중인 손님의 동행 상태, AI 서버 결과) |
+| `/voice_event` | `std_msgs/String` | DEFAULT 10 | central_control(`voice_robot_id` 지정 시)·`arrival_monitor`·`server_bridge` → `voice_player` (안내 이름 또는 문장, 2026-12-09) |
 | `/{pinky}/cmd_vel` | `geometry_msgs/Twist` | DEFAULT 10 | Nav2·mobile_controller → pinky_driver |
 | `/{pinky}/odom` | `nav_msgs/Odometry` | DEFAULT 10 | pinky_driver → Nav2 |
 | `/{pinky}/scan` | `sensor_msgs/LaserScan` | SENSOR | 라이다 → Nav2, mobile_controller |
@@ -146,6 +151,7 @@ flowchart TB
 | --- | --- | --- |
 | `/frybot/check_in` | `CheckIn` | web_service → central_control |
 | `/frybot/place_order` | `PlaceOrder` | web_service → central_control |
+| `/frybot/order_state` | `GetOrderState` | web_service → central_control (주문 번호 → 방문·상태, `order_id=0`이면 세션만. 2026-12-09) |
 | `/frybot/end_use` | `EndUse` | web_service → central_control |
 | `/frybot/admin` | `AdminCommand` | web_service → central_control |
 | `/fms/submit_task` | `SubmitTask` | central_control → task_manager |
@@ -165,11 +171,11 @@ flowchart TB
 
 | 구간 | 방식 | 내용 |
 | --- | --- | --- |
-| 브라우저 ↔ web_service | HTTP :8080 | `GET /api/state, /api/layout, /api/maps, /api/map, /api/events`(`prefix`, `skip`, `since`, `until`, `result`, `limit`), `POST /api/visits, /api/orders, /api/end_use, /api/admin/operations` |
+| 브라우저 ↔ web_service | HTTP :8080 | `GET /api/state, /api/layout, /api/maps, /api/map, /api/events`(`prefix`, `skip`, `since`, `until`, `result`, `limit`), `GET /api/order-state`(`order_id`, 2026-12-09), `POST /api/visits, /api/orders`(선택 `visit_id`·`request_key`·`session`, 2026-12-09), `/api/end_use, /api/admin/operations` |
 | Camera Streamer → AI 서버 | UDP :9100 | 영상 대신 작은 JSON 프레임 (대역) |
 | central_control → AI 서버(`guest_tracker`) | HTTP :8095 | `POST /guides` 안내 중인 (로봇 → 방문) 목록, 손님 고정용(2026-11-24) |
 | Pinky 카메라 → AI 서버(`guest_tracker`) | TCP :8554 | `rpicam-vid` MJPEG 640×480 15 fps·품질 70 (`frybot_mobile/launch/camera_streamer.launch.py`). AI 서버가 로봇에 직접 붙음, 한 번에 하나만(2026-11-24) |
-| AI 서버 → central_control | HTTP :8100 | `POST /ai/result` (`kind`: `DONENESS`, `GUEST_TRACK`, `TABLE_OCCUPANCY`(2026-12-02, `table_id`·`seats`·`occupied_seats`. 시뮬 대역 `ai_server`가 1초마다 보냄(2026-12-05). 실물 보내는 쪽은 `frybot_ai` `occupancy_cam`(C920 영상의 빈 매장 기준 화면 대비 의자 구역 변화, 테이블 6개를 1초마다, 2026-12-05 작업 지시 33. 실물 카메라 6분 기록 확인, 손님·로봇이 실제로 들어간 판정은 실기기 확인 필요). `SEAT_QR`(의자 QR)은 2026-12-05에 지움: 이용 종료 판정도 `TABLE_OCCUPANCY`로 함) |
+| AI 서버 → central_control | HTTP :8100 | `POST /ai/result` (`kind`: `DONENESS`, `GUEST_TRACK`, `TABLE_OCCUPANCY`(2026-12-02, `table_id`·`seats`·`occupied_seats`. 시뮬 대역 `ai_server`가 1초마다 보냄(2026-12-05). 실물 보내는 쪽은 2026-12-10(작업 지시 43)부터 `frybot_ai` `occupancy_lab_sender`(팀 `tools/occupancy_lab` 판정 `GET :5174/api/monitor`를 테이블별로 1초마다 옮김, 판정 없는 의자가 있는 테이블은 보내지 않음. 이전 `occupancy_cam`은 삭제. 실기기 확인 필요). `SEAT_QR`(의자 QR)은 2026-12-05에 지움: 이용 종료 판정도 `TABLE_OCCUPANCY`로 함) |
 | 손님 시뮬레이터 | HTTP :8090 | 가상 매장 시험용 UI |
 
 영상은 ROS로 보내지 않습니다.
@@ -217,7 +223,7 @@ ros2 run frybot_sim scenario --scenario demo        # 다른 터미널: 자동 �
 | `map_id` | `proto` (시뮬) | 지도 이름. `maps/`의 폴더 이름. 시뮬은 비워 두면 환경 변수 `FRYBOT_MAP_ID`, 그것도 없으면 `proto`. 실기기는 필수 |
 | `robots` | `3` (시뮬) | AMR 대수. 이름은 `pinky1..N`. 실기기는 `robots:=2` 또는 `robots:=pinky1,pinky3` |
 | `scheduler` | `min_cost_eta_rh` | `min_cost`, `min_cost_eta`, `min_cost_eta_rh`, `priority_greedy`, `fifo_nearest` |
-| `planner` | `sipp` | `sipp`, `ccbs`, `cbs`, `cooperative_astar`, `independent_astar` |
+| `planner` | `ccbs` | `sipp`, `ccbs`, `cbs`, `cooperative_astar`, `independent_astar` (기본은 2026-12-09 T-103부터 `ccbs`, 이전 `sipp`) |
 | `rviz` | `true` | RViz 표시 |
 | `map_id` (`fleet_rviz.launch.py`) | 없음 | RViz만 따로 띄울 때 그 지도의 로드맵(노드·통로·이름)도 그림. `real.launch.py`는 자기 `map_id`로 항상 그림 |
 | `rviz_displays` | `true` (실기기) | `false`면 RViz 왼쪽의 Displays 창 없이 띄움(화면 녹화용). `fleet_rviz.launch.py`에도 같은 인자가 있음 |
@@ -231,9 +237,8 @@ ros2 run frybot_sim scenario --scenario demo        # 다른 터미널: 자동 �
 | `standby` | `true` (시뮬), `false` (실기기) | 임무가 없는 로봇의 대기 위치 사용 |
 | `cook_time_scale` | `20` | 조리 시간 축소 (튀김 10분 → 30초) |
 | `undercooked_prob` | `0.25` | 덜 익음 판정 확률 (시뮬) |
-| `vacant_sec` | `8` | 자리 점유 카메라(`TABLE_OCCUPANCY`)가 이용 중 테이블에 사람 없음을 본 뒤 이용 종료로 판단하기까지의 시간(초). 착석 5초 뒤부터 보고, 다시 사람이 보이면 취소, 관측이 `occupancy_valid_sec` 넘게 끊기면 취소. `occupancy_guide`·`occupancy_gate`와 무관하게 관측이 오면 동작(2026-12-05, 이전 이름 `qr_vacant_sec`·의자 QR 판정. 실기기는 송신이 없으면 자동 종료 없음). 자리 점유 카메라는 로봇 위치 판정 카메라(`ceiling_locator`, LKZC)와 다른 별도 USB 카메라 Logitech C920(`/dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920-video-index0`, 이름에 C920 이 없으면 열지 않음)이며, 매장 위에서 테이블 6개를 비스듬히 내려다보는 자리에 둠(2번 테이블은 화면 왼쪽 아래 끝에 일부만 보임. 2026-12-05 작업 지시 33). 실기기에서 이 자동 종료가 처음 켜지므로 인형·손님이 앉아 있는 동안 빈자리로 읽히는지 확인 필요 |
-| `occupancy_camera`, `occupancy_device` | `false`, `/dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920-video-index0` | 2026-12-05 작업 지시 33. `real.launch.py`(`store:=true` 일 때만, 아니면 안내 로그만)·`sim.launch.py`. 켜면 관제 PC에서 `frybot_ai` `occupancy_cam run`을 띄워 자리 점유를 `:8100/ai/result`로 1초마다 보냄. 기준 화면·구역 파일(`~/.frybot/occupancy/`)이 없거나, 장치가 없거나 이름이 C920 이 아니거나, 프레임이 1초 넘게 끊기거나, 구역 밖 화면이 15 % 넘게 바뀌면(카메라가 움직임) 보내지 않음(관제는 '모름'). 배정에 쓰려면 `occupancy_guide:=true`를 함께 줌. 준비는 docs/COMMANDS.md "자리 점유 카메라 준비" |
-| `occupancy_show`, `occupancy_show_geometry` | `false`, `960x540+0+0` | 켜면 판정 화면 창(테이블 구역, 없음 초록·있음 빨강·모름 회색, 사람 수, 시각)을 `WxH+X+Y` 크기·위치로 띄움(화면 녹화용). 그리기는 판정과 다른 스레드라 송신 주기를 밀지 않고, 화면이 없으면(DISPLAY 없음) 표시만 건너뜀 |
+| `vacant_sec` | `8` | 자리 점유 카메라(`TABLE_OCCUPANCY`)가 이용 중 테이블에 사람 없음을 본 뒤 이용 종료로 판단하기까지의 시간(초). 착석 5초 뒤부터 보고, 다시 사람이 보이면 취소, 관측이 `occupancy_valid_sec` 넘게 끊기면 취소. `occupancy_guide`·`occupancy_gate`와 무관하게 관측이 오면 동작(2026-12-05, 이전 이름 `qr_vacant_sec`·의자 QR 판정. 실기기는 송신이 없으면 자동 종료 없음). 자리 점유 카메라는 로봇 위치 판정 카메라(`ceiling_locator`, LKZC)와 다른 별도 USB 카메라 Logitech C920(`/dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920-video-index0`)이며, 매장 위에서 테이블들을 내려다보는 자리에 둠. 판정은 2026-12-10(작업 지시 43)부터 `tools/occupancy_lab`(카메라 선택·좌석 영역은 그 프로그램의 `/setup`). 실기기에서 이 자동 종료가 처음 켜지므로 인형·손님이 앉아 있는 동안 빈자리로 읽히는지 확인 필요 |
+| `occupancy_camera`, `occupancy_lab_url` | `false`, `http://127.0.0.1:5174` | 2026-12-05 작업 지시 33, 2026-12-10 작업 지시 43으로 바꿈. `real.launch.py`(`store:=true` 일 때만, 아니면 안내 로그만)·`sim.launch.py`. 켜면 관제 PC에서 송신기 `frybot_ai` `occupancy_lab_sender`를 띄워 `tools/occupancy_lab`(따로 `./run_lab.sh 2`로 띄움, 포트 5174)의 판정을 `:8100/ai/result`로 1초마다 보냄. 5174 가 응답하지 않거나 응답이 2초 넘게 오래됐으면 보내지 않고, 판정이 없는 의자(`PENDING_*`·`UNKNOWN`·`UNCALIBRATED`)가 있는 테이블은 보내지 않음(관제는 '모름'). 배정에 쓰려면 `occupancy_guide:=true`를 함께 줌. 예전 `occupancy_device`·`occupancy_show`·`occupancy_show_geometry`는 `occupancy_cam`과 함께 지움(판정 화면은 occupancy_lab `/live`). 준비는 docs/COMMANDS.md "자리 점유 카메라 준비" |
 | `sim_occupancy` | `true` (경량 시뮬) | `false`면 대역 `ai_server`가 `TABLE_OCCUPANCY`를 보내지 않음(실물 카메라 `occupancy_camera:=true`와 함께 쓸 때, 두 쪽이 같은 테이블 값을 번갈아 덮지 않게) |
 | `occupancy_gate`, `occupancy_valid_sec` | `false`, `5` | 2026-12-05부터 런치 인자(`real.launch.py`·`sim.launch.py`, 전에는 central_control 노드 파라미터만, 2026-12-02). 켜면 식기 회수 요청 전과 테이블을 비우기 전에 `TABLE_OCCUPANCY`의 사람 없음(유효 시간 안)을 확인하고, 확인될 때까지 `WAIT_EMPTY_COLLECT`/`WAIT_EMPTY_RELEASE`로 기다림(타임아웃 없음, 관리자 `SET_TABLE AVAILABLE`로 해제) |
 | `occupancy_guide` | `false` | 2026-12-05. 켜면 접수 배정이 `TABLE_OCCUPANCY`를 봄: 사람 있는 테이블 제외, 사람 없음 확인된 테이블 먼저, 관측 없거나 오래된 테이블은 그다음(기록 `occupancy=unknown`, 노드 파라미터 `occupancy_unknown_ok` false 면 제외). 손님을 만나기 전(ASSIGNED)에 배정 테이블에 3초(`occupancy_hold_sec`) 넘게 사람이 있으면 관제 `SET_GUIDE_TABLE`로 안내 목적지를 바꾸고(`GUIDE_RETABLE`, 관제 `RETABLED` 이벤트로 확정), 바꿀 곳이 없거나 안내 중이면 알람 `GUIDE_TABLE_OCCUPIED`만. 배정 안 된 테이블의 사람은 `TABLE_OCCUPIED_UNASSIGNED` 기록과 관리자 표시, 관측이 3 × 유효 시간 넘게 없으면 `OCCUPANCY_LOST` 알람. 경량 시뮬 확인, 보내는 쪽(OpenCV)과 실기기 안내는 실기기 확인 필요 |
@@ -255,6 +260,7 @@ ros2 run frybot_sim scenario --scenario demo        # 다른 터미널: 자동 �
 | `wheel_radius`, `wheel_separation` | 없음 (로봇 런치) | 이 로봇의 바퀴 반지름·간격(m). `pinky_driver`의 속도 명령 → RPM과 오도메트리가 함께 씀. 비우면 명목값 0.027·0.0961(예전과 같음). 명목값에서 10% 넘게 벗어나거나 숫자가 아니면 로봇 런치가 멈춤. 원격 기동은 등록부의 같은 이름 키를 넘김(2026-11-24, T-58, 실기기 주행 확인 필요) |
 | `cmd_vel_timeout` | 없음 (로봇 런치) | `pinky_driver`가 `cmd_vel`이 이 시간(s) 넘게 끊기면 0 RPM을 보냄. 비우면 노드 기본값 0.3(2026-11-25 MT-7, 이전 0.5. MT-6 실기기 세 대 20회 왕복에서 0.3 s 발동 0회, 로봇 안 명령 간격 최대 67 ms, 끊긴 뒤 더 가는 거리 약 5 → 3.3~3.7 cm). 0 이하는 감시를 끔(경고 로그), 2 s를 넘거나 숫자가 아니면 로봇 런치가 멈춤. 원격 기동은 `robot_remote --arg cmd_vel_timeout:=0.5`(예전 값) 또는 등록부 `launch_args`. `real.launch.py`에는 이 인자가 없음(2026-11-24) |
 | `web_port`, `ai_http_port` | `8080`, `8100` (실기기) | `web_service`와 AI 결과 수신 포트 |
+| `voice_robot_id` | 없음 (실기기) | 음성 안내를 낼 로봇 하나(예: `pinky1`). 주면 `central_control`이 `/voice_event`를 냄(주문 접수, 그 로봇의 안내 시작·도착, 서빙 도착). 비우면 내지 않음. `voice_player`는 따로 띄움(2026-12-09) |
 | `ceiling_camera`, `ceiling_device` | `true`, `/dev/v4l/by-id/usb-LKZC_USB_Camera_200901010001-video-index0` (실기기, 2026-12-01 작업 지시 24 F5: 이 PC 의 `/dev/video0`은 내장 웹캠이라 by-id 경로로 바꿈. 내장 웹캠 이름이면 열지 않음) | 관제 PC의 천장 카메라 노드(`ceiling_locator`)를 띄움. 로봇 자동 위치 추정이 모호할 때 후보 자리를 확인함. 빈 바닥 기준 화면이 없거나 카메라가 없으면 답하지 않고 로봇은 예전 규칙으로 감(2026-11-23, T-55, 실기기 확인 필요). `false`면 로봇에도 `localize_camera:=false`를 넘겨 카메라를 기다리지 않음(T-57) |
 | `plan_overhead` | `0.0` | 계획의 구간 지연(초). 구간 시간 = 지연 + 거리 ÷ (`speed` × 0.9). 실기기 권장값은 `plan_overhead:=2.27 speed:=0.135`(실기기 확인 필요). 경량 시뮬은 0.0 |
 

@@ -7,8 +7,7 @@ Task Manager 는 조리 팔 작업을 모두 /frybot_arm/arm_job 으로 보내�
 Master Controller 가 목표의 arm_id 를 보고 해당 팔의 /<arm_id>/arm_job 으로
 넘깁니다. 피드백·결과와 취소 요청을 그대로 전달합니다. 실물 구동부
 cook_arm_driver 는 취소를 받고, 대역 arm_controller 는 키프레임 하위
-작업만 받습니다(그 밖의 작업은 끝까지 감). [수정 2026-12-01] 작업 지시 24 C:
-주석 정정.
+작업만 받습니다(그 밖의 작업은 끝까지 감).
 팔 A/B 사이의 순서와 자원
 (튀김기, 웍) 조율은 지금처럼 Task Manager(fleet_core 의 조리 셀 조율)가
 하며, 여기서는 하지 않습니다.
@@ -21,8 +20,7 @@ cook_arm_driver 는 취소를 받고, 대역 arm_controller 는 키프레임 하
     취소하고 그 사유로 끝냅니다.
   - cook_arm_b 의 STIR_FRY 는 wok_toss.py 가 만든 웍질 궤적(기본 two_pose:
     크랭크의 두 자세 0.6초 왕복)의 키프레임으로 바꿔 보냅니다. 실물
-    구동부(cook_arm_driver)는 키프레임을 쓰지 않고 자기 자세표로 움직임
-    ([수정 2026-12-01] 작업 지시 24 C: 주석 정정).
+    구동부(cook_arm_driver)는 키프레임을 쓰지 않고 자기 자세표로 움직임.
   - 장면 상태(그리퍼 닫힘·열림, 접시·음식 위치)를 /frybot_arm/cell_state
     (std_msgs/String JSON, latched)로 냅니다.
   - [수정 2026-12-04] cell_plan:=motion(기본)이면 IK 배치(choreography) 대신
@@ -394,7 +392,6 @@ class ArmMasterController(Node):
                 f'tool motion {goal.job}: {m["name"]}, {m["mode"]}, '
                 f'{len(phases)} phase(s), {total:.1f} s planned')
         else:
-            # [수정 2026-12-01] 작업 지시 24 arm A-12: plan() 의 duration 인자 삭제
             # [수정 2026-12-04] 팀 동작 구간 계획이면 메뉴를 넘기고, 작업 값이
             # 없으면 NO_POSE
             # [수정 2026-12-04] 정정 1: 시간표가 있는 셀 작업은 팔별 시각으로
@@ -508,10 +505,10 @@ class ArmMasterController(Node):
         reason = run.run(stop, _POLL_SEC)
         if reason == 'CANCELED' and why:
             reason = why[0]
-        if reason == 'OK':
-            self._motion.commit(done)
-        else:
-            self._motion.commit(done)
+        # [수정 2026-12-09] 작업 지시 38: 두 분기가 같은 commit(done) 을
+        # 불러 한 줄로 합침
+        self._motion.commit(done)
+        if reason != 'OK':
             self._motion.reset_wok()
         self.get_logger().info(
             f'{job} timeline starts: '

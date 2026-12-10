@@ -10,6 +10,7 @@ cd tools/occupancy_lab
 브라우저: `http://127.0.0.1:5174/live` (Live Monitor), `/setup` (카메라 선택, 좌석 영역), `/setup/lab` (Lab 빈 기준 촬영).
 
 ## 사용 전 알아둘 것
+- 모드 2 는 카메라를 640x360(16:9, `YUYV:640x360@30`)으로 엽니다. 바꾸려면 `LAB_CAMERA_MODE=MJPG:1280x720@30 ./run_lab.sh 2`, 예전처럼 자동으로 고르려면 `LAB_CAMERA_MODE= ./run_lab.sh 2`(이 PC 에는 v4l2-ctl 이 없어 자동이면 640x480). 좌석 영역은 해상도별로 따로 저장됩니다(`lab-data/project/<카메라>/<WxH>/`). (2026-12-10 추가)
 - 카메라나 테이블 위치가 바뀌면 좌석 영역과 **빈 기준 사진을 다시 촬영**해야 합니다. 저장 위치는 `lab-data/`(git 에 올리지 않음)입니다.
 - 같은 USB 카메라를 팀의 `occupancy_cam` 과 동시에 열 수 없습니다. 포트 5174 를 씁니다.
 - 모드 1(`./run_lab.sh 1`, YOLO 사람 추적)은 이 폴더에 포함하지 않았습니다. 모드 2 만 동작합니다.

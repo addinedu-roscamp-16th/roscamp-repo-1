@@ -1,5 +1,10 @@
-"""FrybotNavigator: builds the Nav2 stack of one FrybotMobile (shared by navigator.launch.py, robot.launch.py and the
-simulation bring-up)."""
+"""FrybotNavigator: 한 FrybotMobile 의 Nav2 노드 목록을 만든다.
+
+navigator.launch.py 와 gazebo.launch.py 가 navigator_nodes() 를 쓴다.
+robot.launch.py 는 Nav2 를 navigator.launch.py 포함으로 띄우고 여기서는
+serving_arm_sim_node() 만, sim.launch.py 는 params_file()·
+serving_arm_sim_node() 만 가져다 쓴다.
+"""
 # [수정 2026-12-05] 작업 지시 29 11.5 B-7a: 런치가 끝날 때 임시 폴더 삭제
 import atexit
 import os
@@ -83,8 +88,6 @@ def navigator_nodes(rid, real, map_yaml='', measured=False, initial_pose=(),
     """
     # 가상 매장 도면(measured=False)은 도킹 서버·마커 검출기를 모두 띄움
     docking, marker = not measured, not measured
-    # [수정 2026-12-01] 작업 지시 24 mobile A-4 삭제: measured 인데 map_id 가 빈
-    # 분기(measured=True 를 넘기는 navigator.launch.py 가 늘 map_id 를 줌)
     if measured:
         kinds = [d['kind'] for d in map_docks(map_id).values()]
         docking, marker = bool(kinds), 'marker' in kinds

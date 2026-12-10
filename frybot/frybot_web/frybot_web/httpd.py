@@ -45,9 +45,8 @@ def serve(port, static_dir, get_routes, post_routes, pages=None,
             self.send_response(code)
             self.send_header('Content-Type', ctype)
             self.send_header('Content-Length', str(len(body)))
-            # [수정 2026-11-17] D6: CORS 허용 헤더(Access-Control-Allow-Origin:
-            # *)와 OPTIONS 응답을 삭제. 화면은 모두 이 서버가 직접 내므로
-            # 필요 없고, 다른 웹 페이지가 관리자 명령을 부를 수 있었음
+            # CORS 허용 헤더·OPTIONS 응답은 두지 않음(D6): 화면은 모두 이
+            # 서버가 직접 내고, 두면 다른 웹 페이지가 관리자 명령을 부를 수 있음
             self.send_header('Cache-Control', 'no-store')  # 브라우저 캐시 끔
             self.end_headers()
             self.wfile.write(body)

@@ -89,8 +89,6 @@ class CooperativeAStarPlanner(PathPlanner):
             seq.append(key)
             key = parent[key]
         seq.reverse()
-        # [수정 2026-11-17] 결과를 쓰지 않던 첫 번째 steps 루프와
-        # 빈 반복문, 쓰지 않는 idx 삭제. 아래 루프가 같은 값을 만듦
         # leave node i at the last time we were still there
         out = []
         for n, k in seq:

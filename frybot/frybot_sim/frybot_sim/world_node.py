@@ -2,7 +2,7 @@
 # 가상 매장 시뮬 노드: 점유 격자(/map), RViz 마커, 손님 움직임, 자리 점유
 # 카메라(테이블 착석 인원, [수정 2026-12-05] 작업 지시 28 10.6: 의자 QR
 # 에서 바꿈) 대역. 가상 매장(proto) 시뮬과, store 키가 있는 실측 지도
-# 시뮬(test_map_v06b)에서 뜬다([수정 2026-12-01] 작업 지시 24 C: 주석 정정).
+# 시뮬(test_map_v06b)에서 뜬다.
 import json
 import math
 import time
@@ -64,10 +64,6 @@ class World(Node):
         self.pub_mk = self.create_publisher(MarkerArray, '/frybot/markers', 10)
         self.pub_world = self.create_publisher(String, '/sim/world_state', 10)
         # 식당·관제 상태, 손님 시뮬레이터 명령, 로봇 상태(위치) 구독
-        # [수정 2026-11-25] I/F 정의서 v0.2 이름: /frybot/state ->
-        # /frybot/central/view_state
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름:
-        # /frybot/central/view_state -> /frybot/state
         self.create_subscription(
             String, '/frybot/state',
             lambda m: self._json('rest', m), 10)
@@ -76,7 +72,6 @@ class World(Node):
         self.create_subscription(RobotStatus, '/fleet/robot_status', self._robot, 50)
         self.state = {'rest': {}, 'fms': {}}  # 받은 상태 JSON
         # guests: visit_id -> dict(x, y, straggle, gone, phase, party, table)
-        # ([수정 2026-12-01] 작업 지시 24 C: 주석 정정: party, table 추가)
         self.robots, self.guests = {}, {}
         # 자리 점유 카메라 대역: 테이블 착석 인원 프레임을 AI 서버(UDP)로 보냄
         # ([수정 2026-12-05] 작업 지시 28 10.6: 의자 QR 프레임에서 바꿈)

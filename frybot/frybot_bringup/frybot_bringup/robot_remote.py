@@ -8,11 +8,10 @@
     ros2 run frybot_bringup robot_remote jetcobot1 --arm-command
 
 Hosts, user and password come from the registry ~/.config/frybot/robots.yaml.
-[수정 2026-11-18] P2: 패키지의 config/robots.yaml 을 대신 읽던 것을 없앰(T-30
-뒤로 없는 파일). robots_file 인자로 다른 파일을 줄 수 있음.
-[수정 2026-11-18] T-30: 비밀번호가 든 등록부는 저장소 밖에만 둠. 패키지에는
+[수정 2026-11-18] T-30·P2: 비밀번호가 든 등록부는 저장소 밖에만 둠. 패키지에는
 비밀번호 없는 config/robots.example.yaml 만 있으니 ~/.config/frybot/robots.yaml
-로 복사해 채움.
+로 복사해 채움(패키지의 config/robots.yaml 을 대신 읽던 것은 없앰).
+robots_file 인자로 다른 파일을 줄 수 있음.
 real.launch.py runs one "up" process per robot, so one launch on the central PC starts the whole fleet.
 [수정 2026-11-20] 등록부의 arms 구역(서빙 팔)을 읽음. enabled 이고 mount 가
 그 로봇인 서빙 팔이 있으면, 로봇의 탐색 상대(ROS_STATIC_PEERS)에 팔 주소를
@@ -67,8 +66,8 @@ def registry_file(path=''):
     """
     if path:
         return path
-    # [수정 2026-11-18] P2: 없으면 패키지의 config/robots.yaml(T-30 뒤로 없는
-    # 파일) 대신 사용자 파일 경로를 돌려줌. 없으면 registry_missing 이 안내함
+    # [수정 2026-11-18] P2: 사용자 파일 경로(머리말 참고). 파일이 없으면
+    # registry_missing 이 안내함
     return USER_FILE
 
 
@@ -648,8 +647,6 @@ def arm_command(arm_id: str, cfg: dict, reg: dict, mount: str) -> str:
     Raises:
         ValueError: mount 가 켜진 로봇이 아닐 때.
     """
-    # [수정 2026-12-01] 작업 지시 24 mobile A-6 삭제: mount 가 mount 목록에
-    # 있는지 검사(유일한 호출부 main 이 먼저 걸러 도달하지 않음)
     if mount not in reg:
         raise ValueError(f'{arm_id}: mount {mount!r} 가 켜진 robots 에 '
                          '없습니다')
@@ -764,8 +761,7 @@ def main(argv=None):
     # [수정 2026-11-20] 등록부 arms 구역의 오류(없는 mount 등)를 traceback 대신
     # 한 줄로 알리고 1로 끝냄
     # [수정 2026-12-01] 작업 지시 24 mobile B-6: load_arms 를 한 번만
-    # 읽음(전에는
-    # 검증·팔 명령·배포에서 세 번)
+    # 읽음(전에는 검증·팔 명령·배포에서 세 번)
     try:
         arms = load_arms(a.robots_file)
     except ValueError as err:

@@ -58,10 +58,6 @@ GROUPS = {'toss': ('toss',), 'stir': ('a_hover', 'a_stir'),
           'plate': ('a_plate',)}
 
 
-# [수정 2026-12-01] 작업 지시 24 arm A-16 삭제: _pymycobot_ok 와 pymycobot_out
-# 집계(참고 출력 한 줄, 같은 한계는 cook_arm_driver 가 검사함)
-
-
 def check_layout(cfg: dict, model: ArmModel, layout=None,
                  toss_sec: float = 2.4) -> dict:
     """배치 하나를 검사한다.

@@ -78,7 +78,34 @@ def capture(index, mode):
         cap.release()
 
 
+# [수정 2026-12-10] LAB_CAMERA_MODE(예: YUYV:640x360@30)로 해상도 고정.
+# v4l2-ctl 이 없으면 목록이 비어 기본 640x480(4:3)으로 열려 좌우가 잘렸음.
+def fixed_mode(text):
+    """환경 변수 값 'FMT:WxH@FPS' 를 [FMT, W, H, FPS] 로 바꿉니다.
+
+    Args:
+        text: 'YUYV:640x360@30' 형식 문자열. 비어 있으면 고정하지 않음.
+
+    Returns:
+        [포맷, 너비, 높이, fps] 목록, 값이 비면 None.
+
+    Raises:
+        ValueError: 형식이 맞지 않을 때.
+    """
+    text = (text or "").strip()
+    if not text:
+        return None
+    match = re.fullmatch(r"(\w{4}):(\d+)x(\d+)@([\d.]+)", text)
+    if not match:
+        raise ValueError(f"LAB_CAMERA_MODE 형식 오류: {text!r}")
+    return [match[1], int(match[2]), int(match[3]), float(match[4])]
+
+
 def parse_modes(listing):
+    # [수정 2026-12-10] 고정 해상도가 있으면 그것만 시험
+    fixed = fixed_mode(os.environ.get("LAB_CAMERA_MODE"))
+    if fixed:
+        return [fixed]
     fmt, size, modes = None, None, {}
     for line in listing.splitlines():
         match = re.search(r"\[\d+\]: '(.{4})'", line)

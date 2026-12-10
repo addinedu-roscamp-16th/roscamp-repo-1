@@ -36,9 +36,6 @@ const TASK_KO = {GUIDE: '안내', SERVE: '서빙', COLLECT: '식기 회수', MOV
 // 임무 상태 → 표시 이름
 const TASK_STATE_KO = {PENDING: '대기', IN_PROGRESS: '수행 중', DONE: '완료', SUSPENDED: '중단',
                        CANCELED: '취소'};
-// [수정 2026-11-25] I/F 정의서 v0.2 이름: /frybot/state -> /frybot/central/view_state
-// [수정 2026-11-26] I/F v0.3 최종 판 이름:
-// /frybot/central/view_state -> /frybot/state
 // 테이블 상태(식당 /frybot/state 의 tables[].state) → 표시 이름
 const TABLE_KO = {AVAILABLE: '이용 가능', ASSIGNED: '안내 중', IN_USE: '이용 중',
                   VACANT_CHECK: '빈자리 확인', COLLECTING: '정리 대기',
@@ -111,7 +108,6 @@ const PALETTE = {
 
 // 기존 매장 도면(200x100 cm)을 그린다. opt: theme('dark'|'light'), selected(로봇 id),
 // showRoute, showNodes, highlightTable(테이블 id)
-// [수정 2026-12-01] 작업 지시 24 web A-1 삭제: opt.minimal(넘기는 곳 0건)
 function drawStore(cv, L, S, opt) {
   if (!L) return;
   opt = opt || {};
@@ -186,7 +182,6 @@ function drawStore(cv, L, S, opt) {
     }
   }
   // 테이블(상태 색)과 의자(world_state 의 빈 의자 수만큼 빈 의자로)
-  // [수정 2026-12-05] 작업 지시 28 10.6: 주석 정정(의자 QR 삭제)
   const tableState = {};
   (rest.tables || []).forEach(t => { tableState[t.id] = t; });
   const chairs = world.chairs || {};

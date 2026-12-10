@@ -1,7 +1,3 @@
-# [수정 2026-11-25] I/F 정의서 v0.2 이름: TaskEvent, /fms/task_events -> TaskProgress,
-# /frybot/tasks/progress
-# [수정 2026-11-26] I/F v0.3 최종 판 이름: TaskProgress,
-# /frybot/tasks/progress -> TaskEvent, /fms/task_events
 # 임무 상태 변화 하나. Task Manager -> Central Control, /fms/task_events
 # stamp: 발행 시각(Task Manager 의 ROS 시계)
 builtin_interfaces/Time stamp

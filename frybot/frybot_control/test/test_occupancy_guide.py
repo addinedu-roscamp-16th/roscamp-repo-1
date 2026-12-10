@@ -262,10 +262,6 @@ def test_occupancy_lost_alarm_and_restore():
     assert io.events('OCCUPANCY_RESTORED')
 
 
-# [수정 2026-12-05] 작업 지시 28 10.6 삭제: 의자 QR 엇갈림 기록 시험
-# (_qr_cross_check 를 지움)
-
-
 # ---- 관제 SET_GUIDE_TABLE
 class _FleetIO:
     """임무 이벤트·기록을 모으는 FleetIO 대역."""

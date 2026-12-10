@@ -45,6 +45,10 @@ if ! compgen -G '/dev/video[0-9]*' >/dev/null; then
     echo '이 실행 환경에서 /dev/video 장치를 열 수 없습니다.'
     exit 2
 fi
+# [수정 2026-12-10] 모드 2 는 C920 을 16:9(640x360)로 엶. 비우면 예전처럼 자동 선택
+if [[ "$mode" == 2 ]]; then
+    export LAB_CAMERA_MODE="${LAB_CAMERA_MODE-YUYV:640x360@30}"
+fi
 py="$root/.venv/bin/python"
 if /usr/bin/python3 -c 'import cv2' 2>/dev/null; then
     /usr/bin/python3 scripts/camera_probe.py --output "$session/hardware.json" || { echo 'USB 카메라 프레임 읽기 실패. hardware.json을 확인하세요.'; exit 2; }

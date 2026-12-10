@@ -12,15 +12,8 @@ find_package(builtin_interfaces REQUIRED)
 # 추가해야 생성됨
 rosidl_generate_interfaces(
   ${PROJECT_NAME}
-  # [수정 2026-11-25] I/F 정의서 v0.2 이름: TaskEvent -> TaskProgress,
-  # CheckIn·PlaceOrder·EndUse·AdminCommand·FleetCommand -> RegisterVisit·
-  # SubmitOrder·EndVisit·RequestAdminOperation·ControlTask
-  # [수정 2026-11-26] I/F v0.3 최종 판 이름: TaskProgress -> TaskEvent
   "msg/Waypoint.msg" "msg/RobotStatus.msg" "msg/TaskEvent.msg" "msg/TrafficGrant.msg" "msg/FleetHeartbeat.msg"
   "msg/GuestTrack.msg" "msg/ArmStatus.msg"
-  # [수정 2026-11-26] I/F v0.3 최종 판 이름: RegisterVisit -> CheckIn,
-  # SubmitOrder -> PlaceOrder, EndVisit -> EndUse,
-  # RequestAdminOperation -> AdminCommand, ControlTask -> FleetCommand
   "srv/CheckIn.srv" "srv/PlaceOrder.srv" "srv/GetOrderState.srv" "srv/EndUse.srv" "srv/AdminCommand.srv"
   "srv/SubmitTask.srv" "srv/FleetCommand.srv"
   # [수정 2026-11-23] 작업 지시 18: 천장 카메라 후보 자리 판정

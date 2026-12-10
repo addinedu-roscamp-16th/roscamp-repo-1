@@ -1,7 +1,3 @@
-# [수정 2026-11-25] I/F 정의서 v0.2 이름: FleetCommand, /fms/command -> ControlTask,
-# /frybot/tasks/control
-# [수정 2026-11-26] I/F v0.3 최종 판 이름: ControlTask, /frybot/tasks/control
-# -> FleetCommand, /fms/command
 # Command to the Task Manager, /fms/command (target / arg):
 #   PAUSE (robot): 일시 중단. 그 자리에 세우고 임무를 SUSPENDED(사유 PAUSED)로 둠. RESUME 으로 이어서 수행
 #   ESTOP (robot / note)   RESUME (robot)   RETRY_TASK | REASSIGN | CANCEL_TASK (task id)
@@ -9,8 +5,8 @@
 #   GO_HOME (robot, or ALL = every connected robot): idle robots drive to their home node; busy or stopped ones are skipped
 # [수정 2026-12-05] 작업 지시 28 6번: 전체 비상 정지(필드는 그대로, target 값 ALL 추가)
 #   ESTOP (ALL / note): 모든 로봇 정지 + 진행 중 조리 팔 작업 취소, 조리는 SUSPENDED(E_STOP), 해제 전까지 새 조리 공정 없음
-#   RESUME (ALL): 멈춘 로봇을 모두 풀고 전체 정지로 보류한 조리를 이어서 함(아래 작업 지시 31·32 로 정정)
-# [수정 2026-12-05] 작업 지시 31 R05-03·04: 위 RESUME (ALL) 정정. 이번 ESTOP ALL 이 새로 세운 로봇만 풀고
+# [수정 2026-12-05] 작업 지시 31 R05-03·04
+#   RESUME (ALL): 이번 ESTOP ALL 이 새로 세운 로봇만 풀고
 #   그때 E_STOP 으로 보류한 임무만 재개. 그 전에 개별 ESTOP·PAUSE 이던 로봇, 전체 정지 중 개별 ESTOP 한 로봇,
 #   다른 사유(NO_PROGRESS 등)로 보류된 임무는 그대로 두고 message 에 "유지 N대(...)", "보류 유지 N건(...)" 으로 알림.
 #   전체 정지 중 개별 RESUME (robot)·RETRY_TASK 는 ok = false "전체 정지 중: 전체 재개(RESUME ALL)를 먼저 하세요."

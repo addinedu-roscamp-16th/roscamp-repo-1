@@ -17,16 +17,12 @@ Ctrl-C stops both sides.
   rviz:=false      do not open the fleet RViz view. [수정 2026-11-17] 기본값을 true 로 바꿈: 실행할 때마다
                    런치에 든 모든 로봇의 전역·지역 코스트맵이 켜진 RViz 가 함께 뜸
   auto_home:=true  [수정 2026-11-20] T-48: 기본 false(이전 기본 true). 연결된
-      로봇은 지금 자리에서 대기(사용자 요청). true 면 예전처럼 아래 동작
-  (예전 설명) [수정 2026-11-17] 위치가 잡힌 로봇이 자기 출발
-      노드(roadmap.json 의 homes,
-                   대기 위치)로 스스로 이동함. false 면 놓인 자리에 그대로 서 있음
+      로봇은 지금 자리에서 대기(사용자 요청). true 면 위치가 잡힌 로봇이 자기
+      출발 노드(roadmap.json 의 homes, 대기 위치)로 한 번 스스로 이동함
+      ([수정 2026-11-17]).
   prefer_yield:=false   let robots drive round each other as before instead of waiting / stepping aside
 [수정 2026-11-17] B4: map_id 는 필수이며 실측 지도여야 함(비었거나 proto 이거나 없는 지도면 런치를 멈춤).
-전에는 map_id 를 빠뜨리면 관제가 가상 매장 도면과 조리 팔·AI 대역으로 떴음. 그 분기와 sim_cooking 인자는
-도달할 수 없게 되어 삭제함. [수정 2026-12-01] 작업 지시 24 C: 주석 정정: 실물
-조리 팔은 아래
-cooking:=true(작업 지시 20)로 연결함.
+실물 조리 팔은 아래 cooking:=true(작업 지시 20)로 연결함.
   plan_overhead:=2.27  [수정 2026-11-18] W6: 계획의 구간 지연(초), 기본 0.0.
                    speed:=0.135 와 함께 쓰는 보정값은 실기기 확인 필요
   discovery:=subnet  [수정 2026-11-18] T-38: 기본 peers.
@@ -66,20 +62,21 @@ cooking:=true(작업 지시 20)로 연결함.
       true 면 central_control 이 TABLE_OCCUPANCY(자리 점유 카메라 착석
       인원)로 접수 배정(사람 있는 테이블 제외, 빈 테이블 우선)과 안내 전
       재확인을 함. 자리 점유 카메라는 로봇 위치 판정 카메라
-      (ceiling_locator)와 다른 USB 카메라(장치 이름·설치 위치 확인 필요).
+      (ceiling_locator)와 다른 USB 카메라 Logitech C920(매장 위에서 테이블
+      6개를 비스듬히 내려다봄, 판정은 tools/occupancy_lab).
       occupancy_gate:=true 는 회수·비우기 전 사람 없음 확인(따로 켬),
       occupancy_valid_sec:=5.0 은 관측 유효 시간(초). store:=true 일 때만 의미
   occupancy_camera:=true  [수정 2026-12-05] 작업 지시 33: 기본 false.
-      true 이고 store:=true 면 관제 PC 의 자리 점유 카메라 판정·송신
-      (frybot_ai occupancy_cam run)을 띄워 1초마다 테이블별
-      TABLE_OCCUPANCY 를 central_control(:ai_http_port)로 보냄.
-      occupancy_device:= 기본은 Logitech C920 의 by-id 경로. 기준 화면·구역
-      은 ~/.frybot/occupancy/(ros2 run frybot_ai occupancy_cam ref). 없거나
-      카메라가 다르면 보내지 않음(관제는 '모름'). 배정에 쓰려면
-      occupancy_guide:=true 를 함께 줌. occupancy_show:=true 면 판정 화면
-      창(테이블 구역, 없음 초록·있음 빨강·모름 회색, 시각)을
-      occupancy_show_geometry:=WxH+X+Y(기본 960x540+0+0)로 띄움(녹화용,
-      화면이 없으면 표시만 건너뜀)
+      [수정 2026-12-10] 작업 지시 43: true 이고 store:=true 면 송신기
+      (frybot_ai occupancy_lab_sender)를 띄워 1초마다 tools/occupancy_lab
+      판정(occupancy_lab_url, 기본 http://127.0.0.1:5174/api/monitor)을
+      테이블별 TABLE_OCCUPANCY 로 central_control(:ai_http_port)에 보냄.
+      occupancy_lab 자체는 띄우지 않음: tools/occupancy_lab/run_lab.sh 2 를
+      따로 띄우고 브라우저 /setup·/setup/lab 에서 좌석 영역·빈 기준을 만듦.
+      판정이 없는 의자가 있는 테이블은 보내지 않음(관제는 '모름'). 배정에
+      쓰려면 occupancy_guide:=true 를 함께 줌. 예전 occupancy_device·
+      occupancy_show·occupancy_show_geometry 인자는 지움(판정 화면은
+      occupancy_lab 의 /live)
   guest_track_required:=false  [수정 2026-12-01] 작업 지시 21: 비우면(기본)
       로봇 런치 기본값(true: 손님 추적 값이 없으면 안내 구간을 출발하지
       않음). false 면 원격 기동한 로봇에 guest_track_required:=false 를 넘김
@@ -163,6 +160,7 @@ def setup(context):
         Node(package='frybot_control', executable='central_control', output='screen',
              parameters=[{'run_id': g('run_id'), 'scenario': 'real', 'robot_ids': robots,
                           'ai_http_port': int(g('ai_http_port')),
+                          # [수정 2026-12-09] 음성 안내를 켤 로봇
                           'voice_robot_id': g('voice_robot_id'),
                           # [수정 2026-12-01] 작업 지시 21: 매장 접수·주문
                           'store_ops': store,
@@ -203,18 +201,20 @@ def setup(context):
                          'robot_ids': robots}]))
     # [수정 2026-12-05] 작업 지시 33: 자리 점유 카메라 판정·송신(매장
     # 기능을 켤 때만. 카메라가 없는 실행이 깨지지 않게 기본 끔)
+    # [수정 2026-12-10] 작업 지시 43: occupancy_cam 대신 occupancy_lab
+    # 송신기. occupancy_lab(자체 venv·브라우저 설정)은 런치가 띄우지 않음
     if g('occupancy_camera') == 'true':
         if store:
-            nodes.append(Node(
-                package='frybot_ai', executable='occupancy_cam',
-                output='screen',
-                arguments=['run', '--device', g('occupancy_device'),
-                           '--central-url',
-                           f"http://127.0.0.1:{g('ai_http_port')}"
-                           '/ai/result',
-                           *(['--show', '--show-geometry',
-                              g('occupancy_show_geometry')]
-                             if g('occupancy_show') == 'true' else [])]))
+            nodes += [
+                LogInfo(msg='자리 점유: tools/occupancy_lab/run_lab.sh 2 를 '
+                            '따로 띄우세요(포트 5174, '
+                            f"{g('occupancy_lab_url')})"),
+                Node(package='frybot_ai', executable='occupancy_lab_sender',
+                     output='screen',
+                     arguments=['--lab-url', g('occupancy_lab_url'),
+                                '--central-url',
+                                f"http://127.0.0.1:{g('ai_http_port')}"
+                                '/ai/result'])]
         else:
             nodes.append(LogInfo(msg='occupancy_camera:=true 는 store:=true '
                                      '일 때만 띄움(이번에는 안 띄움)'))
@@ -304,6 +304,7 @@ def generate_launch_description():
     args = [('robots', ''), ('scheduler', 'min_cost_eta_rh'), ('planner', 'ccbs'), ('speed', '0.08'),
             ('guide_speed', '0.05'), ('cook_time_scale', '20.0'), ('standby', 'false'),
             ('run_id', ''), ('map_id', ''), ('web_port', '8080'), ('ai_http_port', '8100'),
+            # [수정 2026-12-09] 음성 안내 로봇(비우면 끔)
             ('voice_robot_id', ''),
             ('remote', 'true'), ('robots_file', ''), ('rviz', 'true'), ('prefer_yield', 'true'), ('poses', ''),
             # [수정 2026-11-20] T-48: auto_home 기본 false(이전 'true').
@@ -338,12 +339,11 @@ def generate_launch_description():
             ('occupancy_guide', 'false'), ('occupancy_gate', 'false'),
             ('occupancy_valid_sec', '5.0'),
             # [수정 2026-12-05] 작업 지시 33: 자리 점유 카메라 판정·송신
-            # (store:=true 일 때만)과 장치(by-id)
+            # (store:=true 일 때만)
+            # [수정 2026-12-10] 작업 지시 43: occupancy_lab 주소. 장치·판정
+            # 화면 인자(occupancy_device·occupancy_show·
+            # occupancy_show_geometry)는 occupancy_cam 과 함께 지움
             ('occupancy_camera', 'false'),
-            # 작업 지시 33 추가: 판정 화면 창(녹화용, 크기·위치 WxH+X+Y)
-            ('occupancy_show', 'false'),
-            ('occupancy_show_geometry', '960x540+0+0'),
-            ('occupancy_device', '/dev/v4l/by-id/'
-             'usb-046d_HD_Pro_Webcam_C920-video-index0')]
+            ('occupancy_lab_url', 'http://127.0.0.1:5174')]
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in args] +
                              [OpaqueFunction(function=setup)])

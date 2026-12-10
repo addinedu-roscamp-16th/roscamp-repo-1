@@ -423,16 +423,15 @@ class MobileController(Node):
                      goal_callback=lambda g_: GoalResponse.ACCEPT, cancel_callback=lambda g_: CancelResponse.ACCEPT,
                      handle_accepted_callback=self._accepted, callback_group=cb)
         # 팔 작업 액션 서버. 늘 /<robot>/serving_arm/arm_job 으로 전달(받는
-        # 쪽은 대역 serving_arm_sim 또는 실물 구동부, [수정 2026-12-01] 작업
-        # 지시 24 C: 주석 정정)
+        # 쪽은 대역 serving_arm_sim 또는 실물 구동부)
         # [수정 2026-12-01] 작업 지시 24 mobile A-5: _arm_job 래퍼를 지우고
         # _arm_forward 를 직접 씀
         ActionServer(self, ArmJob, f'/{self.rid}/arm_job',
                      execute_callback=self._arm_forward,
                      cancel_callback=lambda g_: CancelResponse.ACCEPT,
                      callback_group=cb)
-        # [수정 2026-11-20] 실물 서빙 팔로 넘길 때만 만드는 액션 클라이언트
-        # [수정 2026-12-01] 늘 만듦(대역 serving_arm_sim 도 같은 액션을 받음).
+        # [수정 2026-12-01] 팔 구동부로 넘기는 액션 클라이언트. 늘 만듦(대역
+        # serving_arm_sim 도 같은 액션을 받음, 11-20 에는 실물일 때만).
         # 자세 연동은 arm_link(serving_arm:=real)일 때만
         self.arm_cli = ActionClient(
             self, ArmJob, f'/{self.rid}/serving_arm/arm_job',
@@ -679,7 +678,11 @@ class MobileController(Node):
 
     # [수정 2026-11-17] 신규 (UR-17, 19): 서빙 팔 상태 보고
     def _publish_arm(self) -> None:
-        """서빙 팔의 상태를 /fleet/arm_status 로 보낸다 (대역: 오류 없음)."""
+        """서빙 팔의 상태를 /fleet/arm_status 로 보낸다(오류 없음으로 보고).
+
+        대역만이 아니라 serving_arm:=real 일 때도 같은 보고(오류 필드를
+        채우지 않음).
+        """
         if self.measured_map and not self.have_truth:  # 위치 모르면 안 냄
             return
         busy = self.arm_state != 'IDLE'
@@ -817,7 +820,9 @@ class MobileController(Node):
             res.reached_index, res.reason = reached, 'ARM_BUSY'
             gh.abort()
             return res
-        # [수정 2026-11-17] UR-03: 안내 경로면 카메라 프레임을 보내기 시작
+        # [수정 2026-11-17] UR-03: 안내 경로의 목표 핸들을 둠(동행 확인용)
+        # 이 자리는 guide_goal 만 둠. 카메라 프레임은 시뮬에서만 sim_backend
+        # 가 보냄
         if guide:
             self.guide_goal, self.track_warned = gh, False
         dt, lost_since = 0.05, None  # 주기(s), 손님 놓친 시각
@@ -1815,7 +1820,11 @@ class MobileController(Node):
         return False
 
     def _refresh_costmap(self):
-        """While driving, rebuild the local costmap from the newest scan once a second (see _nav2_segment)."""
+        """주행 중 1초마다 지역 costmap 을 최신 스캔으로 다시 채운다.
+
+        가상 매장 Nav2 에서만 하고 실측 지도에서는 하지 않음
+        (_nav2_segment 참고).
+        """
         if not self.measured_map and self.n2['key'] is not None and self.clear_local.service_is_ready():
             self.clear_local.call_async(ClearEntireCostmap.Request())
 
@@ -1855,13 +1864,9 @@ class MobileController(Node):
             n.update(key=None, state='', handle=None)
 
     # ------------------------------------------------------------ Arm Controller (serving arm on the AMR)
-    # [수정 2026-12-01] 작업 지시 24 mobile A-5 삭제: _arm_job(상태 두 줄 뒤
-    # _arm_forward 를 부르기만 함). 그 두 줄은 _arm_forward 맨 앞으로 옮김
-
     # [수정 2026-11-20] 신규: 팔 작업을 /<robot>/serving_arm/arm_job 으로
-    # 넘김(받는 쪽은 실물 구동부 또는 대역 serving_arm_sim, [수정 2026-12-01]
-    # 작업 지시 24 C: 주석 정정)
-    # (frybot_arm/master_controller 와 같은 방식)
+    # 넘김(frybot_arm/master_controller 와 같은 방식). 받는 쪽은 실물 구동부
+    # 또는 대역 serving_arm_sim
     def _arm_forward(self, gh) -> ArmJob.Result:
         """팔 작업을 /<robot>/serving_arm/arm_job 으로 넘기고 결과를 돌려준다.
 

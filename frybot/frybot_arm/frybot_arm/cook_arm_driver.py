@@ -10,7 +10,8 @@ arm_controller(대역)와 같은 인터페이스로 떠서 대신 씁니다.
 
 작업마다 config/cook_arm_poses.yaml 의 그 팔 구역(arms.<arm_id>)에 적힌
 자세 목록을 send_angles 로 차례로 보냅니다(Master 가 실어 보낸 키프레임은
-쓰지 않음). 지금 값은 자리 표시(J1 좌우 흔들기)입니다. 구역에 없는 작업은
+쓰지 않음). 자리 표시 동작은 POUR·FETCH_BOWL·PLACE_HANDOFF 뿐이고 나머지는
+팀 동작 JSON 의 구간입니다. 구역에 없는 작업은
 NO_POSE, 제시간에 못 닿으면 ARM_TIMEOUT, 팔이 응답하지 않으면 ARM_OFFLINE,
 취소가 오면 그 자리에 세우고 CANCELED.
 [수정 2026-12-04] 팀 동작 JSON 의 시간 구간(motion·windows)을 적은 작업은
@@ -113,8 +114,6 @@ def find_spec(jobs: dict, job: str, phase: str = '', menu: str = ''):
     return None
 
 
-# [수정 2026-12-01] 작업 지시 24 C: 주석 정정: Returns 에서
-# gripper_open·gripper_closed 를 뺌(돌려주지 않음)
 def load_arm_config(path: str, arm_id: str) -> dict:
     """자세 파일에서 한 팔의 구역을 읽고 검사한다.
 
@@ -717,7 +716,6 @@ class CookArmDriver(Node):
         self.fms = FmsWatch(float(p('fms_timeout', 3.0).value),
                             [self.arm_id])
         self.fms_warned = False   # 생존 신호 없이 작업한다는 경고를 냈는지
-        # [수정 2026-12-01] 작업 지시 24 arm A-7 삭제: self.q_deg(쓰기만 함)
         cb = ReentrantCallbackGroup()
         # [수정 2026-12-05] 작업 지시 35 A(T-99): 타이머와 생존 신호 구독을
         # 각자 상호 배타 그룹으로. 전에는 모두 cb 하나라 관절값 읽기가 느리면

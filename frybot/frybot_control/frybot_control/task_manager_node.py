@@ -9,12 +9,8 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from std_msgs.msg import String
 
 from frybot_interfaces.action import ArmJob, NavigateRoute
-# [수정 2026-11-25] I/F 정의서 v0.2 이름: TaskEvent·FleetCommand ->
-# TaskProgress·ControlTask
-# [수정 2026-11-26] I/F v0.3 최종 판 이름: TaskProgress -> TaskEvent
 from frybot_interfaces.msg import (ArmStatus, FleetHeartbeat, RobotStatus,
                                    TaskEvent, TrafficGrant, Waypoint)
-# [수정 2026-11-26] I/F v0.3 최종 판 이름: ControlTask -> FleetCommand
 from frybot_interfaces.srv import FleetCommand, SubmitTask
 
 from .fleet_core import FleetCore, FleetIO
@@ -56,10 +52,8 @@ class TaskManager(Node, FleetIO):
                               route_retries=p('route_retries', 2).value,
                               # [수정 2026-11-17] 기동 후 출발 노드 자동 이동
                               # (실측 지도에서만 동작)
-                              # [수정 2026-11-18] P1: 기본 켬
-                              # [수정 2026-12-01] 작업 지시 24 C: 주석 정정:
-                              # 실기기는 real.launch.py
-                              # 기본 false(T-48)
+                              # 노드 기본값은 켬(11-18 P1)이지만 실기기는
+                              # real.launch.py 기본 false 를 넘김(T-48)
                               auto_home=p('auto_home', True).value,
                               # [수정 2026-11-18] W6: 계획의 구간 지연(초)
                               plan_overhead=p('plan_overhead', 0.0).value,
@@ -95,10 +89,6 @@ class TaskManager(Node, FleetIO):
         # 실행 로그
         self.pub_beat = self.create_publisher(FleetHeartbeat, '/fms/heartbeat', 10)
         self.pub_grant = self.create_publisher(TrafficGrant, '/fms/traffic_grant', QOS)
-        # [수정 2026-11-25] I/F 정의서 v0.2 이름: TaskEvent, /fms/task_events
-        # -> TaskProgress, /frybot/tasks/progress
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름: TaskProgress -> TaskEvent,
-        # /frybot/tasks/progress -> /fms/task_events
         self.pub_event = self.create_publisher(
             TaskEvent, '/fms/task_events', QOS)
         self.pub_state = self.create_publisher(String, '/fms/state', 10)
@@ -112,14 +102,7 @@ class TaskManager(Node, FleetIO):
             lambda m: self.core.on_arm_status(
                 m.arm_id, m.state, m.job, m.task_id, m.error), 20)
         # central_control 이 부르는 서비스: 임무 접수, 관리자 명령
-        # [수정 2026-11-25] I/F 정의서 v0.2 이름: /fms/submit_task ->
-        # /frybot/tasks/submit, FleetCommand /fms/command -> ControlTask
-        # /frybot/tasks/control
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름:
-        # /frybot/tasks/submit -> /fms/submit_task
         self.create_service(SubmitTask, '/fms/submit_task', self._submit)
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름: ControlTask -> FleetCommand,
-        # /frybot/tasks/control -> /fms/command
         self.create_service(FleetCommand, '/fms/command', self._command)
         # 주기: 코어 계산 0.1초, 화면 상태 0.25초, 생존 신호 0.2초,
         # 허가 재발행 0.5초(모두 같은 단일 스레드 실행기에서 돎)
@@ -206,7 +189,7 @@ class TaskManager(Node, FleetIO):
 
         Args:
             arm_id: 팔 이름(로봇 이름 또는 cook_arm_a, cook_arm_b,
-                cook_cell. [수정 2026-12-01] 작업 지시 24 C: 주석 정정).
+                cook_cell).
         """
         gh = self.arm_goal.pop(arm_id, None)
         if gh is not None:
@@ -226,8 +209,7 @@ class TaskManager(Node, FleetIO):
         """팔 작업을 ArmJob 목표로 보낸다(FleetIO).
 
         서빙 팔은 /<robot>/arm_job, 조리 팔(cook_arm_a/b)과 양팔 셀
-        작업(cook_cell)은 /frybot_arm/arm_job 으로 간다([수정 2026-12-01] 작업
-        지시 24 C: 주석 정정).
+        작업(cook_cell)은 /frybot_arm/arm_job 으로 간다.
         거절·결과는 코어의 on_arm_result 로 알린다.
 
         Args:
@@ -256,21 +238,12 @@ class TaskManager(Node, FleetIO):
             gh.get_result_async().add_done_callback(done)
         fut.add_done_callback(accepted)
 
-    # [수정 2026-11-26] I/F v0.3 최종 판 이름(docstring):
-    # /frybot/tasks/progress -> /fms/task_events, TaskProgress -> TaskEvent
     def task_event(self, ev):
         """임무 상태 변화를 /fms/task_events 로 보낸다(FleetIO).
-
-        [수정 2026-11-25] I/F 정의서 v0.2 이름: TaskEvent, /fms/task_events
-        -> TaskProgress, /frybot/tasks/progress
-        [수정 2026-11-26] I/F v0.3 최종 판 이름: 다시 TaskEvent,
-        /fms/task_events
 
         Args:
             ev: 임무 이벤트 dict(task_id, task_type, state, robot_id 등).
         """
-        # [수정 2026-11-25] I/F 정의서 v0.2 이름: TaskEvent -> TaskProgress
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름: TaskProgress -> TaskEvent
         m = TaskEvent(
             task_id=ev['task_id'], task_type=ev['task_type'],
             state=ev['state'], robot_id=ev['robot_id'],

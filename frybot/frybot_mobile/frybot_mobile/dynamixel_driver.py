@@ -5,7 +5,9 @@ dynamixel_sdk(프로토콜 2.0)로 포트를 열고, 모터를 속도 제어 모
 속도·위치를 한 번에(BulkRead) 읽는다. pinky_driver 가 쓴다.
 """
 # [수정 2026-11-17] pinky_pro 의존 제거: pinky_pro(pinklab-art, Apache-2.0,
-# 커밋 014a09f)의 pinky_bringup/dynamixel_driver.py 를 그대로 복사함. 동작은 바꾸지 않음
+# 커밋 014a09f)의 pinky_bringup/dynamixel_driver.py 를 복사해 옴
+# 복사 뒤 바꾼 곳이 있음(아래
+# 표기: import 명시 11-20, 토크 끄기·통신 정리 T-59 11-25, 재부팅 예외 12-05)
 import time
 
 # [수정 2026-11-20] import * 금지 규칙: 쓰는 이름만 명시해서 가져옴(동작 같음)

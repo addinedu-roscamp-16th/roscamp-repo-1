@@ -8,8 +8,7 @@ AI 서버에 영상을 보냅니다. 작업은 FrybotArm Master Controller 가 �
 맡아 카메라 프레임에 바구니의 '황금색 비율'을 실어 보냅니다.
 
 [수정 2026-11-17] frybot_sim/cook_arm_node.py 를 옮겨 옴 (동작은 같음).
-[수정 2026-12-01] 작업 지시 24 C: 주석 정정: 취소는 아래 키프레임 하위 작업만
-받습니다.
+취소는 아래 키프레임 하위 작업만 받습니다.
 [수정 2026-12-01] import 에 math, CancelResponse, GoalResponse,
 choreography 추가. 양팔 조리 셀: params_json 에 keyframes 가 있는 하위
 작업(Master Controller 가 보냄)은 키프레임을 관절 공간 직선 보간으로

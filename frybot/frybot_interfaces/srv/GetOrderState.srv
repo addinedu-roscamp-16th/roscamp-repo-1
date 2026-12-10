@@ -1,6 +1,13 @@
+# [수정 2026-12-09] 주문 상태 조회. web_service -> Central Control,
+# /frybot/order_state (HTTP GET /api/order-state?order_id=)
+# order_id: 조회할 주문 번호. 0 이면 지금 주문 세션만 읽음
 # Use order_id=0 to read the current coordinator session.
 int64 order_id
 ---
+# session: 관제 기동마다 새로 정하는 주문 세션(PlaceOrder.session 에 씀)
 string session
+# visit_id: 그 주문의 방문 번호(없는 주문이면 0)
 int64 visit_id
+# status: 주문 상태 ORDERED COOKING SERVING COMPLETED ON_HOLD CANCELED
+#   (없는 주문이면 '')
 string status

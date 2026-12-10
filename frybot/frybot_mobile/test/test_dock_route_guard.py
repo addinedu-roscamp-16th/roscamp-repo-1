@@ -79,6 +79,8 @@ def _ctrl(x: float, dock_fail: str = ''):
     c.estop, c.void, c.nav_state, c.drive_error = False, None, '', False
     c.n2, c.locz, c.home_node, c.yield_reverse = {'state': ''}, None, 'H1', True
     c.speed, c.guide_speed, c.guide_reverse = 0.08, 0.05, True
+    # [수정 2026-12-10] 팀 1210 마커 도킹(_navigate 가 md_on 을 읽음): 기본 꺼짐
+    c.md_on = False
     c.calls = []
     c._rear_blocked = lambda: False
     c.pub_cmd = types.SimpleNamespace(publish=lambda m: None)

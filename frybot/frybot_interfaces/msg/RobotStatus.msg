@@ -11,9 +11,8 @@ string robot_id
 #        NAV2_FAILED 를 돌려주기 전에 조금 물러나는 중)
 #        WAIT_FMS (no heartbeat from the Task Manager)  E_STOP (held by the emergency-stop channel)
 #        or, while the serving arm works, the arm job name (LOAD UNLOAD COLLECT_DISHES RETURN_DISHES)
-# [수정 2026-12-01] 작업 지시 24 C: 주석 정정: ARM_FOLD (주행 전 서빙 팔을 접는
-# 중), WAIT_LOC (위치 추정이
-#        끊겨 기다림)도 보냄
+#        ARM_FOLD (주행 전 서빙 팔을 접는 중), WAIT_LOC (위치 추정이 끊겨
+#        기다림)도 보냄
 string state
 # x, y (m), yaw (rad): 지도(map) 좌표계의 로봇 자세.
 #   LOCALIZING / NOT_LOCALIZED 보고에서는 채우지 않음(0)
@@ -38,5 +37,4 @@ string arm_state      # IDLE or current arm job
 #   state LOCALIZING (auto localisation from the lidar scan running, x/y meaningless) or
 #   state NOT_LOCALIZED with error SELF_CHECK_ERROR (ambiguous / no match: set the pose in RViz);
 #   without auto localisation (initial_pose given, auto_localize false) it sends nothing until AMCL has a pose.
-#   SELF_CHECK_ERROR (localisation failed at start)
 string error
