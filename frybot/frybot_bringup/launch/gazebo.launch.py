@@ -156,7 +156,9 @@ def generate_launch_description():
     """
     # [수정 2026-11-17] 메시를 frybot_description 에서 찾음 (pinky_pro 의존 제거)
     res = os.path.dirname(get_package_share_directory('frybot_description'))
-    args = [('gui', 'true'), ('rviz', 'true'), ('drive', 'nav2'), ('scheduler', 'min_cost_eta_rh'), ('planner', 'sipp'),
+    # [수정 2026-12-09] 기본 플래너 sipp -> ccbs. T-103: CCBS 수정 뒤 가상 매장
+    # 6조건·v07 30회 모두 --check 통과, 혼잡할 때 sipp 보다 빠름
+    args = [('gui', 'true'), ('rviz', 'true'), ('drive', 'nav2'), ('scheduler', 'min_cost_eta_rh'), ('planner', 'ccbs'),
             # [수정 2026-11-17] A2: net 기본값 lan -> sim (시뮬 전용 도메인.
             # 실기기와 같은 도메인에 시뮬의 /pinky1..3 이 보이지 않게 함)
             ('standby', 'true'), ('robots', '3'), ('net', 'sim'),

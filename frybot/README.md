@@ -217,7 +217,7 @@ ros2 run frybot_sim scenario --scenario demo        # 다른 터미널: 자동 �
 | `map_id` | `proto` (시뮬) | 지도 이름. `maps/`의 폴더 이름. 시뮬은 비워 두면 환경 변수 `FRYBOT_MAP_ID`, 그것도 없으면 `proto`. 실기기는 필수 |
 | `robots` | `3` (시뮬) | AMR 대수. 이름은 `pinky1..N`. 실기기는 `robots:=2` 또는 `robots:=pinky1,pinky3` |
 | `scheduler` | `min_cost_eta_rh` | `min_cost`, `min_cost_eta`, `min_cost_eta_rh`, `priority_greedy`, `fifo_nearest` |
-| `planner` | `sipp` | `sipp`, `ccbs`, `cooperative_astar`, `independent_astar` |
+| `planner` | `sipp` | `sipp`, `ccbs`, `cbs`, `cooperative_astar`, `independent_astar` |
 | `rviz` | `true` | RViz 표시 |
 | `map_id` (`fleet_rviz.launch.py`) | 없음 | RViz만 따로 띄울 때 그 지도의 로드맵(노드·통로·이름)도 그림. `real.launch.py`는 자기 `map_id`로 항상 그림 |
 | `rviz_displays` | `true` (실기기) | `false`면 RViz 왼쪽의 Displays 창 없이 띄움(화면 녹화용). `fleet_rviz.launch.py`에도 같은 인자가 있음 |
@@ -389,12 +389,13 @@ ros2 run frybot_control replay_run --find-yield --map-id test_map_v001   # 양�
 
 ## 알고리즘
 
-기본값은 `min_cost_eta_rh` + `sipp`입니다. 통로가 로봇 한 대만 지나는 폭(32 cm에 11 cm 로봇, 로봇 간 최소 중심 거리 15.5 cm)이라 단선 로드맵 위에서 시간까지 계획해야 마주침이 없고, 로봇 3대에 임무 몇 건이면 최소 비용 배정이 즉시 풀리기 때문입니다.
+기본값은 `min_cost_eta_rh` + `ccbs`입니다(2026-12-09, T-103). 출발 노드 제약을 하위 SIPP가 grace 때문에 무시해 공동 계획 호출이 실패하던 문제를 수정하고, 20초를 넘는 대기 해는 거절합니다. 순수 CBS는 비교용입니다. 최종 비교와 검증 범위는 [v07 플래너 비교 보고서](../../docs/2026-12-09_V07_PLANNER_COMPARE.md)를 참조하세요.
 
 | 종류 | 이름 | 내용 |
 | --- | --- | --- |
 | 경로 | `sipp` | 우선순위 SIPP (Phillips & Likhachev 2011). 먼저 계획한 로봇의 예약을 피해 한 대씩 계획 |
-| 경로 | `ccbs` | 충돌 기반 탐색 + SIPP 하위 탐색 (CCBS 계열, Andreychuk et al. 2022). 움직이는 로봇을 함께 계획하고, 충돌하면 어느 쪽이 양보할지 양쪽 다 탐색. 탐색 한도(노드 120개, 0.25초)를 넘으면 우선순위 SIPP로 대체 |
+| 경로 | `ccbs` | CBS + SIPP 하위 탐색(수정판). 공동 계획에서 충돌을 해결하고, 20초 대기 상한을 넘는 해는 거절 |
+| 경로 | `cbs` | 순수 CBS 비교용 플래너 |
 | 경로 | `cooperative_astar` | 0.5초 시간 격자 협조 A* (Silver 2005) |
 | 경로 | `independent_astar` | 기준선: 각자 최단 경로 + 실행 중 점유 대기 |
 | 배정 | `min_cost` | 최소 비용 배정. 비용 = 그래프 최단 거리 기준 이동 시간 |

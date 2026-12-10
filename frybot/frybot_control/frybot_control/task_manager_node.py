@@ -46,8 +46,10 @@ class TaskManager(Node, FleetIO):
         # 켬이지만 real.launch.py 가 T-48 부터 false 를 넘김. FleetCore 기본값은
         # 그대로(오프라인 도구가 씀)
         self.robot_ids = p('robot_ids', ['pinky1']).value  # 관제할 AMR 이름
+        # [수정 2026-12-09] 기본 플래너 sipp -> ccbs. T-103: CCBS 수정 뒤 가상 매장
+        # 6조건·v07 30회 모두 --check 통과, 혼잡할 때 sipp 보다 빠름
         self.core = FleetCore(self, robot_ids=self.robot_ids, scheduler=p('scheduler', 'min_cost_eta_rh').value,
-                              planner=p('planner', 'sipp').value, speed=p('speed', 0.08).value,
+                              planner=p('planner', 'ccbs').value, speed=p('speed', 0.08).value,
                               guide_speed=p('guide_speed', 0.05).value, cook_time_scale=p('cook_time_scale', 20.0).value,
                               stall_timeout=p('stall_timeout', 3.0).value, use_doneness=p('use_doneness', True).value,
                               use_standby=p('use_standby', False).value, prefer_yield=p('prefer_yield', True).value,

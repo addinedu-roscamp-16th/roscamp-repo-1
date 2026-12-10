@@ -39,7 +39,7 @@ from frybot_control.map_catalog import require_map_id
 # RegisterVisit -> CheckIn, RequestAdminOperation -> AdminCommand,
 # SubmitOrder -> PlaceOrder
 from frybot_interfaces.srv import (AdminCommand, CheckIn, EndUse,
-                                   PlaceOrder)
+                                   GetOrderState, PlaceOrder)
 
 from .httpd import serve
 
@@ -118,6 +118,7 @@ class WebService(Node):
                 CheckIn, '/frybot/check_in'),
             'order': self.create_client(
                 PlaceOrder, '/frybot/place_order'),
+            'order_state': self.create_client(GetOrderState, '/frybot/order_state'),
             'end_use': self.create_client(
                 EndUse, '/frybot/end_use'),
             'admin': self.create_client(
@@ -154,6 +155,7 @@ class WebService(Node):
         static = get_package_share_directory('frybot_web') + '/static'
         serve(port, static,
               get_routes={'/api/state': lambda q: {'rest': self.rest, 'fms': self.fms, 'world': self.world},
+                          '/api/order-state': self._order_state,
                           '/api/layout': lambda q: self.layout,
                           '/api/maps': self._maps,
                           '/api/map': self._map,
@@ -326,8 +328,13 @@ class WebService(Node):
         # [수정 2026-11-26] I/F v0.3 최종 판 이름: SubmitOrder -> PlaceOrder
         r = self._call('order', PlaceOrder.Request(
             table_id=int(b['table_id']), menu_codes=[m for m, _ in items],
-            quantities=[q for _, q in items]))
+            quantities=[q for _, q in items], visit_id=int(b.get('visit_id', 0)),
+            request_key=b.get('request_key', ''), session=b.get('session', '')))
         return {'ok': r.accepted, 'order_id': r.order_id, 'message': r.message}
+
+    def _order_state(self, q):
+        response = self._call('order_state', GetOrderState.Request(order_id=int(q.get('order_id', '0'))))
+        return {'session': response.session, 'visit_id': response.visit_id, 'status': response.status}
 
     # [수정 2026-11-25] I/F 정의서 v0.2 이름: EndUse -> EndVisit
     # [수정 2026-11-26] I/F v0.3 최종 판 이름: EndVisit -> EndUse

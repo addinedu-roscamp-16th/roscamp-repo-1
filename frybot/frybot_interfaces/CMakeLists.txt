@@ -21,7 +21,7 @@ rosidl_generate_interfaces(
   # [수정 2026-11-26] I/F v0.3 최종 판 이름: RegisterVisit -> CheckIn,
   # SubmitOrder -> PlaceOrder, EndVisit -> EndUse,
   # RequestAdminOperation -> AdminCommand, ControlTask -> FleetCommand
-  "srv/CheckIn.srv" "srv/PlaceOrder.srv" "srv/EndUse.srv" "srv/AdminCommand.srv"
+  "srv/CheckIn.srv" "srv/PlaceOrder.srv" "srv/GetOrderState.srv" "srv/EndUse.srv" "srv/AdminCommand.srv"
   "srv/SubmitTask.srv" "srv/FleetCommand.srv"
   # [수정 2026-11-23] 작업 지시 18: 천장 카메라 후보 자리 판정
   "srv/SpotCheck.srv"

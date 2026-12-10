@@ -34,6 +34,8 @@ services:
     container_name: frybot-api
     restart: unless-stopped
     environment:
+      FRYBOT_ROS_WEB_URL: ${FRYBOT_ROS_WEB_URL:-}
+      FRYBOT_ROS_VISIT_BINDINGS: ${FRYBOT_ROS_VISIT_BINDINGS:-}
       DB_HOST: db
       DB_NAME: frybot
       DB_USER: team_dev           # DML only, cannot change schema
