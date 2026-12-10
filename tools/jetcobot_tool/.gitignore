@@ -11,3 +11,6 @@ motions_trash/
 robot_link/team/robots.json
 robot_link/team/front_pose.json
 poses.json
+# 애니메이션별 편집 중 목록 (사람마다 다름)
+pose_lists/
+backup/
