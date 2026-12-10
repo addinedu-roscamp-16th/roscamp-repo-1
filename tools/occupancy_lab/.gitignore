@@ -1,0 +1,8 @@
+# run_lab.sh writes these next to itself; never commit them
+.venv/
+.cache/
+lab-data/
+evidence/
+backups/
+__pycache__/
+*.bak

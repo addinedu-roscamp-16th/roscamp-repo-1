@@ -1,0 +1,869 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>프로젝트 환경 · Table Occupancy</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f1f5f9; color: #182538; font: 16px/1.5 system-ui, sans-serif; }
+    header { background: #0f172a; color: white; }
+    header div, main { max-width: 1180px; margin: auto; padding: 16px 24px; }
+    header span { margin-left: 16px; color: #cbd5e1; }
+    main { padding-bottom: 42px; }
+    h1 { font-size: 1.5rem; margin: 0; }
+    h2 { font-size: 1.05rem; margin: 0; }
+    .toolbar, .row, .actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .toolbar { margin: 10px 0 14px; }
+    .spacer { flex: 1; }
+    button { padding: 8px 13px; background: white; border: 1px solid #aebdcd; border-radius: 7px; color: #172a40; font: inherit; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+    button:focus-visible { outline: 3px solid #60a5fa; }
+    .primary { background: #047857; border-color: #047857; color: white; }
+    .remove { color: #92372f; }
+    #stage { position: relative; width: 100%; aspect-ratio: 16/9; background: #152133; border-radius: 10px; overflow: hidden; }
+    #stage img, #stage canvas, #offline { position: absolute; inset: 0; width: 100%; height: 100%; }
+    #stage img:not([src]) { visibility: hidden; }
+    canvas.drawing { cursor: crosshair; touch-action: none; }
+    #offline { display: grid; place-items: center; background: #152133; color: white; pointer-events: none; }
+    #offline[hidden], [hidden] { display: none; }
+    .panel { border: 1px solid #dbe3ec; border-radius: 10px; background: white; padding: 16px 20px; margin-top: 16px; }
+    .row { padding: 12px 0; border-top: 1px solid #e1e7ef; }
+    .actions { gap: 6px; margin-left: auto; }
+    .metrics { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; }
+    .metrics div { display: flex; align-items: baseline; gap: 6px; }
+    .metrics dt { color: #475569; font-size: .9rem; }
+    .metrics dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .reason { flex-basis: 100%; margin: 0; color: #854d0e; font-size: .9rem; }
+    .row strong { overflow-wrap: anywhere; }
+    .status { font-size: .86rem; border-radius: 5px; padding: 3px 8px; color: #334155; background: #e2e8f0; }
+    .status.AVAILABLE, .status.live { background: #d1fae5; color: #065f46; }
+    .status.OCCUPIED { background: #fee2e2; color: #991b1b; }
+    .status.pending { background: #fef3c7; color: #854d0e; }
+    .muted, #timing { color: #475569; font-size: .9rem; }
+    .table-group { border: 2px solid #94a3b8; border-radius: 10px; padding: 8px 14px; margin: 12px 0; }
+    .table-group > .toolbar { margin: 0 0 6px; }
+    #table-form input[type=number] { width: 5.5rem; font: inherit; padding: 6px; }
+    #table-form label { display: inline-block; margin-right: 14px; }
+    #notice { color: #8a311e; }
+    dialog { width: min(38rem, 94vw); max-height: 90vh; overflow:auto; color: inherit; border: 1px solid #aebdcd; border-radius: 10px; padding: 20px; }
+    dialog::backdrop { background: #15213366; }
+    dialog label { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:8px; }
+    dialog input { width: 8.5rem; padding: 7px; font: inherit; }
+    dialog .actions { display: flex; flex-wrap: wrap; margin-top: 16px; }
+    dialog fieldset { margin:12px 0; border:1px solid #dbe3ec; border-radius:8px; padding:8px 12px; }
+    dialog legend { font-weight:600; }
+    dialog input[type=range] { flex:1; width:6rem; accent-color:#047857; }
+    dialog output { min-width:2.5rem; font-variant-numeric:tabular-nums; }
+    #trial-result { display:flow-root; background:#f1f5f9; border-radius:7px; padding:10px; }
+    #trial-crop { float:right; max-width:28%; height:auto; margin-left:8px; background:#182538; border-radius:4px; }
+    #trial-result p, #sample-result, dialog .muted { margin:5px 0; }
+    #trial-reason, #threshold-error { color:#854d0e; }
+    #sample-table { width:100%; border-collapse:collapse; margin-top:8px; text-align:left; font-size:.9rem; }
+    #sample-table td, #sample-table th { padding:4px; border-bottom:1px solid #dbe3ec; }
+    body.preview { background: #152133; }
+    .preview header, .preview main > .toolbar, .preview .panel { display: none; }
+    .preview main { max-width: none; padding: 0; }
+    .preview #stage { border-radius: 0; }
+    @media (max-width: 650px) {
+      header div, main { padding: 12px; }
+      .actions { width: 100%; margin-left: 0; }
+    }
+  </style>
+</head>
+<body>
+  <header><div><strong>Table Occupancy</strong><span id="editor-heading">좌석 설정</span>　<a style="color:white" href="/live">Live Monitor</a>　<a style="color:white;font-weight:700" href="/setup">Table Setup</a>　<a style="color:white" href="/setup/lab">Lab 보정</a></div></header>
+  <main>
+    <div class="toolbar">
+      <h1>좌석 모니터-RGB</h1>
+      <label><input type="checkbox" id="hide-seats"> 좌석 가리기</label>
+      <label><input type="checkbox" id="hide-tables"> 테이블 가리기</label>
+      <span class="spacer"></span>
+      <strong id="count">빈자리 —</strong><span id="connection" class="status">연결 대기</span>
+    </div>
+    <div id="stage">
+      <img id="video" alt="실시간 카메라 영상" draggable="false">
+      <canvas id="overlay" aria-label="좌석 영역 선택"></canvas>
+      <div id="offline">카메라 연결 대기 중</div>
+    </div>
+    <section class="panel">
+      <div class="toolbar">
+        <h2>좌석 및 기준 사진</h2><span class="spacer"></span>
+        <button id="undo" hidden>마지막 점 취소</button>
+        <button id="finish" class="primary" hidden>영역 저장</button>
+        <button id="add" class="primary" disabled>좌석 추가</button>
+        <button id="table-add" disabled>테이블 묶기</button>
+      </div>
+      <div id="table-form" class="panel" hidden>
+        <label>테이블 번호 <input id="table-number" type="number" min="1" max="999"></label>
+        <p class="muted">묶을 의자 2개 또는 4개를 순서대로 선택하세요. 선택한 순서대로 좌석 n-1, n-2 … 이름이 붙습니다.</p>
+        <div id="table-choices"></div>
+        <button id="table-draw" type="button" class="primary">테이블 영역 그리기</button>
+        <button id="table-cancel" type="button">취소</button>
+      </div>
+      <p id="guide">카메라를 고정하고 좌석을 그린 뒤 손을 치우고 빈 의자를 촬영하세요. 판정 기준에서 빈 의자 변화 면적을 선택하거나, 점유 기준 사진을 추가해 두 사진을 비교할 수 있습니다.</p>
+      <p id="notice" role="alert" hidden></p>
+      <div id="seats"></div>
+      <p id="score-guide" class="muted" hidden>두 사진 비교에서는 일치도가 높을수록 해당 기준 사진과 비슷합니다. 빈 의자 변화 면적은 좌석 영역 중 픽셀 차이 기준에 도달한 비율입니다.</p>
+      <span id="timing"></span>
+    </section>
+  </main>
+  <dialog id="threshold-dialog" aria-labelledby="threshold-title">
+    <form id="threshold-form">
+      <h2 id="threshold-title">판정 디버깅</h2>
+      <div id="trial-result">
+        <canvas id="trial-crop" width="120" height="85" aria-label="현재 좌석 영상"></canvas>
+        <strong id="trial-candidate"></strong>
+        <p id="trial-scores"></p><p id="trial-reason"></p>
+        <small id="trial-saved"></small>
+      </div>
+      <label>판정 방식 <select id="method"><option value="reference_pair">두 기준 사진 일치도</option><option value="empty_change">빈 의자 변화 면적</option></select></label>
+      <fieldset id="area-fields" hidden><legend>빈 의자 변화 면적</legend>
+        <p class="muted">빈 의자 자세별로 같은 위치의 색을 비교하고, 변화 면적이 가장 작은 자세를 사용합니다.</p>
+        <p id="pose-count"></p>
+        <button id="pose-add" type="button">현재 빈 의자 자세 추가·저장</button>
+        <span id="pose-remove-group" hidden><select id="pose-select" aria-label="삭제할 추가 자세"></select>
+          <button id="pose-remove" type="button">선택 자세 삭제</button></span>
+        <label>픽셀 차이 기준 (1~255) <input id="pixel_delta" type="number" min="1" max="255" required></label>
+        <label>빈자리 최대 변화 면적 (%) <input id="empty_area_max_pct" type="number" min="0" max="100" step="any" required></label>
+        <label>점유 최소 변화 면적 (%) <input id="occupied_area_min_pct" type="number" min="0" max="100" step="any" required></label>
+      </fieldset>
+      <fieldset id="pair-fields"><legend>판정 기준</legend>
+      <p class="muted">비워 둔 항목은 두 기준 사진에서 계산한 자동값을 사용합니다.</p>
+      <label>최소 점유 일치도 (%) <input id="threshold-input" type="number" min="0" max="100" step="any"></label>
+      <label>최소 빈자리 일치도 (%) <input id="empty-threshold" type="number" min="0" max="100" step="any"></label>
+      <label>최소 점수 차이 (%p) <input id="gap-threshold" type="number" min="0" max="100" step="any"></label>
+      </fieldset>
+      <fieldset id="pair-weights"><legend>색상별 차이 가중치</legend>
+        <p class="muted">높인 색상의 차이를 더 크게 반영합니다. 기본 비율은 1 : 1 : 1입니다.</p>
+        <label>빨강 (R) <input id="weight-r" type="range" min="0" max="5" step="0.1"><output for="weight-r"></output></label>
+        <label>초록 (G) <input id="weight-g" type="range" min="0" max="5" step="0.1"><output for="weight-g"></output></label>
+        <label>파랑 (B) <input id="weight-b" type="range" min="0" max="5" step="0.1"><output for="weight-b"></output></label>
+        <small id="reference-colors"></small>
+      </fieldset>
+      <fieldset><legend>시험 장면 비교</legend>
+        <p class="muted">자세 추가나 시험값 변경 시 기록한 장면을 다시 판정합니다. 기본 기준 사진 재촬영, 영역 변경, 앱 종료 시 시험 장면은 비워집니다.</p>
+        <button id="sample-empty" type="button">빈자리 장면 기록</button>
+        <button id="sample-occupied" type="button">점유 장면 기록</button>
+        <button id="sample-clear" type="button">기록 비우기</button>
+        <table id="sample-table"><caption>정답 / 오판 / 보류 횟수</caption>
+          <thead><tr><th>실제 상태</th><th>저장된 값</th><th>시험값</th></tr></thead><tbody id="sample-result"></tbody>
+        </table>
+        <p id="scene-separation" class="muted"></p>
+      </fieldset>
+      <div class="actions">
+        <button class="primary" type="submit">이 좌석에 적용·저장</button>
+        <button id="threshold-auto" type="button">기본값 미리보기</button>
+        <button id="threshold-cancel" type="button">닫기</button>
+      </div>
+      <p id="threshold-error" role="alert" hidden></p>
+    </form>
+  </dialog>
+  <script>
+    "use strict";
+    const cameraPath = location.pathname.match(/^\/camera\/[^/]+/)?.[0] ?? "";
+    if (new URLSearchParams(location.search).has("preview")) document.body.classList.add("preview");
+    const el = id => document.getElementById(id);
+    const slot = new URLSearchParams(location.search).get("slot");
+    if (["A","B","C"].includes(slot)) el("editor-heading").textContent = "카메라 " + slot + " 좌석 설정";
+    const canvas = el("overlay");
+    const ctx = canvas.getContext("2d");
+    const labels = {
+      AVAILABLE: "AVAILABLE · 빈자리", OCCUPIED: "OCCUPIED · 점유",
+      PENDING_AVAILABLE: "빈자리 확인 중", PENDING_OCCUPIED: "점유 확인 중",
+      UNKNOWN: "판단 보류", UNCALIBRATED: "기준 사진 필요"
+    };
+    let view = { live: false, size: [1920, 1080], seats: [] };
+    let draft = null, editingSeat = null, stroke = null, hover = null;
+    let busy = false, signature = "";
+    // tableDraft is null while drawing a seat; otherwise it describes the table outline.
+    let tableDraft = null, picked = [];
+    let anchorMode = false; // true while draft holds anchor points of editingSeat
+    const tableLabels = {AVAILABLE:"빈자리", OCCUPIED:"점유", UNKNOWN:"판단 보류"};
+    const guide = el("guide").textContent;
+
+    function notice(message) {
+      el("notice").textContent = message;
+      el("notice").hidden = !message;
+    }
+
+    function seatName(seat) {
+      return seat.name ?? "좌석 " + seat.id;
+    }
+
+    function holdMessage(seat) {
+      if (seat.status !== "UNKNOWN") return "";
+      if (!view.live || seat.hold_reason === "NO_FRAME") return "최근 카메라 프레임을 기다리고 있습니다.";
+      if (seat.hold_reason === "WAITING_FRAME") return "기준 사진과 비교할 다음 프레임을 기다리고 있습니다.";
+      if (seat.hold_reason === "ANCHOR_UNCHANGED") return "영역은 변했지만 확인점은 그대로라서 계산하지 않습니다. 확정된 상태가 있으면 그대로 유지합니다.";
+      if (seat.hold_reason === "CHANGE_BAND") return "변화 면적이 빈자리 최대값과 점유 최소값 사이입니다.";
+      if (seat.hold_reason === "WEAK_REFERENCES") return "이 가중치에서는 빈 의자와 점유 기준 사진이 너무 비슷합니다. 색상별 가중치를 조정하세요.";
+      const reasons = [];
+      if (seat.hold_reason === "LOW_MATCH" || seat.hold_reason === "LOW_AND_CLOSE") {
+        const occupied = seat.occupied_similarity_pct > seat.empty_similarity_pct;
+        const limit = (occupied ? seat.occupied_min_override_pct : seat.empty_min_override_pct) ?? seat.min_similarity_pct;
+        const best = Math.max(seat.occupied_similarity_pct, seat.empty_similarity_pct);
+        reasons.push((occupied ? "점유" : "빈 의자") + " 일치도 " + best.toFixed(2) + "%가 최소 " + limit.toFixed(2) + "%에 미달합니다.");
+      }
+      if (["LOW_MATCH","CLOSE_MATCHES","LOW_AND_CLOSE"].includes(seat.hold_reason)) {
+        const gap = Math.abs(seat.empty_similarity_pct - seat.occupied_similarity_pct);
+        const required = seat.min_gap_override_pp ?? seat.min_gap_pp;
+        reasons.push("점수 차이 " + gap.toFixed(2) + "%p · 최소 " + required.toFixed(2) + "%p " + (seat.hold_reason === "LOW_MATCH" ? "통과" : "미달"));
+      }
+      return reasons.join(" ");
+    }
+
+    function setDrawing(enabled, seatId = null, table = null, anchors = false) {
+      anchorMode = enabled && anchors;
+      tableDraft = enabled ? table : null;
+      draft = enabled ? [] : null;
+      editingSeat = seatId;
+      stroke = hover = null;
+      canvas.classList.toggle("drawing", enabled);
+      el("add").textContent = enabled ? "영역 선택 취소" : "좌석 추가";
+      el("finish").textContent = anchorMode ? "확인점 저장" : "영역 저장";
+      el("guide").textContent = anchorMode
+        ? seatName(view.seats.find(s => s.id === seatId)) + "의 확인점을 1~5개 찍고 '확인점 저장'이나 Enter를 누르세요. 의자에 물건을 올리면 가려지고, 뒤로 지나가는 로봇은 가리지 못하는 곳(테이블 옆면)에 찍으세요."
+        : tableDraft
+        ? "테이블 " + tableDraft.number + "의 둘레를 점으로 찍거나 누른 채 그리세요. 첫 점을 다시 누르거나 Enter로 저장합니다. 이 영역은 표시용이며 판정에 쓰지 않습니다."
+        : enabled
+        ? (seatId === null ? "" : seatName(view.seats.find(s => s.id === seatId)) + "의 새 영역을 저장하면 좌석 기준 사진과 추가 자세를 다시 촬영해야 합니다. ")
+          + "의자 둘레를 따라 점을 찍거나 누른 채 그리세요. 첫 점을 다시 누르거나 Enter로 저장합니다."
+        : guide;
+      renderSeats();
+      paint();
+    }
+
+    function paint() {
+      const box = canvas.getBoundingClientRect();
+      const ratio = window.devicePixelRatio || 1;
+      const width = Math.round(box.width * ratio), height = Math.round(box.height * ratio);
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      ctx.clearRect(0, 0, box.width, box.height);
+      const sx = box.width/view.size[0], sy = box.height/view.size[1];
+      const statusColour = status => status === "AVAILABLE" ? "#047857" : status === "OCCUPIED" ? "#b91c1c"
+        : status.startsWith("PENDING") ? "#946300" : "#475569";
+      function outline(points, colour, closed, label, dashed = false) {
+        if (!points.length) return;
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = ctx.fillStyle = colour;
+        ctx.beginPath();
+        ctx.moveTo(points[0][0]*sx, points[0][1]*sy);
+        for (const [x,y] of points.slice(1)) ctx.lineTo(x*sx, y*sy);
+        if (closed) ctx.closePath();
+        ctx.globalAlpha = 0.13;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.setLineDash(dashed ? [9, 5] : []);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        if (label) {
+          const [left, topY] = points.reduce((a, b) => a[1] <= b[1] ? a : b);
+          ctx.font = "bold 13px system-ui";
+          const x = left*sx, top = Math.max(0, topY*sy-21);
+          ctx.fillRect(x, top, ctx.measureText(label).width+12, 21);
+          ctx.fillStyle = "white";
+          ctx.fillText(label, x+6, top+15);
+        }
+      }
+      if (!el("hide-tables").checked) for (const t of view.tables ?? []) {
+        if (t.polygon) outline(t.polygon, statusColour(t.status), true, "테이블 " + t.id + " · " + tableLabels[t.status], true);
+      }
+      if (!el("hide-seats").checked) for (const s of view.seats) {
+        const [x0,y0,x1,y1] = s.rect;
+        outline(s.polygon ?? [[x0,y0],[x1,y0],[x1,y1],[x0,y1]], statusColour(s.status), true, seatName(s));
+        if (!(anchorMode && s.id === editingSeat)) dots(s.anchors ?? []);
+      }
+      function dots(points) {
+        for (const [x,y] of points) {
+          ctx.beginPath();
+          ctx.arc(x*sx, y*sy, 4, 0, 2*Math.PI);
+          ctx.fillStyle = "#facc15";
+          ctx.strokeStyle = "#111827";
+          ctx.lineWidth = 1.5;
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+      if (anchorMode) dots(draft);
+      else if (draft?.length) {
+        outline(hover ? [...draft, hover] : draft, "#0284c7", false, "");
+        ctx.fillStyle = "white";
+        ctx.beginPath();
+        ctx.arc(draft[0][0]*sx, draft[0][1]*sy, 5, 0, 2*Math.PI);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    function position(event) {
+      const b = canvas.getBoundingClientRect();
+      const fraction = v => Math.max(0, Math.min(1, v));
+      return [Math.min(view.size[0]-1, Math.round(view.size[0]*fraction((event.clientX-b.left)/b.width))),
+              Math.min(view.size[1]-1, Math.round(view.size[1]*fraction((event.clientY-b.top)/b.height)))];
+    }
+
+    async function change(path, method, body) {
+      if (busy) return;
+      busy = true;
+      renderSeats();
+      notice("");
+      try {
+        const response = await fetch(cameraPath + path, {
+          method, headers: {"Content-Type":"application/json"}, body: JSON.stringify(body)
+        });
+        if (!response.ok) {
+          const error = await response.json();
+          throw new Error(typeof error.detail === "string" ? error.detail : "좌석 설정을 확인해 주세요.");
+        }
+        await refresh();
+        return true;
+      } catch (error) {
+        notice(error.message);
+        return false;
+      } finally {
+        busy = false;
+        renderSeats();
+      }
+    }
+
+    const thresholdDialog = el("threshold-dialog");
+    const thresholdFields = [
+      ["threshold-input", "occupied_min_override_pct", "min_similarity_pct"],
+      ["empty-threshold", "empty_min_override_pct", "min_similarity_pct"],
+      ["gap-threshold", "min_gap_override_pp", "min_gap_pp"]
+    ];
+    const weightInputs = ["weight-r","weight-g","weight-b"].map(el);
+    const areaDefaults = {pixel_delta:25, empty_area_max_pct:5, occupied_area_min_pct:15};
+    function showMethod() {
+      const area = el("method").value === "empty_change";
+      for (const [id, hide] of [["pair-fields",area],["pair-weights",area],["area-fields",!area]]) {
+        el(id).hidden = el(id).disabled = hide;
+      }
+    }
+    let previewTimer, previewVersion = 0;
+    function renderPoseControls(seat) {
+      const ids = seat.extra_pose_ids ?? [];
+      const select = el("pose-select");
+      const signature = JSON.stringify(ids);
+      if (select.dataset.ids !== signature) {
+        select.replaceChildren(...ids.map((id, i) => new Option("자세 "+(i+2), id)));
+        select.dataset.ids = signature;
+      }
+      el("pose-count").textContent = seat.empty_pose_count == null ? "자세를 추가하려면 2번 모드를 재시작하세요."
+        : "저장된 빈 의자 자세 " + seat.empty_pose_count + "개 (기본 포함)";
+      el("pose-add").disabled = busy || !view.live || seat.empty_pose_count == null;
+      el("pose-remove-group").hidden = !ids.length;
+      el("pose-remove").disabled = busy;
+    }
+    function editThreshold(seat) {
+      thresholdDialog.dataset.seat = seat.id;
+      el("threshold-title").textContent = seatName(seat) + " · 판정 디버깅";
+      for (const [id, key, auto] of thresholdFields) {
+        el(id).value = seat[key] ?? "";
+        el(id).placeholder = seat[auto] == null ? "" : "자동 " + seat[auto].toFixed(2);
+      }
+      el("method").value = seat.method;
+      for (const key of Object.keys(areaDefaults)) el(key).value = seat[key];
+      showMethod();
+      renderPoseControls(seat);
+      weightInputs.forEach((input,i) => input.value = seat.weights_rgb[i]);
+      el("threshold-error").hidden = true;
+      thresholdDialog.showModal();
+      drawTrialCrop();
+      schedulePreview();
+    }
+    function trialValues() {
+      if (!el("threshold-form").checkValidity()) throw Error("표시된 범위 안의 숫자를 입력하세요.");
+      const method = el("method").value;
+      if (method === "empty_change") {
+        const area = Object.fromEntries(Object.keys(areaDefaults).map(key => [key, el(key).valueAsNumber]));
+        if (area.empty_area_max_pct >= area.occupied_area_min_pct) throw Error("빈자리 최대 면적은 점유 최소 면적보다 작아야 합니다.");
+        return {method, ...area};
+      }
+      const values = Object.fromEntries(thresholdFields.map(([id, key]) =>
+        [key, el(id).value === "" ? null : el(id).valueAsNumber]));
+      if (values.min_gap_override_pp === 0) throw Error("최소 점수 차이는 0보다 크게 입력하거나 자동값으로 비워 두세요.");
+      values.weights_rgb = weightInputs.map(input => input.valueAsNumber);
+      if (!values.weights_rgb.some(w => w > 0)) throw Error("색상 가중치를 하나 이상 0보다 크게 지정하세요.");
+      return {method, ...values};
+    }
+    function drawTrialCrop() {
+      if (!thresholdDialog.open) return;
+      const crop = el("trial-crop"), img = el("video");
+      const seat = view.seats.find(s => String(s.id) === thresholdDialog.dataset.seat);
+      crop.hidden = !view.live || !seat || !img.naturalWidth;
+      if (crop.hidden) return;
+      const [x,y,right,bottom] = seat.rect, w = right-x, h = bottom-y;
+      const sx = img.naturalWidth/view.size[0], sy = img.naturalHeight/view.size[1];
+      const scale = Math.min(crop.width/w, crop.height/h), ctx = crop.getContext("2d");
+      ctx.clearRect(0,0,crop.width,crop.height);
+      ctx.drawImage(img,x*sx,y*sy,w*sx,h*sy,(crop.width-w*scale)/2,(crop.height-h*scale)/2,w*scale,h*scale);
+    }
+    el("video").addEventListener("load", drawTrialCrop);
+    function clearTrial(message) {
+      el("trial-candidate").textContent = message;
+      for (const id of ["trial-scores","trial-reason","trial-saved","sample-result","reference-colors","scene-separation"]) el(id).replaceChildren();
+      el("sample-empty").disabled = el("sample-occupied").disabled = true;
+    }
+    function schedulePreview() {
+      clearTimeout(previewTimer);
+      const version = ++previewVersion;
+      weightInputs.forEach(input => input.nextElementSibling.value = input.valueAsNumber.toFixed(1));
+      clearTrial("시험값 계산 중…");
+      previewTimer = setTimeout(() => preview(version), 80);
+    }
+    const trialPath = () => "/api/seats/" + thresholdDialog.dataset.seat;
+    async function preview(version) {
+      if (!thresholdDialog.open || version !== previewVersion) return;
+      try {
+        const values = trialValues();
+        const res = await fetch(cameraPath + trialPath() + "/thresholds/preview", {
+          method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(values), signal:AbortSignal.timeout(3000)
+        });
+        const data = await res.json();
+        if (version !== previewVersion || !thresholdDialog.open) return;
+        if (!res.ok) throw Error(typeof data.detail === "string" ? data.detail : "시험값을 확인하세요.");
+        for (const [id,,auto] of thresholdFields) {
+          const limit = auto === "min_gap_pp" ? data.auto_gap_pp : data.auto_similarity_pct;
+          el(id).placeholder = limit == null ? "" : "자동 " + limit.toFixed(2);
+        }
+        el("trial-candidate").textContent = "현재 프레임 예상 · " + labels[data.candidate];
+        el("trial-saved").textContent = "저장된 설정의 현재 상태 · " + labels[data.saved_status]
+          + " (점유 "+view.enter_seconds+"초 / 빈자리 "+view.leave_seconds+"초)";
+        el("reference-colors").textContent = data.reference_change_rgb_pct ? "두 기준 사진의 색상 차이 · " + data.reference_change_rgb_pct
+          .map((value,i) => ["R","G","B"][i]+" "+value.toFixed(2)+"%").join(" / ") : "";
+        const empty = data.empty_similarity_pct, occ = data.occupied_similarity_pct;
+        let scoreText = "";
+        if (data.live && values.method === "empty_change") {
+          scoreText = "빈 의자 대비 변화 면적 "+data.changed_area_pct.toFixed(2)+"%";
+          if (data.empty_pose_count > 1) scoreText += " · 가장 가까운 자세 " + data.matched_empty_pose
+            + " (" + data.pose_areas_pct.map((area,i) => (i+1)+"번 "+area.toFixed(1)+"%").join(", ") + ")";
+        }
+        else if (data.live) scoreText = "점유 "+occ.toFixed(2)+"% · 빈자리 "+empty.toFixed(2)+"% · 차이 "+Math.abs(occ-empty).toFixed(2)+"%p";
+        el("trial-scores").textContent = scoreText;
+        el("trial-crop").hidden = !data.live || !view.live;
+        el("trial-reason").textContent = holdMessage({...data,...values,status:data.candidate,hold_reason:data.reason,
+          min_similarity_pct:data.auto_similarity_pct,min_gap_pp:data.auto_gap_pp});
+        const rows = [["occupied","점유","OCCUPIED","AVAILABLE"],["empty","빈자리","AVAILABLE","OCCUPIED"]];
+        el("sample-result").replaceChildren(...rows.map(([key,label,right,wrong]) => {
+          const count = data.samples[key], line = document.createElement("tr");
+          line.insertCell().textContent = label+" "+(count[right]+count[wrong]+count.UNKNOWN)+"장";
+          for (const score of [data.saved_samples[key],count]) {
+            line.insertCell().textContent = [score[right],score[wrong],score.UNKNOWN].join(" / ");
+          }
+          return line;
+        }));
+        el("sample-empty").disabled = el("sample-occupied").disabled = !data.live || busy;
+        const scenes = data.scene_areas_pct;
+        let separation = "";
+        if (values.method === "empty_change" && scenes?.empty.length && scenes.occupied.length) {
+          const emptyMax = Math.max(...scenes.empty), occupiedMin = Math.min(...scenes.occupied);
+          separation = "시험 장면의 빈자리 최대 " + emptyMax.toFixed(2) + "% · 점유 최소 " + occupiedMin.toFixed(2) + "%";
+          if (emptyMax >= occupiedMin) separation += " · 변화 면적만으로 이 장면들을 모두 구분할 수 없습니다.";
+        }
+        el("scene-separation").textContent = separation;
+      } catch (error) {
+        if (version !== previewVersion || !thresholdDialog.open) return;
+        clearTrial(error.message);
+      }
+      previewTimer = setTimeout(() => preview(version), 400);
+    }
+    function trialError(message) {
+      el("threshold-error").textContent = message;
+      el("threshold-error").hidden = !message;
+    }
+    async function recordSample(kind) {
+      if (busy) return;
+      const ok = await change(trialPath()+"/debug-samples", kind ? "POST" : "DELETE", kind ? {kind} : undefined);
+      trialError(ok ? "" : el("notice").textContent);
+      if (thresholdDialog.open) schedulePreview();
+    }
+    el("sample-empty").onclick = () => recordSample("empty");
+    el("sample-occupied").onclick = () => recordSample("occupied");
+    el("sample-clear").onclick = () => recordSample(null);
+    async function editPose(remove) {
+      if (busy) return;
+      const select = el("pose-select");
+      if (remove && (!select.value || !confirm(select.selectedOptions[0].text + "를 기준에서 삭제할까요?"))) return;
+      const path = trialPath()+"/empty-poses"+(remove ? "/"+select.value : "");
+      const ok = await change(path, remove ? "DELETE" : "POST");
+      trialError(ok ? "" : el("notice").textContent);
+      if (thresholdDialog.open) schedulePreview();
+    }
+    el("pose-add").onclick = () => editPose(false);
+    el("pose-remove").onclick = () => editPose(true);
+    el("threshold-form").oninput = () => { showMethod(); trialError(""); schedulePreview(); };
+    thresholdDialog.onclose = () => {
+      if (!thresholdDialog.open) { clearTimeout(previewTimer); ++previewVersion; }
+    };
+    el("threshold-form").onsubmit = async event => {
+      event.preventDefault();
+      if (busy) return;
+      try {
+        const ok = await change(trialPath()+"/thresholds", "PATCH", trialValues());
+        if (ok) thresholdDialog.close();
+        else trialError(el("notice").textContent);
+      } catch (error) {
+        trialError(error.message);
+      }
+    };
+    el("threshold-auto").onclick = () => {
+      if (el("method").value === "empty_change") {
+        for (const [key, value] of Object.entries(areaDefaults)) el(key).value = value;
+      } else {
+        thresholdFields.forEach(([id]) => el(id).value = "");
+        weightInputs.forEach(input => input.value = 1);
+      }
+      trialError("");
+      schedulePreview();
+    };
+    el("threshold-cancel").onclick = () => thresholdDialog.close();
+
+    function renderSeatControls() {
+      if (thresholdDialog.open) {
+        const editing = view.seats.find(s => String(s.id) === thresholdDialog.dataset.seat);
+        if (editing) renderPoseControls(editing);
+      }
+      el("add").disabled = busy || !view.live;
+      el("undo").hidden = el("finish").hidden = draft === null;
+      el("undo").disabled = busy || !draft?.length;
+      el("finish").disabled = busy || (draft?.length ?? 0) < (anchorMode ? 1 : 3);
+      el("score-guide").hidden = view.seats.length === 0;
+      el("table-add").disabled = busy || draft !== null || !view.live || !view.tables;
+      el("table-add").title = view.tables ? "" : "테이블 묶기를 쓰려면 2번 모드를 재시작하세요.";
+      const key = JSON.stringify([view.seats.map(s => [s.id, s.name, s.empty, s.occupied, s.status,
+        s.method, s.min_similarity_pct, s.min_gap_pp, s.occupied_min_override_pct, s.empty_min_override_pct, s.min_gap_override_pp, s.weights_rgb, s.anchors]), view.tables?.map(t => [t.id, t.status, t.seat_ids, !!t.polygon]), view.live, busy, draft !== null]);
+      if (key === signature) return;
+      signature = key;
+      const rows = view.seats.map(s => {
+        const row = document.createElement("div");
+        row.className = "row";
+        row.innerHTML = '<strong></strong><span class="status"></span><div class="actions"></div>';
+        row.firstChild.textContent = seatName(s);
+        const badge = row.querySelector(".status");
+        badge.textContent = labels[s.status];
+        if (s.status === "UNCALIBRATED" && s.empty) badge.textContent = "인쇄물 부착 사진 필요";
+        if (s.status === "UNCALIBRATED" && s.occupied) badge.textContent = "빈 의자 사진 필요";
+        badge.classList.add(s.status.startsWith("PENDING") ? "pending" : s.status);
+        const actions = row.querySelector(".actions");
+        const path = "/api/seats/" + s.id;
+        const rename = document.createElement("button");
+        rename.textContent = "이름 수정";
+        rename.disabled = busy || draft !== null;
+        rename.onclick = () => {
+          const name = window.prompt("새 좌석 이름을 입력하세요.", seatName(s));
+          if (name !== null && name.trim() !== seatName(s)) change(path + "/name", "PUT", {name});
+        };
+        actions.append(rename);
+        const threshold = document.createElement("button");
+        threshold.textContent = "판정 기준 · 디버깅";
+        threshold.disabled = busy || draft !== null || !s.empty || !s.weights_rgb;
+        threshold.onclick = () => editThreshold(s);
+        actions.append(threshold);
+        for (const [kind, label] of [["empty","빈 의자"], ["occupied","인쇄물 부착"]]) {
+          if (s.method === "empty_change" && kind === "occupied") continue;
+          const btn = document.createElement("button");
+          btn.textContent = label + (s[kind] ? " 다시 촬영" : " 촬영");
+          btn.disabled = busy || !view.live || draft !== null;
+          btn.onclick = () => change(path + "/reference", "POST", {kind});
+          actions.append(btn);
+        }
+        const redraw = document.createElement("button");
+        redraw.textContent = "영역 다시 그리기";
+        redraw.disabled = busy || !view.live || draft !== null;
+        redraw.onclick = () => { notice(""); setDrawing(true, s.id); };
+        actions.append(redraw);
+        if (s.method === "empty_change" && s.anchors) {
+          const mark = document.createElement("button");
+          mark.textContent = s.anchors.length ? "확인점 다시 찍기" : "확인점 찍기";
+          mark.disabled = busy || !view.live || draft !== null;
+          mark.onclick = () => {
+            notice("");
+            el("table-form").hidden = true;
+            setDrawing(true, s.id, null, true);
+            el("stage").scrollIntoView({block:"nearest"});
+          };
+          actions.append(mark);
+          if (s.anchors.length) {
+            const clear = document.createElement("button");
+            clear.textContent = "확인점 지우기";
+            clear.disabled = busy || draft !== null;
+            clear.onclick = () => change(path + "/anchors", "PUT", {points: []});
+            actions.append(clear);
+          }
+        }
+        const remove = document.createElement("button");
+        remove.className = "remove";
+        remove.textContent = "삭제";
+        remove.disabled = busy || draft !== null;
+        remove.onclick = () => {
+          if (confirm(seatName(s) + "의 영역과 기준 사진을 삭제할까요?")) change(path, "DELETE");
+        };
+        actions.append(remove);
+        const metrics = document.createElement("dl");
+        metrics.className = "metrics";
+        metrics.id = "metrics-" + s.id;
+        metrics.innerHTML = s.method === "empty_change"
+          ? "<div><dt>빈 의자 대비 변화 면적</dt><dd>—</dd></div><div><dt>빈자리 최대</dt><dd></dd></div><div><dt>점유 최소</dt><dd></dd></div><div><dt>확인점</dt><dd></dd></div>"
+          :"<div><dt>부착 전후 차이</dt><dd>—</dd></div>"
+          + "<div><dt>현재 ↔ 빈 의자 일치도</dt><dd>—</dd></div>"
+          + "<div><dt>현재 ↔ 인쇄물 부착 일치도</dt><dd>—</dd></div>"
+          + "<div><dt>최소 점유 일치도</dt><dd>—</dd></div>"
+          + "<div><dt>최소 빈자리 일치도</dt><dd>—</dd></div>"
+          + "<div><dt>최소 점수 차이</dt><dd>—</dd></div>";
+        row.append(metrics);
+        const reason = document.createElement("p");
+        reason.className = "reason";
+        reason.id = "reason-" + s.id;
+        row.append(reason);
+        return row;
+      });
+      const rowById = new Map(view.seats.map((s, i) => [s.id, rows[i]]));
+      const groups = (view.tables ?? []).map(t => {
+        const box = document.createElement("div");
+        box.className = "table-group";
+        box.innerHTML = '<div class="toolbar"><h2></h2><span class="status"></span><div class="actions"></div></div>';
+        box.querySelector("h2").textContent = "테이블 " + t.id;
+        const badge = box.querySelector(".status");
+        badge.textContent = labels[t.status];
+        badge.classList.add(t.status);
+        const redraw = document.createElement("button");
+        redraw.textContent = t.polygon ? "테이블 영역 다시 그리기" : "테이블 영역 그리기";
+        redraw.disabled = busy || !view.live || draft !== null;
+        redraw.onclick = () => { notice(""); el("table-form").hidden = true; setDrawing(true, null, {number:t.id}); };
+        const remove = document.createElement("button");
+        remove.className = "remove";
+        remove.textContent = "묶음 해제";
+        remove.disabled = busy || draft !== null;
+        remove.onclick = () => {
+          if (confirm("테이블 " + t.id + "의 묶음을 해제할까요? 의자 영역과 기준 사진은 남고 이름만 바뀝니다.")) change("/api/tables/" + t.id, "DELETE");
+        };
+        box.querySelector(".actions").append(redraw, remove);
+        for (const id of t.seat_ids) {
+          const row = rowById.get(id);
+          if (row) { box.append(row); rowById.delete(id); }
+        }
+        return box;
+      });
+      el("seats").replaceChildren(...groups, ...rowById.values());
+    }
+
+    for (const id of ["hide-seats", "hide-tables"]) {
+      el(id).checked = localStorage.getItem(id) === "1";
+      el(id).onchange = () => { localStorage.setItem(id, el(id).checked ? "1" : "0"); paint(); };
+    }
+    // The Live Monitor preview frame follows the checkboxes of the setup page.
+    window.addEventListener("storage", e => {
+      if (e.key === "hide-seats" || e.key === "hide-tables") { el(e.key).checked = e.newValue === "1"; paint(); }
+    });
+
+    function labelChoices() {
+      for (const label of el("table-choices").children) {
+        const order = picked.indexOf(Number(label.dataset.seat));
+        label.lastChild.textContent = " " + label.dataset.name
+          + (order < 0 ? "" : " → 좌석 " + el("table-number").value + "-" + (order+1));
+      }
+    }
+    el("table-number").oninput = labelChoices;
+    el("table-add").onclick = () => {
+      notice("");
+      picked = [];
+      let number = 1;
+      while (view.tables.some(t => t.id === number)) number++;
+      el("table-number").value = number;
+      const grouped = new Set(view.tables.flatMap(t => t.seat_ids));
+      el("table-choices").replaceChildren(...view.seats.filter(s => !grouped.has(s.id)).map(s => {
+        const label = document.createElement("label"), box = document.createElement("input");
+        box.type = "checkbox";
+        box.onchange = () => {
+          picked = box.checked ? [...picked, s.id] : picked.filter(id => id !== s.id);
+          labelChoices();
+        };
+        label.dataset.seat = s.id;
+        label.dataset.name = seatName(s);
+        label.append(box, document.createElement("span"));
+        return label;
+      }));
+      labelChoices();
+      el("table-form").hidden = false;
+    };
+    el("table-cancel").onclick = () => el("table-form").hidden = true;
+    el("table-draw").onclick = () => {
+      const number = el("table-number").valueAsNumber;
+      if (!Number.isInteger(number) || number < 1 || number > 999) return notice("테이블 번호를 1~999의 정수로 입력하세요.");
+      if (view.tables.some(t => t.id === number)) return notice("테이블 " + number + "이 이미 있습니다.");
+      if (![2, 4].includes(picked.length)) return notice("의자 2개 또는 4개를 선택해 주세요.");
+      notice("");
+      el("table-form").hidden = true;
+      setDrawing(true, null, {number, seat_ids:[...picked]});
+    };
+
+    function renderSeats() {
+      renderSeatControls();
+      for (const s of view.seats) {
+        const fields = el("metrics-" + s.id).querySelectorAll("dd");
+        const reason = el("reason-" + s.id);
+        reason.textContent = holdMessage(s);
+        reason.hidden = !reason.textContent;
+        if (s.method === "empty_change") {
+          const lab = s.live_method === "lab";  // Live Monitor judges this seat with Lab
+          [view.live ? (lab ? s.lab_score_pct : s.changed_area_pct) : null, lab ? s.lab_empty_max_pct : s.empty_area_max_pct,
+           lab ? s.lab_occupied_min_pct : s.occupied_area_min_pct].forEach((value,i) => {
+            fields[i].textContent = Number.isFinite(value) ? value.toFixed(2)+"%" : "—";
+          });
+          fields[3].textContent = !s.anchors?.length ? "없음"
+            : s.anchors.length + "개" + (view.live && s.anchor_changed != null ? " · " + (s.anchor_changed ? "변함" : "그대로") : "");
+          continue;
+        }
+        const scores = [s.reference_change_pct, view.live ? s.empty_similarity_pct : null,
+                        view.live ? s.occupied_similarity_pct : null];
+        scores.forEach((score, i) => {
+          fields[i].textContent = Number.isFinite(score) ? score.toFixed(1) + "%" : "—";
+        });
+        thresholdFields.forEach(([,key,auto], i) => {
+          const cutoff = s[key] ?? s[auto];
+          fields[3+i].textContent = Number.isFinite(cutoff)
+            ? cutoff.toFixed(2) + (auto === "min_gap_pp" ? "%p" : "%") + (s[key] == null ? " (자동)" : " (수동)") : "—";
+        });
+      }
+    }
+
+    let refreshId = 0;
+    async function refresh() {
+      const id = ++refreshId;
+      try {
+        const response = await fetch(cameraPath + "/api/view", {cache:"no-store", signal: AbortSignal.timeout(4000)});
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        if (id !== refreshId) return;
+        view = data;
+        el("stage").style.aspectRatio = view.size.join(" / ");
+        el("timing").textContent = "점유 확정 " + view.enter_seconds + "초 · 빈자리 확정 " + view.leave_seconds + "초";
+      } catch {
+        if (id !== refreshId) return;
+        view = {...view, live:false, seats:view.seats.map(s => ({...s, status:"UNKNOWN"}))};
+      }
+      if (view.live) el("video").src = view.image;
+      else {
+        el("video").removeAttribute("src");
+        setDrawing(false);
+      }
+      el("offline").hidden = view.live;
+      el("connection").textContent = view.live ? "LIVE" : "연결 대기";
+      el("connection").classList.toggle("live", view.live);
+      el("count").textContent = "빈자리 " + view.seats.filter(s=>s.status==="AVAILABLE").length + " / " + view.seats.length;
+      renderSeats();
+      paint();
+    }
+
+    function screenDistance(a, b) {
+      const box = canvas.getBoundingClientRect();
+      return Math.hypot((a[0]-b[0])*box.width/view.size[0], (a[1]-b[1])*box.height/view.size[1]);
+    }
+
+    function nearStart(point) {
+      return draft.length >= 3 && screenDistance(point, draft[0]) <= 9;
+    }
+
+    function addPoint(point) {
+      const last = draft.at(-1);
+      if (!last || last[0] !== point[0] || last[1] !== point[1]) draft.push(point);
+      renderSeatControls();
+    }
+
+    async function finishDrawing() {
+      if (busy || stroke || !draft || draft.length < (anchorMode ? 1 : 3)) return;
+      const editing = editingSeat !== null;
+      let path = editing ? "/api/seats/" + editingSeat + "/region" : "/api/seats";
+      let method = editing ? "PUT" : "POST", body = {polygon: draft};
+      if (anchorMode) {
+        path = "/api/seats/" + editingSeat + "/anchors";
+        method = "PUT";
+        body = {points: draft};
+      } else if (tableDraft) {
+        const create = Boolean(tableDraft.seat_ids);
+        path = create ? "/api/tables" : "/api/tables/" + tableDraft.number + "/region";
+        method = create ? "POST" : "PUT";
+        if (create) body = {...tableDraft, polygon: draft};
+      }
+      if (await change(path, method, body)) setDrawing(false);
+    }
+
+    function undoPoint() {
+      if (busy || stroke || !draft?.length) return;
+      draft.pop();
+      hover = null;
+      notice("");
+      renderSeatControls();
+      paint();
+    }
+
+    el("add").onclick = () => { notice(""); el("table-form").hidden = true; setDrawing(draft === null); };
+    el("finish").onclick = finishDrawing;
+    el("undo").onclick = undoPoint;
+    canvas.onpointerdown = e => {
+      if (!draft || busy || stroke || e.button !== 0) return;
+      if (anchorMode) {
+        if (draft.length < 5) addPoint(position(e));
+        paint();
+        return;
+      }
+      stroke ={start:position(e), id:e.pointerId, count:draft.length, tracing:false};
+      canvas.setPointerCapture(e.pointerId);
+    };
+    canvas.onpointermove = e => {
+      if (!draft || busy || (stroke && stroke.id !== e.pointerId)) return;
+      hover = position(e);
+      if (stroke) {
+        if (!stroke.tracing && screenDistance(stroke.start, hover) >= 6) {
+          stroke.tracing = true;
+          addPoint(stroke.start);
+        }
+        if (stroke.tracing && !nearStart(hover) && screenDistance(draft.at(-1), hover) >= 6) {
+          addPoint(hover);
+        }
+      }
+      paint();
+    };
+    canvas.onpointerleave = () => { hover = null; paint(); };
+    canvas.onpointercancel = e => {
+      if (stroke?.id !== e.pointerId) return;
+      draft.length = stroke.count;
+      stroke = hover = null;
+      renderSeatControls();
+      paint();
+    };
+    canvas.onpointerup = e => {
+      if (stroke?.id !== e.pointerId) return;
+      const point = position(e);
+      const tracing = stroke.tracing;
+      stroke = hover = null;
+      if (nearStart(point)) {
+        if (!tracing) finishDrawing();
+      } else {
+        addPoint(point);
+      }
+      paint();
+    };
+    window.addEventListener("keydown", e => {
+      if (!draft || busy) return;
+      if (e.key === "Escape") { notice(""); setDrawing(false); }
+      else if (e.key === "Backspace") undoPoint();
+      else if (e.key === "Enter") finishDrawing();
+      else return;
+      e.preventDefault();
+    });
+    window.addEventListener("resize", paint);
+    async function poll() {
+      await refresh();
+      setTimeout(poll, 250);
+    }
+    poll();
+  </script>
+</body>
+</html>
