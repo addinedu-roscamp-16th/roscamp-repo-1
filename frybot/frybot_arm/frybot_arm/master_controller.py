@@ -42,6 +42,12 @@ cook_arm_driver 는 취소를 받고, 대역 arm_controller 는 키프레임 하
     경고합니다. 정정 1 의 셀 STIR_FRY(웍질·젓기 묶음)는 폐기해 받지
     않습니다(시간표에서 지움). cell_plan:=ik 는 2026-12-01 구간 방식.
 cook_cell:=false(기본, 가상 매장 sim.launch.py)이면 예전과 같습니다.
+
+[수정 2026-12-10] 젯코봇 도구 동작(config/cell_motions.yaml, cook_cell 과 상관없이
+  켜짐): 여기 적힌 셀 작업(예: COOK_FRIED_RICE, COOK_FRIED_CHICKEN, 볶음밥
+  조각 PICK_PLATE 등)은 젯코봇 도구에서 만든 동작 파일의 자세 목록을 자세마다
+  구간 하나(그 팔만)로 보내고, 하위 작업 params_json 에 play = "steps" 를
+  실어 구동부가 자세 하나씩 실행합니다. 설명: frybot_arm/tool_motion.py
 """
 # [수정 2026-12-04] 정정 1: import 묶음을 가이드 순서로(ruff I001, 한 줄씩)
 import json
@@ -67,6 +73,8 @@ from std_msgs.msg import String
 
 from frybot_arm import ARM_IDS
 from frybot_arm import MASTER_ACTION
+# [수정 2026-12-10] 젯코봇 도구 동작(config/cell_motions.yaml)
+from frybot_arm import tool_motion
 
 # [수정 2026-12-04] 정정 1: 셀 작업 시간표 실행
 from frybot_arm.cell_motion import TimelineRun
@@ -131,15 +139,58 @@ class ArmMasterController(Node):
         self._poses_file = p('poses_file', '').value
         if p('cook_cell', False).value:
             self._setup_cell(p('cell_config', '').value)
+        # [수정 2026-12-02] 셀 동작(두 팔 협동 동작 파일)
+        self._motions = self._load_motions(p('cell_motions', '').value)
         self.get_logger().info(
             f'arm master controller up: {", ".join(self._arms)}'
             + (f' + {CELL_ID} ({self._cell_plan})' if self._cell_on
-               else ''))
+               else '')
+            # [수정 2026-12-02] 젯코봇 도구 동작
+            + (f', tool motions: {", ".join(self._motions)}'
+               if self._motions else ''))
 
     # [수정 2026-12-04] 셀이 켜졌는지(IK 또는 팀 동작 구간)
     @property
     def _cell_on(self) -> bool:
         return self._chor is not None or self._motion is not None
+
+    # [수정 2026-12-02] 새 메서드
+    def _load_motions(self, path: str) -> dict:
+        """셀 동작 설정을 읽는다. 실패하면 셀 동작 없이 뜬다.
+
+        Args:
+            path: cell_motions.yaml 경로. 비우면 설치된 기본 파일, 'none'
+                이면 끔.
+
+        Returns:
+            셀 작업 이름 → 동작(tool_motion.load_config 의 항목).
+        """
+        if path == 'none':
+            return {}
+        if not path:
+            from ament_index_python.packages import \
+                get_package_share_directory
+            path = os.path.join(get_package_share_directory('frybot_arm'),
+                                'config', 'cell_motions.yaml')
+        try:
+            motions = tool_motion.load_config(path)
+        except (OSError, ValueError, KeyError) as e:
+            self.get_logger().error(f'cell motions disabled: {e}')
+            return {}
+        for job, m in list(motions.items()):
+            # [수정 2026-12-10] 구동부는 자세 단위(steps)만 받음(점 재생은
+            # 팀 자세 파일의 motion·windows 작업으로)
+            if m['mode'] != tool_motion.PLAY_STEPS:
+                self.get_logger().error(
+                    f'tool motion {job}: mode {m["mode"]} 은 지원 안 함(steps 만)')
+                del motions[job]
+                continue
+            missing = [a for a in m['arms'] if a not in self._arms]
+            if missing:
+                self.get_logger().error(
+                    f'cell motion {job}: arms not in arm_ids: {missing}')
+                del motions[job]
+        return motions
 
     # [수정 2026-12-01] 새 메서드: 셀 배치·자세 표 준비
     def _setup_cell(self, path: str) -> None:
@@ -217,6 +268,9 @@ class ArmMasterController(Node):
             return GoalResponse.REJECT
         # [수정 2026-12-01] 셀 작업은 셀이 켜져 있고 아는 작업일 때만
         if goal.arm_id == CELL_ID:
+            # [수정 2026-12-02] 젯코봇 도구 동작은 cook_cell 과 상관없이 받음
+            if goal.job in self._motions:
+                return GoalResponse.ACCEPT
             # [수정 2026-12-04] 팀 동작 구간 계획도 셀이 켜진 것으로 봄
             # [수정 2026-12-04] 정정 1·3: 자세 파일 시간표의 셀 작업도
             known = goal.job in CELL_JOBS or (
@@ -327,30 +381,45 @@ class ArmMasterController(Node):
             실패하면 그 사유, 취소되면 CANCELED.
         """
         goal = gh.request
-        # [수정 2026-12-01] 작업 지시 24 arm A-12: plan() 의 duration 인자 삭제
-        # [수정 2026-12-04] 팀 동작 구간 계획이면 메뉴를 넘기고, 작업 값이
-        # 없으면 NO_POSE
-        # [수정 2026-12-04] 정정 1: 시간표가 있는 셀 작업은 팔별 시각으로
-        if (self._motion is not None
-                and goal.job in self._motion.timelines):
-            return self._finish(gh, goal.job, self._execute_timeline(gh))
-        if self._motion is not None:
-            try:
-                plan = self._motion.plan(goal.job, self._menu(goal))
-            except ValueError as e:
-                self.get_logger().warning(f'{goal.job}: {e}')
-                return self._finish(gh, goal.job, 'NO_POSE')
+        # [수정 2026-12-02] 셀 동작: 동작 파일의 두 팔 궤적
+        if goal.job in self._motions:
+            m = self._motions[goal.job]
+            # [수정 2026-12-09] 자세 단위(mode steps): 자세마다 구간 하나,
+            # 그 자세의 팔만 움직이고 끝나야 다음 자세(두 팔 차례 그대로)
+            phases = tool_motion.plan_steps(goal.job, m)
+            extra = {'play': tool_motion.PLAY_STEPS, 'speed': m['speed']}
+            total = sum(max(s.duration for s in ph.subjobs.values())
+                        for ph in phases)
+            self.get_logger().info(
+                f'tool motion {goal.job}: {m["name"]}, {m["mode"]}, '
+                f'{len(phases)} phase(s), {total:.1f} s planned')
         else:
-            plan = self._chor.plan(goal.job)
-        self.get_logger().info(
-            f'cell job {goal.job}: {len(plan.phases)} phase(s), '
-            f'{plan.duration:.1f} s planned')
+            # [수정 2026-12-01] 작업 지시 24 arm A-12: plan() 의 duration 인자 삭제
+            # [수정 2026-12-04] 팀 동작 구간 계획이면 메뉴를 넘기고, 작업 값이
+            # 없으면 NO_POSE
+            # [수정 2026-12-04] 정정 1: 시간표가 있는 셀 작업은 팔별 시각으로
+            if (self._motion is not None
+                    and goal.job in self._motion.timelines):
+                return self._finish(gh, goal.job, self._execute_timeline(gh))
+            if self._motion is not None:
+                try:
+                    plan = self._motion.plan(goal.job, self._menu(goal))
+                except ValueError as e:
+                    self.get_logger().warning(f'{goal.job}: {e}')
+                    return self._finish(gh, goal.job, 'NO_POSE')
+            else:
+                plan = self._chor.plan(goal.job)
+            phases, extra, total = plan.phases, {}, plan.duration
+            self.get_logger().info(
+                f'cell job {goal.job}: {len(plan.phases)} phase(s), '
+                f'{plan.duration:.1f} s planned')
         done = 0.0
-        for ph in plan.phases:
-            reason = self._run_phase(gh, goal, ph, done, plan.duration)
+        for ph in phases:
+            reason = self._run_phase(gh, goal, ph, done, total, extra)
             if reason != 'OK':
                 return self._finish(gh, goal.job, reason)
-            if self._motion is not None:
+            # [수정 2026-12-10] 도구 동작은 팀 동작 구간 계획과 따로(commit 안 함)
+            if self._motion is not None and goal.job not in self._motions:
                 self._motion.commit([ph])
             done += max(s.duration for s in ph.subjobs.values())
         return self._finish(gh, goal.job, 'OK')
@@ -491,7 +560,8 @@ class ArmMasterController(Node):
         return ArmJob.Result(success=reason == 'OK', reason=reason)
 
     def _run_phase(self, gh: ServerGoalHandle, goal: ArmJob.Goal,
-                   ph: Phase, t_done: float, t_total: float) -> str:
+                   ph: Phase, t_done: float, t_total: float,
+                   more: dict | None = None) -> str:
         """한 구간의 하위 작업들을 동시에 보내고 모두 끝날 때까지 기다린다.
 
         Args:
@@ -500,6 +570,8 @@ class ArmMasterController(Node):
             ph: 구간.
             t_done: 앞 구간들의 계획 시간 합(초, 진행률용).
             t_total: 셀 작업 전체 계획 시간(초).
+            more: [수정 2026-12-02] 하위 작업 params_json 에 더 실을 값
+                (셀 동작의 play, speed).
 
         Returns:
             'OK' 또는 실패 사유(ARM_OFFLINE, CANCELED, REJECTED, 팔의 사유).
@@ -514,6 +586,7 @@ class ArmMasterController(Node):
             extra = json.loads(goal.params_json or '{}')
         except json.JSONDecodeError:
             extra = {}
+        extra.update(more or {})
         cell_job = goal.job
         events = {arm_id: {k.label: k.event for k in sub.keyframes
                            if k.event}

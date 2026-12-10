@@ -30,6 +30,13 @@ string arm_id
 #   STIR_ASSIST(잡기·젓기)와 웍 팔 WOK_HOLD 를 겹쳐 보냄
 # [수정 2026-12-05] 작업 지시 35 C: RECOVER(조리 팔, 관제 ARM_RECOVER). 자세 파일의 작업이 아니라
 #   구동부가 지금 자세에서 base 로 속도 20 곧게 감(그리퍼가 있으면 먼저 엶, 제한 30초). 취소·정지 목록·FMS_LOST 로 멈춤
+# [수정 2026-12-10] 젯코봇 도구 동작(주석만): Master 가 config/cell_motions.yaml
+#   에 적힌 셀 작업(arm_id cook_cell)을 도구 동작 파일로 실행함
+#   (frybot_arm/tool_motion.py). COOK_FRIED_RICE = 볶음밥 22(자세 50개,
+#   100.5초, 두 팔), COOK_FRIED_CHICKEN = 후라이드 치킨 튀기기(팔 A, 자세
+#   15개, 29.5초), 볶음밥 조각 10개(PICK_PLATE 등). 자세마다 구간 하나로 그
+#   팔에만 보내고, 하위 작업 params_json 의 play = "steps"(실물도 자세 하나를
+#   send_angles 1번으로 보내 닿을 때까지 기다림)
 string job             # HOME REST LOAD UNLOAD COLLECT_DISHES RETURN_DISHES LOAD_BASKET DROP_IN_FRYER LIFT_DRAIN PLATE PLACE_HANDOFF TO_WOK ADD_SAUCE ADD_INGREDIENTS STIR_FRY STIR_ASSIST FETCH_BOWL POUR WOK_HOLD RECOVER
 # duration: 관제가 계획한 작업 시간(초). 대역(serving_arm_sim,
 #   arm_controller)은 이 시간(최소 0.2초) 동안 진행함. serving_arm_driver
@@ -47,6 +54,9 @@ float32 duration
 #   재생하고 취소를 받음(없으면 예전 동작). cook_arm_driver(실물)는
 #   keyframes 를 무시하고 phase 만 읽음([수정 2026-12-01] 작업 지시 24 C: 주석
 # 정정)
+# [수정 2026-12-02] 셀 동작 하위 작업은 {"play": "trajectory", "speed": int}
+#   도 실음. 이때는 cook_arm_driver(실물)도 keyframes 를 그대로 재생함
+#   (첫 자세로 이동 후 30Hz 전송)
 # Unknown keys must be ignored.
 string params_json
 ---
