@@ -1,12 +1,16 @@
 """Task Manager node (Main Server): wraps FleetCore with ROS 2 actions / topics / services."""
 import json
+import math
+import os
 import time
 
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
+from sensor_msgs.msg import JointState
 from std_msgs.msg import String
+import yaml
 
 from frybot_interfaces.action import ArmJob, NavigateRoute
 from frybot_interfaces.msg import (ArmStatus, FleetHeartbeat, RobotStatus,
@@ -19,6 +23,35 @@ from .map_catalog import require_map_id
 
 # 놓치면 안 되는 메시지용 QoS(README 의 EVENT): reliable, volatile, 깊이 100
 QOS = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST)
+
+
+# [수정 2026-12-11] 작업 지시 47 C-1(T-109): 신규
+def _cook_arm_base() -> dict:
+    """설치된 frybot_arm 자세 파일의 조리 팔 대기 자세·닿음 기준.
+
+    Returns:
+        FleetCore 인자 dict(cook_arm_base, cook_arm_tol). frybot_arm 이 없거나
+        파일을 못 읽으면 빈 dict(FleetCore 의 COOK_ARM_BASE_DEG 를 씀).
+    """
+    try:
+        from ament_index_python.packages import PackageNotFoundError
+        from ament_index_python.packages import get_package_share_directory
+    except ImportError:
+        return {}
+    try:
+        path = os.path.join(get_package_share_directory('frybot_arm'),
+                            'config', 'cook_arm_poses.yaml')
+        with open(path, encoding='utf-8') as fh:
+            data = yaml.safe_load(fh) or {}
+    except (PackageNotFoundError, OSError, yaml.YAMLError):
+        return {}
+    base = {a: [float(v) for v in spec['base']]
+            for a, spec in (data.get('arms') or {}).items()
+            if isinstance(spec, dict) and spec.get('base')}
+    if not base:
+        return {}
+    return {'cook_arm_base': base,
+            'cook_arm_tol': float(data.get('tolerance_deg', 3.0))}
 
 
 class TaskManager(Node, FleetIO):
@@ -66,9 +99,10 @@ class TaskManager(Node, FleetIO):
                               # [수정 2026-12-01] 실측 지도에서도 COOK 을
                               # 받음(매장 시뮬만 켬, 기본 거절)
                               cooking=p('cooking', False).value,
-                              # [수정 2026-12-01] 작업 지시 20: 볶음밥을
-                              # 양팔 조리 셀 공정으로(기본 예전 공정)
-                              cook_cell=p('cook_cell', False).value)
+                              # [수정 2026-12-11] 작업 지시 47 C-10(T-109):
+                              # 파라미터 cook_cell 삭제(볶음밥은 늘 양팔 셀
+                              # 공정). C-1: 조리 팔 대기 자세·닿음 기준
+                              **_cook_arm_base())
         self.session = f'{int(time.time()):x}'       # tells the robots when the Task Manager has been restarted
         # 로봇마다 경로 실행 액션 클라이언트(/<robot>/navigate_route)
         self.nav = {r: ActionClient(self, NavigateRoute, f'/{r}/navigate_route') for r in self.robot_ids}
@@ -101,6 +135,13 @@ class TaskManager(Node, FleetIO):
             ArmStatus, '/fleet/arm_status',
             lambda m: self.core.on_arm_status(
                 m.arm_id, m.state, m.job, m.task_id, m.error), 20)
+        # [수정 2026-12-11] 작업 지시 47 C-1(T-109): 조리 팔 관절값(라디안 →
+        # 도). 도구 동작 셀 작업 재시도 전 대기 자세 확인에 씀
+        for arm in ('cook_arm_a', 'cook_arm_b'):
+            self.create_subscription(
+                JointState, f'/{arm}/joint_states',
+                lambda m, a=arm: self.core.on_arm_joints(
+                    a, [math.degrees(v) for v in m.position]), 10)
         # central_control 이 부르는 서비스: 임무 접수, 관리자 명령
         self.create_service(SubmitTask, '/fms/submit_task', self._submit)
         self.create_service(FleetCommand, '/fms/command', self._command)

@@ -61,3 +61,37 @@ describe('v0.3 HTTP 상태 갱신', () => {
     stop()
   })
 })
+
+// [수정 2026-12-11] 작업 지시 45 B-17: 오류 본문의 message 를 ApiError 에 담음
+describe('HTTP 오류 이유 문구', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('error.message 가 있으면 serverMessage 로, 없으면 null', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(json({ error: { code: 'VISIT_NOT_ALLOWED', message: '자리에 앉으신 것이 확인된 뒤 주문할 수 있습니다.' } }, 409))
+      .mockResolvedValueOnce(json({ error: { code: 'VISIT_NOT_ALLOWED' } }, 409))
+    vi.stubGlobal('fetch', fetch)
+    const api = createHttpApi()
+    const req = { visit_id: '1', table_id: 1, items: [{ menu_id: 2, qty: 1 }], request_key: 'k' }
+    await expect(api.createOrder(req)).rejects.toMatchObject({
+      code: 'VISIT_NOT_ALLOWED', status: 409, serverMessage: '자리에 앉으신 것이 확인된 뒤 주문할 수 있습니다.',
+    })
+    await expect(api.createOrder(req)).rejects.toMatchObject({ code: 'VISIT_NOT_ALLOWED', serverMessage: null })
+  })
+})
+
+// [수정 2026-12-11] 작업 지시 46(T-106): GET /menu 의 image_url 을 그대로 넘김
+describe('HTTP 메뉴', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('image_url 을 그대로 전달한다', async () => {
+    const menu = [
+      { menu_id: 1, name: '치킨', is_available: true, price: null, image_url: '/menu/chicken.webp' },
+      { menu_id: 2, name: '볶음밥', is_available: true, price: null, image_url: '/menu/fried-rice.webp' },
+    ]
+    const fetch = vi.fn().mockResolvedValueOnce(json(menu))
+    vi.stubGlobal('fetch', fetch)
+    await expect(createHttpApi().getMenu(3)).resolves.toEqual(menu)
+    expect(fetch.mock.calls[0][0]).toBe('/api/menu?table_id=3')
+  })
+})

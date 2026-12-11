@@ -105,7 +105,8 @@ class MinCostScheduler(Scheduler):
     family is used instead: SciPy's linear_sum_assignment (a modified Jonker-Volgenant shortest augmenting path
     algorithm). Kuhn's Hungarian method itself is not implemented. Both solvers return a minimum-cost assignment;
     they can differ only when several assignments tie for the minimum.
-    The names 'hungarian*' used before 2026-11-13 are still accepted (LEGACY_NAMES)."""
+    [수정 2026-12-11] 작업 지시 48 F(T-117): 2026-11-13 전 이름 hungarian*
+    는 더 받지 않음(LEGACY_NAMES 삭제)."""
     name = 'min_cost'
     description = '최소 비용 배정: (이동 시간 - 우선순위 - 대기 시간 가산)의 전체 합이 최소인 배정. 풀이: 3대 규모는 전수 탐색, 대규모는 SciPy(Jonker-Volgenant)'
     w_priority = 6.0    # seconds of travel one priority point is worth
@@ -171,8 +172,8 @@ class MinCostEtaRollingScheduler(MinCostEtaScheduler):
 SCHEDULERS = {c.name: c for c in (MinCostScheduler, MinCostEtaScheduler, MinCostEtaRollingScheduler,
                                          PriorityGreedyScheduler, FifoNearestScheduler)}
 DEFAULT_SCHEDULER = 'min_cost_eta_rh'  # 관제의 기본 배정기 이름
-# names used before 2026-11-13 (old launch args, CSVs and logs); accepted by make_scheduler, not listed in the UI
-LEGACY_NAMES = {'hungarian': 'min_cost', 'hungarian_eta': 'min_cost_eta', 'hungarian_eta_rh': 'min_cost_eta_rh'}
+# [수정 2026-12-11] 작업 지시 48 F(T-117): LEGACY_NAMES(2026-11-13 전 이름
+# hungarian* → min_cost*) 삭제. 옛 이름은 unknown scheduler
 
 from .rmf_task import RmfTaskScheduler, available as _rmf_available      # noqa: E402
 if _rmf_available():          # Open-RMF back end: only when its helper has been built (see planners/rmf.py)
@@ -180,10 +181,11 @@ if _rmf_available():          # Open-RMF back end: only when its helper has been
 
 
 def make_scheduler(name):
-    """이름으로 배정기 객체를 새로 만든다(옛 이름 hungarian* 도 받음).
+    """이름으로 배정기 객체를 새로 만든다.
 
     Args:
-        name: SCHEDULERS 또는 LEGACY_NAMES 의 이름.
+        name: SCHEDULERS 의 이름([수정 2026-12-11] 작업 지시 48 F: 옛 이름
+            hungarian* 는 받지 않음).
 
     Returns:
         Scheduler 하위 클래스의 새 인스턴스.
@@ -191,7 +193,7 @@ def make_scheduler(name):
     Raises:
         KeyError: 등록되지 않은 이름일 때.
     """
-    name = LEGACY_NAMES.get(name, name)
+    # [수정 2026-12-11] 작업 지시 48 F(T-117): 옛 이름 변환 줄 삭제
     if name not in SCHEDULERS:
         raise KeyError(f'unknown scheduler {name!r}; available: {sorted(SCHEDULERS)}')
     return SCHEDULERS[name]()

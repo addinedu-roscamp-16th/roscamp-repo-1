@@ -64,6 +64,63 @@ describe('테이블 태블릿 흐름', () => {
     })
   })
 
+  // [수정 2026-12-11] 작업 지시 45 B-17: 착석 확인 전 주문 막기·서버 이유 문구
+  it('착석 확인 전(방문 ASSIGNED)에는 주문 확인이 꺼져 있고 안내 문구가 나온다', async () => {
+    const { api } = seated([], { status: 'ASSIGNED' })
+    render(<TableApp tableId={3} api={api} />)
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole('button', { name: '치킨 더하기' }))
+    expect(screen.getByText('담은 메뉴 1개')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '주문 확인' })).toBeDisabled()
+    expect(screen.getByText('자리에 앉으신 것이 확인되면 주문할 수 있어요')).toBeInTheDocument()
+  })
+
+  it('착석 확인 뒤(IN_USE)에는 안내 문구가 없고 주문 확인이 켜진다', async () => {
+    const { api } = seated()
+    render(<TableApp tableId={3} api={api} />)
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole('button', { name: '치킨 더하기' }))
+    expect(screen.getByRole('button', { name: '주문 확인' })).toBeEnabled()
+    expect(screen.queryByText('자리에 앉으신 것이 확인되면 주문할 수 있어요')).not.toBeInTheDocument()
+  })
+
+  it('주문이 거절되면 서버가 보낸 이유 문구를 보여 준다', async () => {
+    const createOrder = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError('VISIT_NOT_ALLOWED', 409, '자리에 앉으신 것이 확인된 뒤 주문할 수 있습니다.'))
+    const f = fakeApi({ createOrder })
+    f.seed(tableOf(), visitOf())
+    render(<TableApp tableId={3} api={f.api} />)
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole('button', { name: '치킨 더하기' }))
+    await user.click(screen.getByRole('button', { name: '주문 확인' }))
+    await user.click(screen.getByRole('button', { name: '주문하기' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('자리에 앉으신 것이 확인된 뒤 주문할 수 있습니다.')
+  })
+
+  // [수정 2026-12-11] 작업 지시 46(T-106): backend 메뉴(가격 없음, image_url)의 사진 표시
+  it('메뉴에 image_url 이 있으면 카드에 사진, 없으면 "메뉴 사진" 자리 표시', async () => {
+    const getMenu = vi.fn(async () => [
+      { menu_id: 1, name: '치킨', price: null, is_available: true, image_url: '/menu/chicken.webp' },
+      { menu_id: 2, name: '볶음밥', price: null, is_available: true, image_url: '/menu/fried-rice.webp' },
+      { menu_id: 3, name: '새 메뉴', price: null, is_available: true, image_url: null },
+    ])
+    const f = fakeApi({ getMenu })
+    f.seed(tableOf(), visitOf())
+    const { container } = render(<TableApp tableId={3} api={f.api} />)
+
+    await screen.findByText('새 메뉴')
+    const photos = [...container.querySelectorAll<HTMLElement>('[style*="background-image"]')]
+    expect(photos.map((e) => e.style.backgroundImage)).toEqual([
+      'url("/menu/chicken.webp")',
+      'url("/menu/fried-rice.webp")',
+    ])
+    expect(screen.getAllByText('메뉴 사진')).toHaveLength(1)
+  })
+
   it('주문 결과가 불명이면 같은 요청 키로 다시 보낸다', async () => {
     const createOrder = vi
       .fn()

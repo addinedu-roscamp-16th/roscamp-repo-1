@@ -48,11 +48,14 @@ export type ApiErrorCode = S['ApiErrorCode'] | 'NETWORK' | 'UNKNOWN'
 export class ApiError extends Error {
   readonly code: ApiErrorCode
   readonly status: number
-  constructor(code: ApiErrorCode, status = 0) {
+  /** [수정 2026-12-11] 작업 지시 45 B-17: 서버가 보낸 이유 문구(error.message), 없으면 null */
+  readonly serverMessage: string | null
+  constructor(code: ApiErrorCode, status = 0, serverMessage: string | null = null) {
     super(code)
     this.name = 'ApiError'
     this.code = code
     this.status = status
+    this.serverMessage = serverMessage
   }
 }
 

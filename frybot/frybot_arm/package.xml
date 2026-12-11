@@ -18,13 +18,13 @@
   <exec_depend>launch_ros</exec_depend>
   <!-- [수정 2026-12-01] 양팔 조리 셀: 기구학(numpy, yaml), JetCobot URDF,
        모델·장면 표시 -->
-  <exec_depend>python3-numpy</exec_depend>
+  <!-- [수정 2026-12-11] 작업 지시 48 E(T-115): IK(kinematics 등)·장면
+       표시(cell_scene)를 지워 python3-numpy, geometry_msgs,
+       visualization_msgs 삭제(이 패키지 코드에서 쓰는 곳 없음) -->
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>frybot_description</exec_depend>
   <exec_depend>std_msgs</exec_depend>
-  <exec_depend>geometry_msgs</exec_depend>
-  <exec_depend>visualization_msgs</exec_depend>
   <exec_depend>robot_state_publisher</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>rviz2</exec_depend>

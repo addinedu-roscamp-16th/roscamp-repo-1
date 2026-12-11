@@ -6,13 +6,16 @@ from frybot_arm import ARM_IDS
 
 def cooking_nodes(arm_ids: tuple[str, ...] = ARM_IDS,
                   undercooked_prob: float = 0.25,
-                  ai_host: str = '127.0.0.1') -> list[Node]:
+                  ai_host: str = '127.0.0.1',
+                  play_time_scale: float = 1.0) -> list[Node]:
     """Master Controller 하나와 팔마다 Arm Controller 하나를 만든다.
 
     Args:
         arm_ids: 조리 팔 ID 목록.
         undercooked_prob: 튀김이 덜 익어 나올 확률 (튀김기 대역).
         ai_host: Camera Streamer 가 영상을 보낼 AI 서버 주소.
+        play_time_scale: [수정 2026-12-11] 작업 지시 47 C-10(T-109): 대역
+            팔의 키프레임 재생 속도 배율(1 = real, 크면 빠름).
 
     Returns:
         launch 에 넣을 Node 액션 목록.
@@ -27,5 +30,7 @@ def cooking_nodes(arm_ids: tuple[str, ...] = ARM_IDS,
             package='frybot_arm', executable='arm_controller',
             name='arm_controller', namespace=arm_id, output='screen',
             parameters=[{'arm_id': arm_id, 'ai_host': ai_host,
-                         'undercooked_prob': float(undercooked_prob)}]))
+                         'undercooked_prob': float(undercooked_prob),
+                         # [수정 2026-12-11] 작업 지시 47 C-10(T-109)
+                         'play_time_scale': float(play_time_scale)}]))
     return nodes

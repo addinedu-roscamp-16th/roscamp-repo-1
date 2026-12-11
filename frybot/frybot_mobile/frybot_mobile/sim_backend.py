@@ -61,7 +61,8 @@ class SimBackend:
         node.create_subscription(String, '/sim/world_state', self._world, 10,
                                  callback_group=cb)
         # 예전 조건 그대로: TF 로 위치를 받지 않고 Gazebo 로 주행할 때
-        if node.pose_source != 'tf' and node.drive in ('cmd_vel', 'nav2'):
+        # [수정 2026-12-11] 작업 지시 48 F(T-118): drive:=cmd_vel 삭제
+        if node.pose_source != 'tf' and node.drive == 'nav2':
             node.create_subscription(TFMessage, '/gz/model_poses',
                                      self._gz_pose, 20, callback_group=cb)
         # 안내 카메라 대역 프레임을 5 Hz 로 보냄

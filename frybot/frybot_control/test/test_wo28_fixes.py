@@ -10,6 +10,7 @@ import pytest
 
 os.environ['FRYBOT_MAP_ID'] = 'test_map_v06b'
 
+from frybot_control.fleet_core import COOK_ARM_BASE_DEG
 from frybot_control.fleet_core import FleetCore  # noqa: E402
 from frybot_control.mock_fleet import MockFleet  # noqa: E402
 from frybot_control.mock_fleet import TimeModel  # noqa: E402
@@ -46,21 +47,29 @@ class _IO:
 def _core(slots: int = 1) -> tuple[FleetCore, _IO]:
     """실측 지도, COOK·셀 공정, 받는 곳 칸 slots 개."""
     io = _IO()
+    # [수정 2026-12-11] 작업 지시 47 C-10(T-109): cook_cell 인자 삭제
     core = FleetCore(io, robot_ids=['pinky1'], pv_base=0, cooking=True,
-                     cook_cell=True, handoff_slots=slots)
+                     handoff_slots=slots)
     return core, io
 
 
+# [수정 2026-12-11] 작업 지시 48 E(T-115): 튀김(타이머 공정 포함)으로도 쓰게
+# 새 팔 작업이 나왔을 때만 결과를 주고, 끝없이 돌지 않게 상한을 둠
 def _finish(core: FleetCore, io: _IO, tid: str, job: str, now: float):
     """tid 의 팔 작업을 job 까지 성공으로 돌린다(job 은 보내기만)."""
-    while True:
+    seen = len(io.jobs)
+    for _ in range(3000):
         core.tick(now)
         now += 0.1
+        if len(io.jobs) == seen:
+            continue
+        seen = len(io.jobs)
         arm, task, sent = io.jobs[-1]
         assert task == tid, io.jobs
         if sent == job:
             return now
         core.on_arm_result(arm, tid, True)
+    raise AssertionError(f'{job} not sent: {io.jobs}')
 
 
 # 1번(R16-05)
@@ -73,26 +82,31 @@ def test_canceled_cook_returns_its_handoff_slot():
     ok, msg = core.command('CANCEL_TASK', t1)
     assert ok, msg
     core.tick(1.1)
-    core.on_arm_result('cook_arm_b', t1, False, 'CANCELED')
+    # [수정 2026-12-11] 작업 지시 48 E(T-115): 볶음밥은 셀 작업 하나
+    core.on_arm_result('cook_cell', t1, False, 'CANCELED')
     core.tick(1.2)
     assert core.slots['WOK_PICKUP'] == 0
     t2 = core.submit_task('COOK', menu='FRIED_RICE', table_id=2)
     core.tick(1.3)
-    assert io.jobs[-1] == ('cook_arm_b', t2, 'STIR_FRY')
+    assert io.jobs[-1] == ('cook_cell', t2, 'COOK_FRIED_RICE')
     assert core.slots['WOK_PICKUP'] == 1
 
 
+# [수정 2026-12-11] 작업 지시 48 E(T-115): 볶음밥에 PLACE_HANDOFF 공정이
+# 없어져 튀김(오른팔 PLACE_HANDOFF)으로 봄
 def test_canceled_cook_after_place_handoff_keeps_slot():
     """내놓기(PLACE_HANDOFF)를 보낸 뒤 취소: 접시가 놓였을 수 있어 칸 유지."""
-    core, io = _core(slots=2)
-    t1 = core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
+    io = _IO()
+    core = FleetCore(io, robot_ids=['pinky1'], pv_base=0, cooking=True,
+                     handoff_slots=2, use_doneness=False)
+    t1 = core.submit_task('COOK', menu='FRIED', table_id=1)
     now = _finish(core, io, t1, 'PLACE_HANDOFF', 1.0)
     ok, msg = core.command('CANCEL_TASK', t1)
     assert ok, msg
     core.tick(now)
-    core.on_arm_result('cook_cell', t1, False, 'CANCELED')
+    core.on_arm_result('cook_arm_a', t1, False, 'CANCELED')
     core.tick(now + 0.1)
-    assert core.slots['WOK_PICKUP'] == 1
+    assert core.slots['FRY_PICKUP'] == 1
     assert [e for e in io.logs if e['event'] == 'COOK_SLOT_KEPT']
 
 
@@ -155,18 +169,19 @@ def test_estop_all_stops_robots_and_cancels_cook_arm():
     """ESTOP ALL: 모든 로봇 정지 목록, 조리 팔 작업 취소·보류, 새 공정 없음."""
     io = _IO()
     core = FleetCore(io, robot_ids=['pinky1', 'pinky2', 'pinky3'],
-                     pv_base=0, cooking=True, cook_cell=True)
+                     pv_base=0, cooking=True)  # 작업 지시 47 C-10
     tid = core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
     core.tick(1.0)
-    assert io.jobs == [('cook_arm_b', tid, 'STIR_FRY')]
+    # [수정 2026-12-11] 작업 지시 48 E(T-115): 볶음밥은 셀 작업 하나
+    assert io.jobs == [('cook_cell', tid, 'COOK_FRIED_RICE')]
     ok, msg = core.command('ESTOP', 'ALL', 'test')
     assert ok, msg
     assert set(core.estopped()) == {'pinky1', 'pinky2', 'pinky3',
                                     'cook_arm_a', 'cook_arm_b', 'cook_cell'}
-    assert io.cancels == ['cook_arm_b']
+    assert io.cancels == ['cook_cell']
     assert core.tasks[tid].state == 'SUSPENDED'
     assert core.snapshot()['all_stopped'] is True
-    core.on_arm_result('cook_arm_b', tid, False, 'CANCELED')
+    core.on_arm_result('cook_cell', tid, False, 'CANCELED')
     t2 = core.submit_task('COOK', menu='FRIED', table_id=2)
     for k in range(20):
         core.tick(1.1 + k * 0.1)
@@ -177,12 +192,19 @@ def test_estop_all_stops_robots_and_cancels_cook_arm():
     # [수정 2026-12-05] 작업 지시 32 R05-05: RESUME ALL 은 조리를 자동으로
     # 재개하지 않음(보류 유지). 사람이 확인한 뒤 RETRY_TASK
     assert not core.estopped() and core.tasks[tid].state == 'SUSPENDED'
+    # [수정 2026-12-11] 작업 지시 48 E(T-115): 도구 동작 재시도는 두 팔이
+    # 대기 자세일 때만(T-109). 볶음밥이 두 팔을 다 잡아 튀김은 그 뒤
+    for arm, base in COOK_ARM_BASE_DEG.items():
+        core.on_arm_joints(arm, list(base))
     ok, msg = core.command('RETRY_TASK', tid)
     assert ok, msg
     core.tick(5.0)
     sent = [j for j in io.jobs[1:]]
-    assert ('cook_arm_b', tid, 'STIR_FRY') in sent      # 취소된 공정부터 다시
-    assert any(task == t2 for _, task, _ in sent)
+    assert sent == [('cook_cell', tid, 'COOK_FRIED_RICE')]  # 처음부터 다시
+    core.on_arm_result('cook_cell', tid, True)
+    core.tick(5.1)
+    core.tick(5.2)
+    assert any(task == t2 for _, task, _ in io.jobs[1:])
 
 
 def test_estop_all_and_resume_all_with_driving_robots():

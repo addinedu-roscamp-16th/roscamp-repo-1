@@ -100,7 +100,7 @@ ros2 launch frybot_arm cooking.launch.py
 | `map_id` | `proto` | 지도 이름 |
 | `robots` | `3` | 로봇 대수 (가상 매장은 7대까지) |
 | `scheduler` | `min_cost_eta_rh` | `min_cost`, `min_cost_eta`, `priority_greedy`, `fifo_nearest` |
-| `planner` | `ccbs` | `sipp`, `ccbs`, `cbs`, `cooperative_astar`, `independent_astar` |
+| `planner` | `ccbs` | `sipp`, `ccbs`, `cbs`, `independent_astar` |
 | `rviz` | `true` | RViz 표시 |
 | `serving_arm` | 없음 | `real`이면 서빙 팔 작업을 `/<로봇>/serving_arm/arm_job`으로 넘김 |
 | `serving_robots` | 없음 | SERVE·COLLECT를 맡길 로봇(쉼표) |

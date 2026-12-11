@@ -3,7 +3,8 @@ FrybotMobile Controller (NavigateRoute action, status), FrybotNavigator client (
 FrybotMobile Arm Controller (ArmJob action), Camera Streamer (UDP).
   drive:=kinematic  moves the pose directly (lightweight simulation)
   drive:=nav2       every granted roadmap segment is a Nav2 NavigateToPose goal (global + local costmap, lidar)
-  drive:=cmd_vel    straight-line cmd_vel/odom driving without costmaps (kept for comparison)
+  [수정 2026-12-11] 작업 지시 48 F(T-118): drive:=cmd_vel(코스트맵 없는 cmd_vel
+  직선 주행, 비교용) 삭제. 다른 값을 주면 기동 때 ValueError.
   pose_source:=gz   pose from the simulator's true model pose; this node publishes map -> odom (simulation)
   pose_source:=tf   pose from TF map -> base_frame, i.e. from AMCL (real robot); sends AMCL the initial pose
                     on proto only (measured maps: initial_pose / auto_localize)
@@ -81,6 +82,8 @@ QOS = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, history=Hist
 # 남겨 둘 토픽. 나머지 발행·구독에서는 끔. 처리기가 발행·구독마다 2개씩
 # 붙어 실행기가 돌 때마다 확인하느라 Pinky 의 CPU 를 코어 절반 넘게 썼음
 EVENT_TOPICS = ('/fms/heartbeat', '/fms/traffic_grant')
+# [수정 2026-12-11] 작업 지시 48 F(T-118): 받는 drive 값(cmd_vel 삭제)
+DRIVES = ('kinematic', 'nav2')
 
 # [수정 2026-11-20] 서빙 팔 전달: 팔 쪽 액션을 확인하는 주기(초)와 취소를
 # 보낸 뒤 팔이 멈췄다고 답하기를 기다리는 시간(초)
@@ -90,6 +93,10 @@ ARM_CANCEL_WAIT_SEC = 5.0
 # serving_arm_driver 의 REST_JOB·HOME_JOB 과 같은 값(작업 이름 통일: HOME 은
 # 0도 home 자세, REST 는 주행용 접은 자세. 11-20 의 HOME=rest 와 뜻이 다름)
 ARM_REST_JOB, ARM_HOME_JOB = 'REST', 'HOME'
+# [수정 2026-12-11] 작업 지시 47 D(T-110): 팔 구동부 상태
+# (/<robot>/serving_arm/status)가 이 시간(초) 넘게 끊기면 팔 OFFLINE
+# (연결 두절)
+ARM_STATUS_TIMEOUT_SEC = 3.0
 SERVING_ARM_MODES = ('', 'real')  # serving_arm 파라미터 허용값
 
 
@@ -161,7 +168,12 @@ class MobileController(Node):
         # [수정 2026-11-17] B3: 기본값을 시뮬 값(kinematic, gz)에서 실기기 값
         # 으로 바꿈. 파라미터 없이 로봇에서 실행하면 움직이지 않고 경로를
         # "성공"으로 끝내던 것을 막음
-        self.drive = p('drive', 'nav2').value  # kinematic / nav2 / cmd_vel
+        self.drive = p('drive', 'nav2').value  # kinematic / nav2
+        # [수정 2026-12-11] 작업 지시 48 F(T-118): drive:=cmd_vel 삭제. 모르는
+        # 값이면 움직이지 않고 기동에서 멈춤
+        if self.drive not in DRIVES:
+            raise ValueError(f'drive:={self.drive!r} 는 지원하지 않음 '
+                             f'(사용 가능: {", ".join(DRIVES)})')
         self.pose_source = p('pose_source', 'tf').value  # tf(AMCL) / gz
         # [수정 2026-11-17] D4: 위치 추정(TF map -> base) 신선도 감시.
         # tf_stale_sec 보다 오래된 변환은 쓰지 않고, 새 변환이 이 시간 넘게
@@ -328,6 +340,13 @@ class MobileController(Node):
         # [수정 2026-11-17] UR-17, 19: 서빙 팔의 상태·오류 보고
         self.pub_arm_status = self.create_publisher(
             ArmStatus, '/fleet/arm_status', 20)
+        # [수정 2026-12-11] 작업 지시 47 D(T-110): 팔 구동부(실물·대역)가
+        # 내는 상태. arm_link_msg: 마지막 보고, arm_link_t: 받은 시각(monotonic,
+        # None = 받은 적 없음)
+        self.arm_link_msg, self.arm_link_t = None, None
+        self.create_subscription(
+            ArmStatus, f'/{self.rid}/serving_arm/status', self._arm_link_in,
+            10, callback_group=cb)
         # n2: 진행 중인 Nav2 구간. key=(pv, 구간), state=ACTIVE/SUCCEEDED/
         # FAILED, handle=목표 핸들, t_fail=실패 시각, fails·fail_key=같은
         # 노드 연속 실패, turning=회전 중 key, direct=직접 주행 노드,
@@ -416,7 +435,8 @@ class MobileController(Node):
             self.create_subscription(Float32, battery_topic, self._battery, 5,
                                      callback_group=cb)
         # 오도메트리: 무진행 감시·도킹 방향 계산에 씀
-        if self.drive in ('cmd_vel', 'nav2'):
+        # [수정 2026-12-11] 작업 지시 48 F(T-118): cmd_vel 주행 삭제
+        if self.drive == 'nav2':
             self.create_subscription(Odometry, f'/{self.rid}/odom', self._odom, 20, callback_group=cb)
         # 경로 실행 액션 서버(관제 -> 로봇). 새 목표는 _accepted 에서 선점
         ActionServer(self, NavigateRoute, f'/{self.rid}/navigate_route', execute_callback=self._navigate,
@@ -676,21 +696,41 @@ class MobileController(Node):
         low = min(pct for _, pct in self.batt_hist)
         return self.batt_hist[-1][1] - low >= self.charge_rise
 
-    # [수정 2026-11-17] 신규 (UR-17, 19): 서빙 팔 상태 보고
-    def _publish_arm(self) -> None:
-        """서빙 팔의 상태를 /fleet/arm_status 로 보낸다(오류 없음으로 보고).
+    # [수정 2026-12-11] 작업 지시 47 D(T-110): 신규
+    def _arm_link_in(self, m: ArmStatus) -> None:
+        """팔 구동부의 상태 보고를 받아 둔다(/<robot>/serving_arm/status)."""
+        self.arm_link_msg, self.arm_link_t = m, time.monotonic()
 
-        대역만이 아니라 serving_arm:=real 일 때도 같은 보고(오류 필드를
-        채우지 않음).
+    # [수정 2026-12-11] 작업 지시 47 D(T-110): 신규
+    def _arm_link(self) -> tuple[str, str, str, str]:
+        """팔 구동부 기준 서빙 팔 상태 (state, job, task_id, error).
+
+        보고를 한 번도 받지 못했으면 ('OFFLINE', '', '', '')(연결 안 됨),
+        ARM_STATUS_TIMEOUT_SEC 넘게 끊겼으면 ('OFFLINE', '', '',
+        'COMMUNICATION_ERROR')(연결 두절), 아니면 구동부가 보낸 값.
         """
+        m, t = self.arm_link_msg, self.arm_link_t
+        if m is None or t is None:
+            return 'OFFLINE', '', '', ''
+        if time.monotonic() - t > ARM_STATUS_TIMEOUT_SEC:
+            return 'OFFLINE', '', '', 'COMMUNICATION_ERROR'
+        return m.state, m.job, m.task_id, m.error
+
+    def _arm_offline(self) -> bool:
+        """서빙 팔을 쓸 수 없는지(연결 안 됨·두절·구동부가 OFFLINE 보고)."""
+        return self._arm_link()[0] == 'OFFLINE'
+
+    # [수정 2026-11-17] 신규 (UR-17, 19): 서빙 팔 상태 보고
+    # [수정 2026-12-11] 작업 지시 47 D(T-110): 추정(관제가 시킨 작업)
+    # 대신 팔 구동부가 보낸 상태를 넘김. 못 받으면 OFFLINE
+    def _publish_arm(self) -> None:
+        """서빙 팔의 상태를 /fleet/arm_status 로 보낸다(팔 구동부 기준)."""
         if self.measured_map and not self.have_truth:  # 위치 모르면 안 냄
             return
-        busy = self.arm_state != 'IDLE'
+        state, job, task_id, error = self._arm_link()
         self.pub_arm_status.publish(ArmStatus(
             stamp=self.get_clock().now().to_msg(), arm_id=self.rid,
-            state='ARM_OPERATING' if busy else 'IDLE',
-            job=self.arm_state if busy else '',
-            task_id=self.arm_task if busy else '', error=''))
+            state=state, job=job, task_id=task_id, error=error))
 
     def _odom(self, m):
         """오도메트리를 받는다. 위치 원천이 없으면 출발점 기준 추측 항법."""
@@ -1056,7 +1096,7 @@ class MobileController(Node):
                     guide and tgt > 0 and self.guide_reverse))
                 done = self._nav2_segment(
                     (pv, tgt), route[tgt].x, route[tgt].y, nav2_rev)
-            else:  # kinematic·cmd_vel: 직선 주행
+            else:  # kinematic: 자세 직접 이동(작업 지시 48 F: cmd_vel 삭제)
                 done = self._step_toward(route[tgt].x, route[tgt].y, rev[tgt], dt,
                                          self.guide_speed if guide and tgt > 0 else self.speed)
             # [수정 2026-11-20] T-44: Nav2 실패 처리를 일반 구간 밖으로 옮김.
@@ -1364,9 +1404,9 @@ class MobileController(Node):
             if self.drive != 'kinematic':
                 self.pub_cmd.publish(Twist())
             self._dock_cancel()
-            if self.drive == 'cmd_vel':
-                self.pub_cmd.publish(Twist())
-            elif self.drive == 'nav2':
+            # [수정 2026-12-11] 작업 지시 48 F(T-118): cmd_vel 주행의 0 속도
+            # 한 번 더(위 발행과 중복) 삭제
+            if self.drive == 'nav2':
                 self._nav2_cancel()
         except _rclpy.RCLError:
             if rclpy.ok():
@@ -1926,6 +1966,10 @@ class MobileController(Node):
             if gh.is_active:
                 gh.publish_feedback(fb.feedback)
 
+        # [수정 2026-12-11] 작업 지시 47 D(T-110): 팔 상태 보고가 없으면
+        # (연결 안 됨·두절) 기다리지 않고 바로 ARM_OFFLINE
+        if self._arm_offline():
+            return fail('ARM_OFFLINE')
         # 구동부가 arm_wait 안에 보이지 않으면 ARM_OFFLINE
         if not self.arm_cli.wait_for_server(timeout_sec=self.arm_wait):
             return fail('ARM_OFFLINE')
@@ -1997,6 +2041,9 @@ class MobileController(Node):
         try:
             if stop_if():
                 return 'STOPPED'
+            # [수정 2026-12-11] 작업 지시 47 D(T-110): 접기·펴기도 같음
+            if self._arm_offline():
+                return 'ARM_OFFLINE'
             if not self.arm_cli.wait_for_server(timeout_sec=self.arm_wait):
                 return 'ARM_OFFLINE'
             goal = ArmJob.Goal(task_id=f'{self.rid}_{job.lower()}',
@@ -2100,10 +2147,12 @@ class MobileController(Node):
             error = 'SENSOR_ERROR'
         elif self.drive_error:
             error = 'DRIVE_ERROR'
+        # [수정 2026-12-11] 작업 지시 47 D(T-110): 팔이 OFFLINE 이면 OFFLINE
+        arm_state = 'OFFLINE' if self._arm_offline() else self.arm_state
         self.pub_status.publish(RobotStatus(stamp=now, robot_id=self.rid, state=state, x=self.x, y=self.y, yaw=self.yaw,
                                             battery=float(self.battery), charging=self.charging, task_id=self.task_id,
                                             plan_version=self.pv, reached_index=self.reached, node_id=self.node_id,
-                                            arm_state=self.arm_state, error=error))
+                                            arm_state=arm_state, error=error))
         # [수정 2026-11-18] P3(R1-4): map -> base TF(Nav2 없는 주행)와 가짜 바퀴
         # 관절값은 시뮬만 냄. 실기기의 바퀴 관절값은 pinky_driver 의 것만 남음.
         # With Nav2 the pose comes from map -> odom -> base: AMCL on the robot

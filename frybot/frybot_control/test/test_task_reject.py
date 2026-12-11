@@ -138,20 +138,9 @@ def test_collect_rejected_retries_and_admin_release_stops_it():
     assert _alarms(r)[0]['resolved'] == 'CANCELED'
 
 
-def test_retable_refused_releases_new_table():
-    """SET_GUIDE_TABLE 거절: 새로 잡은 테이블을 놓고 FAIL 기록·알람."""
-    r, io = _store()
-    ok, vid, tid, _ = r.check_in(2)
-    v = r.visits[vid]
-    other = 2 if tid == 1 else 1
-    r.tables[other].update(state='ASSIGNED', visit=vid)
-    v['retable'] = (tid, other)
-    r.on_command_refused('SET_GUIDE_TABLE', v['guide_task'], str(other),
-                         'already guiding')
-    assert v['retable'] is None
-    assert r.tables[other]['state'] == 'AVAILABLE'
-    assert ('GUIDE_RETABLE', 'FAIL') in [(e, f.get('result'))
-                                         for e, f in io.logs]
+# [수정 2026-12-11] 작업 지시 48 D(T-114):
+# test_retable_refused_releases_new_table 삭제(SET_GUIDE_TABLE·
+# on_command_refused 를 지움)
 
 
 # [수정 2026-12-05] 작업 지시 28 10.7: 가상 매장(proto) 기준 시험이라 셸이나

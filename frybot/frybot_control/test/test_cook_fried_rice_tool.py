@@ -28,24 +28,22 @@ class _IO:
         return lambda *a, **k: None
 
 
-@pytest.fixture(autouse=True)
-def _tool_recipe(monkeypatch):
-    """conftest 의 5단계 스위치를 끔(운영 기본값)."""
-    monkeypatch.setattr(fleet_core, 'COOK_FRIED_RICE_STEPS', False)
+# [수정 2026-12-11] 작업 지시 48 E(T-115): 5단계 스위치를 끄던 fixture 삭제
+# (스위치와 conftest 의 5단계 fixture 를 지움)
 
 
 def _core():
     io = _IO()
-    core = FleetCore(io, robot_ids=['pinky1'], pv_base=0, cooking=True,
-                     cook_cell=True)
+    # [수정 2026-12-11] 작업 지시 47 C-10(T-109): cook_cell 인자 삭제
+    core = FleetCore(io, robot_ids=['pinky1'], pv_base=0, cooking=True)
     return core, io
 
 
+# [수정 2026-12-11] 작업 지시 48 E(T-115): 소스 문자열로 스위치 값을 보던
+# 시험을 스위치가 없어졌는지로 바꿈
 def test_default_is_tool_motion():
-    """운영 기본값은 5단계가 아니라 도구 동작."""
-    import re
-    src = open(fleet_core.__file__, encoding='utf-8').read()
-    assert re.search(r'^COOK_FRIED_RICE_STEPS = False$', src, re.M)
+    """5단계로 되돌리는 스위치가 없음(볶음밥은 늘 도구 동작)."""
+    assert not hasattr(fleet_core, 'COOK_FRIED_RICE_STEPS')
 
 
 def test_recipe_is_one_cell_job():

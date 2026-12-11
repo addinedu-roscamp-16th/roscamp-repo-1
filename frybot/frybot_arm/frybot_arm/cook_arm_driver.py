@@ -10,8 +10,10 @@ arm_controller(대역)와 같은 인터페이스로 떠서 대신 씁니다.
 
 작업마다 config/cook_arm_poses.yaml 의 그 팔 구역(arms.<arm_id>)에 적힌
 자세 목록을 send_angles 로 차례로 보냅니다(Master 가 실어 보낸 키프레임은
-쓰지 않음). 자리 표시 동작은 POUR·FETCH_BOWL·PLACE_HANDOFF 뿐이고 나머지는
-팀 동작 JSON 의 구간입니다. 구역에 없는 작업은
+쓰지 않음). 자리 표시 동작은 PLACE_HANDOFF 뿐이고 나머지는 팀 동작 JSON 의
+구간입니다([수정 2026-12-11] 작업 지시 48 E(T-115): 5단계 볶음밥용 POUR·
+FETCH_BOWL·STIR_FRY·STIR_ASSIST·WOK_HOLD 를 자세 파일에서 지움). 구역에
+없는 작업은
 NO_POSE, 제시간에 못 닿으면 ARM_TIMEOUT, 팔이 응답하지 않으면 ARM_OFFLINE,
 취소가 오면 그 자리에 세우고 CANCELED.
 [수정 2026-12-04] 팀 동작 JSON 의 시간 구간(motion·windows)을 적은 작업은
@@ -35,7 +37,8 @@ Master 가 config/cell_motions.yaml 의 셀 작업(예: COOK_FRIED_RICE)을 자�
 """
 # [수정 2026-12-01] 새 파일: 양팔 조리 셀 2단계(실물 구동부, 정정 5)
 
-import json
+# [수정 2026-12-11] 작업 지시 48 C(T-113): params_json 은 job_params 로 읽어
+# import json 삭제
 import math
 import os
 import threading
@@ -53,6 +56,7 @@ from rclpy.node import Node
 from sensor_msgs.msg import JointState
 import yaml
 
+from frybot_arm import job_params
 from frybot_arm import team_motion
 # [수정 2026-12-10] 젯코봇 도구 동작 자세 단위
 from frybot_arm import tool_motion
@@ -84,6 +88,9 @@ STEP_FIRST_SPEED = 20  # 팔마다 첫 자세로 갈 때 속도
 STEP_DWELL = 0.5       # 자세에 닿은 뒤 쉬는 시간(초)
 STEP_GRIP = 1.0        # 그리퍼 명령 뒤 기다리는 시간(초)
 STEP_TOL_DEG = 10.0    # 멈췄을 때 이보다 많이 어긋나면 실패
+# [수정 2026-12-11] 작업 지시 48 C(R05-09 b, T-113): 수락한 목표의 실행이
+# 이 시간(초) 안에 시작되지 않으면 작업 잠금을 풂
+EXEC_START_SEC = 5.0
 STILL_DEG, STILL_N = 0.3, 6   # 관절이 이만큼 안 변하는 읽기가 N 번이면 멈춤
 
 
@@ -706,6 +713,12 @@ class CookArmDriver(Node):
         self.lock = threading.Lock()
         self.runner = JobRunner(self.backend, self.cfg, self.lock)
         self.busy = threading.Lock()
+        # [수정 2026-12-11] 작업 지시 48 C(R05-09 b, T-113): 수락(_goal)했는데
+        # 실행(_job)이 시작되지 않은 목표의 수락 시각(monotonic, None = 없음).
+        # EXEC_START_SEC 넘게 시작되지 않으면 _status 가 잠금을 풂.
+        # _claim 은 이 값과 잠금 주인을 바꿀 때 잡음
+        self._claim = threading.Lock()
+        self._accepted_at = None
         # [수정 2026-12-01] 작업 지시 24 F2: 노드를 끌 때(Ctrl+C·SIGTERM)
         # 실행 중인 작업도 멈추게 하는 표시
         self.stopping = threading.Event()
@@ -773,15 +786,71 @@ class CookArmDriver(Node):
         if not self.busy.acquire(blocking=False):
             self.get_logger().warning(f'{goal.job} 거절: 다른 작업 수행 중')
             return GoalResponse.REJECT
+        # [수정 2026-12-11] 작업 지시 48 C(T-113): 실행 시작을 기다림
+        with self._claim:
+            self._accepted_at = time.monotonic()
         return GoalResponse.ACCEPT
+
+    # [수정 2026-12-11] 작업 지시 48 C(R05-09 b, T-113): 신규
+    def _take_lock(self) -> bool:
+        """실행을 시작하며 작업 잠금의 주인이 된다.
+
+        보통은 _goal 이 잡아 둔 잠금을 넘겨받는다. 수락 뒤 EXEC_START_SEC
+        넘게 실행이 시작되지 않아 _release_stale 이 잠금을 풀었으면 다시
+        잡아 보고, 다른 작업이 잡았으면 False.
+
+        Returns:
+            잠금을 가졌으면 True.
+        """
+        with self._claim:
+            if self._accepted_at is not None:
+                self._accepted_at = None
+                return True
+            return self.busy.acquire(blocking=False)
+
+    # [수정 2026-12-11] 작업 지시 48 C(R05-09 b, T-113): 신규
+    def _release_stale(self, now: float) -> bool:
+        """수락했는데 실행이 시작되지 않은 목표의 잠금을 푼다.
+
+        rclpy 는 목표 응답 전송이 실패하면 실행 콜백을 부르지 않아, 수락
+        때 잡은 잠금이 재기동 전까지 남았다(이후 목표 모두 거절).
+
+        Args:
+            now: time.monotonic() 값.
+
+        Returns:
+            잠금을 풀었으면 True.
+        """
+        with self._claim:
+            if self._accepted_at is None \
+                    or now - self._accepted_at <= EXEC_START_SEC:
+                return False
+            self._accepted_at = None
+            self.busy.release()
+        self.get_logger().warning(
+            f'수락한 목표가 {EXEC_START_SEC:g} s 안에 실행되지 않아 작업 '
+            '잠금을 풂')
+        return True
 
     def _job(self, gh: ServerGoalHandle) -> ArmJob.Result:
         """작업 하나를 실행한다(자세 목록대로, 키프레임은 쓰지 않음)."""
         g = gh.request
+        # [수정 2026-12-11] 작업 지시 48 C(R05-09, T-113): 잠금 주인이 된 뒤
+        # 형식을 읽음. 잠금을 못 가지면(다른 작업) REJECTED, params_json 이
+        # JSON 객체가 아니면 BAD_PARAMS(작업 형식 오류)로 끝내고 잠금을 풂.
+        # 전에는 json 오류만 잡아 목록·숫자면 try 밖 .get 에서 예외가 나
+        # 잠금이 풀리지 않았음
+        if not self._take_lock():
+            self.get_logger().warning(f'{g.job} 거절: 다른 작업 수행 중')
+            gh.abort()
+            return ArmJob.Result(success=False, reason='REJECTED')
         try:
-            params = json.loads(g.params_json or '{}')
-        except json.JSONDecodeError:
-            params = {}
+            params = job_params.load(g.params_json)
+        except ValueError as e:
+            self.busy.release()
+            self.get_logger().warning(f'{g.job} 작업 형식 오류: {e}')
+            gh.abort()
+            return ArmJob.Result(success=False, reason='BAD_PARAMS')
         phase = str(params.get('phase', ''))
         # [수정 2026-12-04] 메뉴별 작업 값(예: PLATE/SEASONED)
         menu = str(params.get('menu', ''))
@@ -900,6 +969,8 @@ class CookArmDriver(Node):
 
     def _status(self) -> None:
         """/fleet/arm_status: arm_controller 와 같은 상태 이름."""
+        # [수정 2026-12-11] 작업 지시 48 C(T-113): 실행되지 않은 수락 정리
+        self._release_stale(time.monotonic())
         busy = self.job != 'IDLE'
         # [수정 2026-12-01] 작업 지시 24 arm B-8: 상태 이름은
         # arm_motion.cook_status_state 로

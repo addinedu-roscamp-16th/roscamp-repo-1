@@ -108,6 +108,34 @@ def summarize(path):
     return '\n'.join(lines)
 
 
+# [수정 2026-12-11] 작업 지시 47 B(R10-06, T-108): 신규
+def summarize_battery(path: str) -> str:
+    """battery.csv(로봇별 1초 배터리 기록)를 로봇마다 한 줄로 요약한다.
+
+    Args:
+        path: battery.csv 경로.
+
+    Returns:
+        로봇별 표본 수, 원값·판단값 처음·마지막·최솟값, 낮음 켜짐 횟수.
+    """
+    with open(path, encoding='utf-8') as fh:
+        rows = list(csv.DictReader(fh))
+    lines = []
+    for rid in sorted({r['robot_id'] for r in rows}):
+        rr = [r for r in rows if r['robot_id'] == rid]
+        raw = [float(r['raw']) for r in rr]
+        jud = [float(r['judged']) for r in rr]
+        low = [r['low'] == '1' for r in rr]
+        on = sum(1 for a, b in zip(low, low[1:], strict=False)
+                 if b and not a) + low[0]
+        lines.append(
+            f'배터리 {rid}: n={len(rr)} 원값 {raw[0]:.1f}->{raw[-1]:.1f} '
+            f'(최소 {min(raw):.1f}) 판단값 {jud[0]:.1f}->{jud[-1]:.1f} '
+            f'(최소 {min(jud):.1f}) 낮음 켜짐 {on}회 '
+            f'충전 표본 {sum(r["charging"] == "1" for r in rr)}')
+    return '\n'.join(lines)
+
+
 def main():
     """analyze_run 명령의 진입점.
 
@@ -123,6 +151,10 @@ def main():
     if os.path.isdir(path):
         path = os.path.join(path, 'events.csv')
     print(summarize(path))
+    # [수정 2026-12-11] 작업 지시 47 B(R10-06, T-108): battery.csv 가 있으면
+    batt = os.path.join(os.path.dirname(path), 'battery.csv')
+    if os.path.exists(batt):
+        print(summarize_battery(batt))
 
 
 if __name__ == '__main__':

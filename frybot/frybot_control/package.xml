@@ -13,6 +13,10 @@
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>python3-pil</exec_depend>
   <exec_depend>frybot_interfaces</exec_depend>
+  <!-- [수정 2026-12-11] 작업 지시 47 C-1(T-109): 조리 팔 관절값 구독, 설치된
+       frybot_arm 자세 파일 경로(없으면 기본값으로 동작) -->
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
   <!-- [수정 2026-11-23] 작업 지시 18: ceiling_view·ceiling_locator 가 씀 -->
   <exec_depend>python3-opencv</exec_depend>
   <exec_depend>python3-numpy</exec_depend>

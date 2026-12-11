@@ -17,6 +17,12 @@ mobile_controller 는 /<robot>/arm_job 을 늘 /<robot>/serving_arm/arm_job
 으로 넘깁니다(_arm_forward). serving_arm:=real 이면 이 노드가, 비우면 대역
 노드 serving_arm_sim(robot.launch.py·sim.launch.py 가 띄움)이 받습니다.
 
+[수정 2026-12-11] 작업 지시 47 D(T-110): 0.5초마다 상태를
+/<robot_id>/serving_arm/status(ArmStatus)로 냅니다. 작업 중 ARM_OPERATING,
+쉬는 중 IDLE, 쉬는 중 팔 관절값을 2초 넘게 읽지 못하면 OFFLINE
+(COMMUNICATION_ERROR). mobile_controller 가 이것을 관제에 넘기고, 받지
+못하면 팔을 OFFLINE 으로 봅니다.
+
 [수정 2026-11-20] 신규.
 [수정 2026-12-01] 작업 지시 24 C: 11-20·11-26·12-01 의 원문·정정 여러 겹을
 지금 동작 하나로 고쳐 씀.
@@ -40,6 +46,7 @@ from sensor_msgs.msg import JointState
 import yaml
 
 from frybot_interfaces.action import ArmJob
+from frybot_interfaces.msg import ArmStatus
 from frybot_interfaces.msg import FleetHeartbeat
 from frybot_mobile.arm_common import JOINTS
 from frybot_mobile.fms_watch import FmsWatch
@@ -189,6 +196,12 @@ class ServingArmDriver(Node):
                      callback_group=cb)
         # 5 Hz 로 관절값 발행
         self.create_timer(0.2, self._publish, callback_group=cb)
+        # [수정 2026-12-11] 작업 지시 47 D(T-110): 2 Hz 상태 보고. cur =
+        # 수행 중인 (작업 이름, 임무 id), 없으면 None
+        self.cur = None
+        self.pub_status = self.create_publisher(
+            ArmStatus, f'{name}/status', 10)
+        self.create_timer(0.5, self._publish_status, callback_group=cb)
         # [수정 2026-12-05] 작업 지시 28 10.2 4번
         self.create_subscription(
             FleetHeartbeat, '/fms/heartbeat',
@@ -259,9 +272,12 @@ class ServingArmDriver(Node):
             self.get_logger().warn(
                 '관제 생존 신호(/fms/heartbeat)를 받은 적 없음: 관제 끊김·'
                 '비상 정지를 보지 못한 채 작업함(팔 단독 시험)')
+        # [수정 2026-12-11] 작업 지시 47 D(T-110): 상태 보고용 작업 표시
+        self.cur = (g.job, g.task_id)
         try:
             reason = self._run(gh, g.job)
         finally:
+            self.cur = None
             if self.busy.locked():
                 self.busy.release()
         if reason == 'OK':
@@ -360,6 +376,19 @@ class ServingArmDriver(Node):
         """움직이던 팔을 그 자리에 세운다(모터 전원은 유지)."""
         with self.lock:
             self.mc.stop()
+
+    # [수정 2026-12-11] 작업 지시 47 D(T-110): 신규
+    def _publish_status(self) -> None:
+        """팔 상태를 /<robot_id>/serving_arm/status 로 낸다."""
+        cur = self.cur
+        st = ArmStatus(stamp=self.get_clock().now().to_msg(), arm_id=self.rid,
+                       state='IDLE', job='', task_id='', error='')
+        if cur is not None:
+            st.state, st.job, st.task_id = 'ARM_OPERATING', cur[0], cur[1]
+        elif self.q_deg is None or time.time() - self.q_t > 2.0:
+            # 쉬는 중인데 관절값을 읽지 못함(전원·USB): 팔을 쓸 수 없음
+            st.state, st.error = 'OFFLINE', 'COMMUNICATION_ERROR'
+        self.pub_status.publish(st)
 
     def _publish(self) -> None:
         """읽은 관절값을 라디안으로 발행한다. 읽지 못했으면 내지 않는다."""

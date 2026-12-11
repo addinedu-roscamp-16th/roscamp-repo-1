@@ -357,6 +357,15 @@ function taskTarget(t) {
   if (t.type === 'MOVE') return '노드 이동';
   return (t.table ? t.table + '번' : '—') + (t.order ? ' · 주문 #' + t.order : '') + menu;
 }
+// [수정 2026-12-11] 작업 지시 47 B(R10-05, T-108): 배터리 문구. 판단값을
+// 크게, 원값(순간)이 다르면 괄호로. 배터리 낮음이면 해제 기준을 덧붙임
+function batteryText(r, detail) {
+  const raw = r.battery_raw, j = Math.round(r.battery);
+  let s = j + '%' + (r.charging ? ' ⚡' : '');
+  if (detail && raw != null && Math.round(raw) !== j) s += ' (순간 ' + Math.round(raw) + '%)';
+  if (r.battery_low) s += ' · 배터리 낮음 (' + ((lastState.fms || {}).battery_resume || 30) + '% 이상에서 해제)';
+  return s;
+}
 // 장치 목록의 로봇 한 줄 설명(임무, 복귀 중, 충전대, 대기 위치, 임무 없음)
 function robotTaskLine(r, tasks) {
   const t = tasks.find(x => x.id === r.task);
@@ -374,10 +383,15 @@ function armInfo(F, arm) {
   const C = F.cooking || {}, device = (C.arms || {})[arm[0]] || {};
   const owner = (C.resources || {})[arm[1]] || (C.resources || {})[arm[3]];
   const job = (C.jobs || []).find(j => j.task === owner);
-  const busy = !!owner || (device.state && device.state !== 'IDLE');
-  return {id: arm[0], label: arm[2], device, job, busy,
+  // [수정 2026-12-11] 작업 지시 45 B-16(T-104): 연결 두절·연결 안 됨(보고를
+  // 받은 적 없음)은 조리 중으로 세지 않고 따로 표시(offline)
+  const offline = device.state === 'OFFLINE';
+  const busy = !!owner || (!!device.state && device.state !== 'IDLE' && !offline);
+  return {id: arm[0], label: arm[2], device, job, busy, offline,
           error: device.error_code && device.error_code !== 'ERR_000'};
 }
+// [수정 2026-12-11] 작업 지시 45 B-16(T-104): 조리 팔 상태 글자(목록·상세)
+const armBadge = a => a.offline ? (a.device.ko || '연결 끊김') : a.error ? '오류' : a.busy ? '조리 중' : '대기';
 // 알람 목록 만들기: 보류된 임무(incidents), 로봇 연결 끊김·비상 정지·
 // 일시 중단·오류·노드 이탈·배터리 부족·부착 팔 오류, 조리 팔 오류.
 // 미해결이 먼저, 그다음 최근 것이 먼저
@@ -387,7 +401,8 @@ function buildAlarms(S) {
   // [수정 2026-12-05] 작업 지시 28 10.3: 자리 점유 알람(type OCCUPANCY)
   // [수정 2026-12-05] 문구 정정: 자리 판정 카메라 이름을 '자리 점유 카메라'로
   // (로봇 위치 판정 카메라와 다른 USB 카메라). 알람 문구·장치 이름·카드 표시
-  const OCC_KO = {GUIDE_TABLE_OCCUPIED: '안내할 테이블에 다른 사람이 앉음', OCCUPANCY_LOST: '자리 점유 카메라 판정 수신 끊김'};
+  // [수정 2026-12-11] 작업 지시 48 D(T-114): 자동으로 바꾸지 않음(관리자 처리)
+  const OCC_KO = {GUIDE_TABLE_OCCUPIED: '안내할 테이블에 다른 사람이 앉음 — 관리자 확인(자동 변경 없음)', OCCUPANCY_LOST: '자리 점유 카메라 판정 수신 끊김'};
   (R.incidents || []).filter(i => i.type === 'OCCUPANCY').forEach((i, n) => out.push({
     key: 'occ' + n + i.reason + i.visit, level: i.resolved ? 'info' : 'warn', time: i.t,
     device: i.table ? i.table + '번 테이블' : '자리 점유 카메라', code: i.reason,
@@ -407,6 +422,8 @@ function buildAlarms(S) {
           (i.type === 'SERVE' || i.type === 'COLLECT' ? ' — 30초마다 다시 요청' : ''))
       : (TASK_KO[i.type] || i.type || '') + ' 임무 ' + i.task + ' 중단' +
       (i.reason === 'PLAN_FAIL' ? ' (20초 넘게 길이 막힘)' : '') +
+      // [수정 2026-12-11] 작업 지시 48 A(T-111): 정지가 풀리지 않아 보류
+      (i.reason === 'ESTOP_STUCK' ? ' (20초 넘게 정지 상태에서 풀리지 않음)' : '') +
       // [수정 2026-12-05] 작업 지시 32 R05-05: 전체 정지로 보류된 조리는 자동
       // 재개하지 않음. 멈춘 공정과 확인할 것을 보임
       (i.type === 'COOK' && i.reason === 'E_STOP' && !i.resolved ? cookHoldNote(F, i.task) : '') +
@@ -429,8 +446,14 @@ function buildAlarms(S) {
     // [수정 2026-12-01] T-69 보완: 홈 복귀 포기(관제가 fault_since 에 남긴 때만).
     // 통로에 선 로봇을 사람이 알아채야 해서 이력뿐 아니라 알람 목록에도 띄움
     if (since.HOME_RETURN_FAIL) add('HOME_RETURN_FAIL', 'hrf', 'warn', 'HOME_RETURN_FAIL', '홈 복귀 실패 (' + (r.heading || r.node) + '에 멈춤) — 길을 확인하고 홈 복귀 명령');
+    // [수정 2026-12-11] 작업 지시 48 A(T-111): 정지가 풀린 뒤에도 로봇이 정지
+    // 결과(E_STOP)만 20초 넘게 돌려줌. 관제는 다시 계획하지 않음
+    if (since.ESTOP_STUCK) add('ESTOP_STUCK', 'esk', 'error', 'ESTOP_STUCK', '정지 상태에서 풀리지 않음 — 로봇의 정지·관제 연결 확인 뒤 재시도');
     // [수정 2026-11-17] UR-17, 19: 부착 로봇팔이 보고한 오류
-    if (r.arm && r.arm.error) add('ARM_ERROR', 'sarm', 'error', r.arm.error, '부착 로봇팔 오류 보고: ' + r.arm.error);
+    if (r.arm && r.arm.error && !r.arm.offline) add('ARM_ERROR', 'sarm', 'error', r.arm.error, '부착 로봇팔 오류 보고: ' + r.arm.error);
+    // [수정 2026-12-11] 작업 지시 47 D(T-110): 부착 로봇팔 연결 안 됨·두절(로봇이
+    // 팔 구동부 보고를 받지 못함). 그 로봇에는 서빙·회수를 배정하지 않음
+    if (r.online && r.arm && r.arm.offline) add('ARM_OFFLINE', 'saoff', 'warn', 'ARM_OFFLINE', '부착 로봇팔 ' + r.arm.ko + ' — 서빙·회수 배정 안 함 (팔 구동부 확인)');
   });
   ARMS.forEach(arm => {
     const a = armInfo(F, arm);
@@ -458,9 +481,13 @@ function renderMonitor(S) {
   const tables = R.tables || [], amrTasks = tasks.filter(t => t.type !== 'COOK');
   const cell = (cat) => '<span class="c"><i style="color:' + CAT[cat].map + '">●</i>' + CAT[cat].ko + ' ' + (count[cat] || 0) + '</span>';
   $id('summary').innerHTML =
-    '<div class="grp"><b>AMR ' + robots.length + '대</b>' + ['guide', 'serve', 'work', 'idle', 'charge', 'hold', 'error', 'late'].map(cell).join('') + '</div>' +
+    '<div class="grp"><b>AMR ' + robots.length + '대</b>' + ['guide', 'serve', 'work', 'ret', 'idle', 'charge', 'hold', 'error', 'late'].map(cell).join('') + '</div>' +
     '<div class="grp"><b>로봇팔 ' + arms.length + '대</b><span class="c"><i style="color:#2DD4BF">●</i>조리 ' + arms.filter(a => a.busy).length +
-    '</span><span class="c"><i>●</i>대기 ' + arms.filter(a => !a.busy).length + '</span></div>' +
+    // [수정 2026-12-11] 작업 지시 45 B-16(T-104): 연결 안 된 팔은 대기로 세지 않음
+    '</span><span class="c"><i>●</i>대기 ' + arms.filter(a => !a.busy && !a.offline).length + '</span>' +
+    '<span class="c"><i style="color:#F87171">●</i>연결 안 됨 ' + arms.filter(a => a.offline).length + '</span>' +
+    // [수정 2026-12-11] 작업 지시 47 D(T-110): 부착(서빙) 로봇팔 연결 안 됨·두절
+    '<span class="c"><i style="color:#F87171">●</i>서빙 팔 연결 안 됨 ' + robots.filter(r => r.arm && r.arm.offline).length + '</span></div>' +
     // [수정 2026-12-05] 작업 지시 34 T-98: 관제 상태만 세던 이용 수에 자리 점유
     // 카메라로 사람이 보이는 테이블도 넣음. "(카메라 N)" 꼬리 문구는 사용자
     // 요청으로 뺌
@@ -468,7 +495,8 @@ function renderMonitor(S) {
     '<span class="c">안내 중 ' + tables.filter(t => t.state === 'ASSIGNED').length + '</span>' +
     '<span class="c">정리 대기 ' + tables.filter(t => t.state === 'COLLECTING').length + '</span>' +
     '<span class="c">대기 임무 ' + amrTasks.filter(t => t.state === 'PENDING').length + '</span></div>';
-  $id('listCount').textContent = '수신 ' + (robots.filter(r => r.online).length + arms.length) + ' / ' + (robots.length + arms.length);
+  // [수정 2026-12-11] 작업 지시 45 B-16(T-104): 연결 안 된 조리 팔은 수신에서 뺌
+  $id('listCount').textContent = '수신 ' + (robots.filter(r => r.online).length + arms.filter(a => !a.offline).length) + ' / ' + (robots.length + arms.length);
   if (selected && !robots.some(r => r.id === selected) && !arms.some(a => a.id === selected)) selected = '';
   if (!selected && robots.length) selected = robots[0].id;
   // [수정 2026-12-05] 작업 지시 29 11.2 C-5b(T-92): 서버 값을 esc() 로
@@ -476,11 +504,11 @@ function renderMonitor(S) {
     const cat = CAT[robotCat(r)];
     return '<div class="dev' + (r.id === selected ? ' sel' : '') + '" data-dev="' + esc(r.id) + '"><div class="r1"><b>' + amrLabel(r.id) +
       '</b><span class="mute small">' + esc(r.id) + '</span><span class="badge" style="margin-left:auto;background:' + cat.bg + ';color:' + cat.fg + '">' +
-      cat.ko + '</span></div><div class="r1">' + batteryBar(r.battery) + '<span class="small">' + Math.round(r.battery) + '%' + (r.charging ? ' ⚡' : '') +
+      cat.ko + '</span></div><div class="r1">' + batteryBar(r.battery) + '<span class="small">' + esc(batteryText(r, false)) +
       '</span></div><div class="task">' + esc(robotTaskLine(r, tasks)) + '</div></div>';
   }).join('') + arms.map(a =>
     '<div class="dev' + (a.id === selected ? ' sel' : '') + '" data-dev="' + esc(a.id) + '"><div class="r1"><b>' + esc(a.label) + '</b><span class="badge ' +
-    (a.error ? 'b-bad' : a.busy ? 'b-ok' : 'b-mute') + '" style="margin-left:auto">' + (a.error ? '오류' : a.busy ? '조리 중' : '대기') +
+    (a.error || a.offline ? 'b-bad' : a.busy ? 'b-ok' : 'b-mute') + '" style="margin-left:auto">' + esc(armBadge(a)) +
     '</span></div><div class="task">' + esc(a.job ? a.job.task + ' · ' + menuName(a.job.menu) + ' · ' + a.job.step : (a.device.ko || '')) + '</div></div>').join('') ||
     '<div class="empty">관제에서 받은 장치가 없습니다.</div>';
 
@@ -538,7 +566,7 @@ function renderDetail(S, robots, arms, tasks) {
     // [수정 2026-12-05] 작업 지시 29 11.2 C-5b(T-92): 서버 값을 esc() 로
     el.innerHTML = '<h2 style="margin:0;padding:12px 16px;font-size:14px;border-bottom:1px solid var(--line)">' + esc(a.label) +
       ' <span class="mute small" style="font-weight:400">' + esc(a.id) + '</span></h2><div class="body"><div class="detail-title">' +
-      (a.error ? '오류' : a.busy ? '조리 중' : '대기') + '</div><dl class="kv"><div><dt>기기 상태</dt><dd>' + esc(a.device.code || '') + ' ' + esc(a.device.ko || '') +
+      esc(armBadge(a)) + '</div><dl class="kv"><div><dt>기기 상태</dt><dd>' + esc(a.device.code || '') + ' ' + esc(a.device.ko || '') +
       '</dd></div><div><dt>오류 코드</dt><dd>' + esc(a.device.error_code || '—') + '</dd></div><div><dt>조리 임무</dt><dd>' + esc(a.job ? a.job.task : '—') +
       '</dd></div><div><dt>단계</dt><dd>' + esc(a.job ? a.job.step + (a.job.retries ? ' (재조리 ' + a.job.retries + ')' : '') : '—') + '</dd></div>' +
       armHoldRows(S, a, tasks) + '</dl>' + armButtons(S, a, tasks) + '</div>';
@@ -559,20 +587,23 @@ function renderDetail(S, robots, arms, tasks) {
     '<div><dt>임무 · 주문</dt><dd>' + esc(t ? t.id + (t.order ? ' · #' + t.order : '') : '—') + '</dd></div>' +
     '<div><dt>위치 x · y · θ</dt><dd>' + r.x.toFixed(2) + ' · ' + r.y.toFixed(2) + ' · ' + Math.round(r.yaw * 180 / Math.PI) + '°</dd></div>' +
     // [수정 2026-11-20] T-53: 누적 주행 거리(dist) 대신 현재 경로의 남은 거리
-    '<div><dt>남은 거리 · 배터리</dt><dd>' + (r.route && r.route.length && r.remaining != null ? r.remaining.toFixed(2) + ' m' : '—') + ' · ' + Math.round(r.battery) + '%' + (r.charging ? ' ⚡' : '') + '</dd></div>' +
+    '<div><dt>남은 거리 · 배터리</dt><dd>' + (r.route && r.route.length && r.remaining != null ? r.remaining.toFixed(2) + ' m' : '—') + ' · ' + esc(batteryText(r, true)) + '</dd></div>' +
     // [수정 2026-11-20] T-53: 누적 주행 거리(snapshot dist, 관제가 받은 위치 보고의 합)
     '<div><dt>누적 주행 거리</dt><dd>' + (r.dist || 0).toFixed(2) + ' m</dd></div>' +
     '<div><dt>현재 노드</dt><dd>' + esc(r.heading ? r.node + ' → ' + r.heading : r.node) + '</dd></div>' +
     '<div><dt>기기 상태</dt><dd>' + esc(r.device ? r.device.code + ' ' + r.device.ko : '—') +
     (r.device && r.device.error_code !== 'ERR_000' ? ' · ' + esc(r.device.error_code) : '') + '</dd></div>' +
     // [수정 2026-11-17] UR-17: 부착 로봇팔의 작업·오류 상태
-    '<div><dt>부착 로봇팔</dt><dd>' + esc(r.arm ? (ARM_KO[r.arm.state] || r.arm.state) + (r.arm.job ? ' · ' + r.arm.job : '') +
+    // [수정 2026-12-11] 작업 지시 47 D(T-110): 연결 안 됨·두절은 그 글자로
+    '<div><dt>부착 로봇팔</dt><dd>' + esc(r.arm ? (r.arm.offline ? r.arm.ko : (ARM_KO[r.arm.state] || r.arm.state)) + (r.arm.job ? ' · ' + r.arm.job : '') +
       (r.arm.error ? ' · 오류 ' + r.arm.error : '') + (r.arm.reported ? '' : ' (보고 없음)') : '—') + '</dd></div>' +
     // [수정 2026-11-17] UR-21: 충전 위치 복귀, 충전 여부, 임무 가용 여부
     '<div><dt>충전 위치</dt><dd>' + (r.at_home ? '복귀 완료' : r.state === 'RETURNING' ? '복귀 중' : '벗어나 있음') + '</dd></div>' +
     '<div><dt>충전</dt><dd>' + (r.charging ? '충전 중 ⚡' : '충전 중 아님') + '</dd></div>' +
     '<div><dt>임무 가용</dt><dd>' + (r.available ? '가능' : '불가 · ' + esc(UNAVAILABLE_KO[r.unavailable_reason] || r.unavailable_reason || '')) +
-      (r.unavailable_reason === 'LOW_BATTERY' ? ' (' + (S.fms || {}).min_battery + '% 미만)' : '') + '</dd></div></dl>' +
+      // [수정 2026-12-11] 작업 지시 47 B(R10-05, T-108): 해제 기준도 보임
+      (r.unavailable_reason === 'LOW_BATTERY' ? ' (' + (S.fms || {}).min_battery + '% 미만, ' +
+        ((S.fms || {}).battery_resume || 30) + '% 이상에서 해제)' : '') + '</dd></div></dl>' +
     '<div class="mute small" style="margin:16px 0 8px">임무 단계</div>' +
     (steps ? '<ul class="steps">' + steps.map((s, i) => '<li class="' + (now < 0 ? '' : i < now ? 'done' : i === now ? 'now' : '') + '"><i></i>' + s[1] +
       (i === now ? '<span>진행 중</span>' : '') + '</li>').join('') + '<li class="' + (r.state === 'RETURNING' ? 'now' : '') + '"><i></i>복귀 · 대기 위치</li></ul>' +
@@ -741,7 +772,8 @@ $id('alarmFilter').addEventListener('click', e => {
 // 이력 조회 종류 → /api/events 의 prefix(포함)·skip(제외) 이벤트 접두어
 const HIST = {
   // [수정 2026-12-05] 작업 지시 28 10.3: 안내 이력에 테이블 바꾸기·자리 점유 기록
-  main: {skip: 'ZONE_,PLAN,EVT_,ARM_,COOK_STEP,HOME'}, guide: {prefix: 'CHECKIN,SEATED,EVT_AT_START,EVT_ARRIVED,EVT_RETABLED,END_USE,TABLE_,GUIDE_,OCCUPANCY'},
+  // [수정 2026-12-11] 작업 지시 48 D(T-114): 안내 필터의 EVT_RETABLED 삭제(그 이벤트 없음)
+  main: {skip: 'ZONE_,PLAN,EVT_,ARM_,COOK_STEP,HOME'}, guide: {prefix: 'CHECKIN,SEATED,EVT_AT_START,EVT_ARRIVED,END_USE,TABLE_,GUIDE_,OCCUPANCY'},
   order: {prefix: 'ORDER,COOK_,DONENESS,DELIVERED,EVT_COOKING,EVT_READY,EVT_LOADED,EVT_SERVING,EVT_DELIVERED'},
   task: {prefix: 'TASK_,EVT_ASSIGNED,EVT_DONE,HOME'}, traffic: {prefix: 'ZONE_,PLAN,YIELD,REPLAN,RETREAT'},
   // [수정 2026-12-05] 작업 지시 31 R05-04: 전체 정지 중 거절한 명령(CMD_REJECT)

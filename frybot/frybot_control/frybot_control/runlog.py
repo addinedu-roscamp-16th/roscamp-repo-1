@@ -8,6 +8,9 @@ import time
 # events.csv 의 열. analyze_run, replay_run 이 이 열 이름으로 읽음
 COLUMNS = ['run_id', 'timestamp', 'event', 'visit_id', 'order_id', 'task_id', 'robot_id', 'zone_id',
            'plan_version', 'result', 'reason']
+# [수정 2026-12-11] 작업 지시 47 B(R10-06, T-108): battery.csv 의 열(관제의
+# BATTERY_SAMPLE, 로봇별 1초마다). raw = 로봇 보고값, judged = 판단값(%)
+BATTERY_COLUMNS = ['timestamp', 'robot_id', 'raw', 'judged', 'charging', 'low']
 
 
 class RunLogger:
@@ -61,6 +64,28 @@ class RunLogger:
         self._w.writerow(row)
         self._f.flush()
         return row
+
+    # [수정 2026-12-11] 작업 지시 47 B(R10-06, T-108): 신규
+    def battery(self, timestamp=None, **f):
+        """배터리 기록 한 줄을 battery.csv 에 쓴다(처음 쓸 때 파일을 만듦).
+
+        Args:
+            timestamp: 시각(unix 초). 비우면 지금.
+            **f: BATTERY_COLUMNS 의 다른 열 값. 없는 키는 버린다.
+        """
+        if not hasattr(self, '_bw'):
+            path = os.path.join(self.dir, 'battery.csv')
+            new = not os.path.exists(path)
+            self._bf = open(path, 'a', newline='')
+            self._bw = csv.DictWriter(self._bf, BATTERY_COLUMNS,
+                                      extrasaction='ignore')
+            if new:
+                self._bw.writeheader()
+        row = {c: f.get(c, '') for c in BATTERY_COLUMNS}
+        row['timestamp'] = (
+            f'{time.time() if timestamp is None else timestamp:.3f}')
+        self._bw.writerow(row)
+        self._bf.flush()
 
 
 # manifest 에 남길 지금 git 커밋(짧은 해시)

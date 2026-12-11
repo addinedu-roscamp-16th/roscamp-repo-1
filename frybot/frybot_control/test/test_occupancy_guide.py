@@ -1,9 +1,11 @@
 """자리 점유 기반 안내(occupancy_guide) 시험.
 
 [수정 2026-12-05] 작업 지시 28 10.3 신규. 접수 배정이 자리 점유 카메라의 테이블
-착석 인원(TABLE_OCCUPANCY)을 보는지, 배정 뒤 다른 사람이 앉으면 다른
-테이블로 바꾸는지(관제 SET_GUIDE_TABLE → RETABLED), 바꿀 수 없으면 알람을
-내는지, 스위치를 끄면 예전과 같은지 본다. 마지막 두 시험은 관제 코어 +
+착석 인원(TABLE_OCCUPANCY)을 보는지, 배정 뒤 다른 사람이 앉으면 알람을
+내는지, 스위치를 끄면 예전과 같은지 본다.
+[수정 2026-12-11] 작업 지시 48 D(T-114): 자동 테이블 바꾸기(관제
+SET_GUIDE_TABLE → RETABLED)를 지워, 배정 뒤 다른 사람이 앉으면 알람만 내고
+안내 목적지는 그대로인지 보도록 바꿈. 마지막 두 시험은 관제 코어 +
 모의 로봇 세 대(OfflineWorld, 가상 매장)로 끝까지 돌린다.
 """
 import pytest
@@ -152,29 +154,27 @@ def _assigned(r: Restaurant) -> tuple[int, int]:
     return vid, tid
 
 
-def test_retable_before_guest_met():
-    """ASSIGNED 동안 T2 에 hold 넘게 사람 → T3 로 요청, RETABLED 로 확정."""
+# [수정 2026-12-11] 작업 지시 48 D(T-114): test_retable_before_guest_met
+# (T3 로 바꿔 RETABLED 로 확정)을 알람만 내는 시험으로 바꿈
+def test_assigned_table_occupied_only_alarms():
+    """ASSIGNED 동안 T2 에 hold 넘게 사람 → 바꾸지 않고 알람 한 번."""
     r, io = _rest()
     vid, _ = _assigned(r)
     _wait(r, HOLD - 1, T1=0, T2=1, T3=0)
-    assert not io.cmds                           # hold 전에는 바꾸지 않음
-    _wait(r, 2, T1=0, T2=1, T3=0)
-    assert io.cmds == [('SET_GUIDE_TABLE', 'G0001', '3')]
-    assert r.tables[3]['state'] == 'ASSIGNED' and r.tables[3]['visit'] == vid
-    assert io.events('GUIDE_RETABLE')[0]['result'] == 'REQUESTED'
-    _wait(r, 2, T1=0, T2=1, T3=0)
-    assert len(io.cmds) == 1                     # 확인 대기 중에는 다시 안 보냄
-    r.on_task_event(_ev('RETABLED', vid, 3))
-    assert r.visits[vid]['table'] == 3
-    assert r.tables[2]['state'] == 'AVAILABLE' and r.tables[2]['visit'] == 0
-    r.on_task_event(_ev('AT_START', vid, 3))
-    r.on_task_event(_ev('ARRIVED', vid, 3))
-    # [수정 2026-12-05] 착석 확인(편집장 요청): 도착 뒤 관리자 착석 확인
-    assert r.admin('SEAT_CONFIRM', '3')[0]
-    assert r.tables[3]['state'] == 'IN_USE'
-    assert r.tables[2]['intruder'] is False      # 다음 tick 에서 표시
-    _wait(r, 1, T1=0, T2=1, T3=2)
-    assert r.tables[2]['intruder'] is True       # 미배정 테이블의 사람
+    assert not io.events('GUIDE_TABLE_OCCUPIED')  # hold 전에는 알람 없음
+    _wait(r, 4, T1=0, T2=1, T3=0)
+    assert not io.cmds
+    alarm = io.events('GUIDE_TABLE_OCCUPIED')
+    assert len(alarm) == 1
+    assert '배정한 2번 테이블에 사람 있음' in alarm[0]['reason']
+    assert r.visits[vid]['table'] == 2
+    assert r.tables[3]['state'] == 'AVAILABLE'
+    assert not io.events('GUIDE_RETABLE')
+    r.on_task_event(_ev('AT_START', vid, 2))
+    r.on_task_event(_ev('ARRIVED', vid, 2))
+    assert r.admin('SEAT_CONFIRM', '2')[0]
+    assert r.tables[2]['state'] == 'IN_USE'
+    assert r.incidents[0]['resolved'] == 'SEATED'
 
 
 def test_no_candidate_raises_one_alarm():
@@ -198,24 +198,16 @@ def test_guiding_only_alarms():
     _wait(r, HOLD + 2, T1=0, T2=1, T3=0)
     assert not io.cmds
     alarm = io.events('GUIDE_TABLE_OCCUPIED')
-    assert len(alarm) == 1 and 'guiding' in alarm[0]['reason']
+    # [수정 2026-12-11] 작업 지시 48 D(T-114): 문구가 같아짐
+    assert len(alarm) == 1 and '배정한 2번' in alarm[0]['reason']
 
 
-def test_retable_refused_falls_back_to_old_table():
-    """바꾸기를 기다리는데 옛 테이블로 AT_START → 새 테이블을 놓고 알람."""
-    r, io = _rest()
-    vid, _ = _assigned(r)
-    _wait(r, HOLD + 1, T1=0, T2=1, T3=0)
-    assert r.tables[3]['state'] == 'ASSIGNED'
-    r.on_task_event(_ev('AT_START', vid, 2))
-    assert r.tables[3]['state'] == 'AVAILABLE'
-    assert r.visits[vid]['table'] == 2 and r.visits[vid]['state'] == 'GUIDING'
-    assert io.events('GUIDE_RETABLE')[-1]['result'] == 'FAIL'
-    assert 'refused' in io.events('GUIDE_TABLE_OCCUPIED')[0]['reason']
-
-
-def test_cancel_during_retable_frees_both_tables():
-    """바꾸기를 기다리는 중 안내 취소 → 두 테이블 모두 AVAILABLE."""
+# [수정 2026-12-11] 작업 지시 48 D(T-114): 바꾸기 실패·바꾸기 중 취소
+# 시험(test_retable_refused_falls_back_to_old_table,
+# test_cancel_during_retable_frees_both_tables) 삭제. 바꾸기가 없어 취소는
+# 배정 테이블만 놓는지 봄
+def test_cancel_after_occupied_alarm_frees_table():
+    """사람 있음 알람 뒤 안내 취소 → 배정 테이블만 AVAILABLE."""
     r, io = _rest()
     vid, _ = _assigned(r)
     _wait(r, HOLD + 1, T1=0, T2=1, T3=0)
@@ -281,27 +273,18 @@ class _FleetIO:
         return lambda *a, **k: None
 
 
-def test_fleet_set_guide_table(monkeypatch: pytest.MonkeyPatch):
-    """AT_START 전에는 목적 단계만 바꾸고 RETABLED, 뒤에는 거절."""
+# [수정 2026-12-11] 작업 지시 48 D(T-114): SET_GUIDE_TABLE 삭제 확인으로 바꿈
+def test_fleet_set_guide_table_removed(monkeypatch: pytest.MonkeyPatch):
+    """관제는 SET_GUIDE_TABLE 을 모르는 명령으로 거절, 테이블 그대로."""
     monkeypatch.delenv('FRYBOT_MAP_ID', raising=False)
     io = _FleetIO()
     core = FleetCore(io, robot_ids=['pinky1', 'pinky2', 'pinky3'],
                      pv_base=0)
     tid = core.submit_task('GUIDE', visit_id=1, table_id=2)
     ok, msg = core.command('SET_GUIDE_TABLE', tid, '5')
-    assert ok, msg
-    t = core.tasks[tid]
-    assert t.table_id == 5 and t.phases[2] == ('move', 'T5:guide', 'GUIDE')
-    ev = [e for e in io.events if e['state'] == 'RETABLED']
-    assert ev and ev[0]['table_id'] == 5 and ev[0]['reason'] == 'T2->T5'
-    assert not core.command('SET_GUIDE_TABLE', tid, 'x')[0]
-    assert not core.command('SET_GUIDE_TABLE', tid, '99')[0]
-    t.pi = 2                                     # 손님을 만난 뒤
-    ok, msg = core.command('SET_GUIDE_TABLE', tid, '1')
-    assert not ok and 'AT_START' in msg and t.table_id == 5
-    serve = core.submit_task('SERVE', visit_id=1, order_id=1, item_id=1,
-                             table_id=2, menu='FRIED')
-    assert not core.command('SET_GUIDE_TABLE', serve, '1')[0]
+    assert not ok and 'unknown command' in msg
+    assert core.tasks[tid].table_id == 2
+    assert not [e for e in io.events if e['state'] == 'RETABLED']
 
 
 # ---- 세 대 모의 끝까지
@@ -334,9 +317,11 @@ def _run(w, until: float, extra: dict) -> None:
                 w.rest.on_table_occupancy(tid, t['seats'], n)
 
 
-def test_three_robots_guide_retables_and_arrives(
+# [수정 2026-12-11] 작업 지시 48 D(T-114): 바꿔서 착석하던 시험을 알람만
+# 내고 배정 테이블로 안내하는지로 바꿈
+def test_three_robots_occupied_table_alarm_keeps_destination(
         monkeypatch: pytest.MonkeyPatch):
-    """세 대: 마지막 팀(로봇이 입구에 늦게 닿음) 테이블에 사람 → 바꿔서 착석."""
+    """세 대: 마지막 팀 테이블에 사람 → 알람만, 그 테이블로 안내·착석."""
     w = _world(monkeypatch)
     _run(w, 4.0, {})
     assert len(w.rest.visits) == 3
@@ -344,17 +329,12 @@ def test_three_robots_guide_retables_and_arrives(
     first = v3['table']
     assert v3['state'] == 'ASSIGNED'
     _run(w, 400.0, {first: 1})
-    assert v3['table'] != first and v3['seated'] > 0
-    seated = [w.rest.visits[v]['table'] for v in (1, 2, 3)]
+    assert v3['table'] == first and v3['seated'] > 0
     assert all(w.rest.visits[v]['seated'] > 0 for v in (1, 2, 3))
-    assert first not in seated and len(set(seated)) == 3
-    fleet = [e for e in w.events if e.get('event') == 'GUIDE_RETABLE']
-    # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 매장의 REQUESTED 기록이 관제
-    # 명령 앞으로 옮겨져 관제의 OK 가 그 뒤에 옴
-    res = [e['result'] for e in fleet]
-    assert 'OK' in res and res.index('REQUESTED') < res.index('OK')
-    assert w.rest.tables[first]['state'] == 'AVAILABLE'
-    assert w.rest.tables[first]['intruder'] is True
+    assert not [e for e in w.events if e.get('event') == 'GUIDE_RETABLE']
+    alarms = [i for i in w.rest.incidents
+              if i['reason'] == 'GUIDE_TABLE_OCCUPIED']
+    assert len(alarms) == 1 and alarms[0]['table'] == first
     assert w.stats['deliver'] and len(w.stats['seat']) == 3
 
 

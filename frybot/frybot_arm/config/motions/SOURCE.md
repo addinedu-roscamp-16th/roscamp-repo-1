@@ -12,6 +12,9 @@
   `wok_3_return.json`)은 지움. 코드는 화구로 가기·복귀를 `wok_toss.interpolate_motion`
   으로 만들어 이 파일들을 읽지 않았음. 원본은 팀 저장소 `motions/1_…`, `motions/3_…`
 - [수정 2026-12-09] 작업 지시 38: 표 가운데 끼어 표를 끊던 위 항목을 표 아래로 옮김
+- [수정 2026-12-11] 작업 지시 48 E(T-115): 위 표의 `wok_2_crank_toss.json` 과
+  `meshes/` STL 4개는 웍질 생성(wok_toss)·IK·장면 표시(cell_scene)와 함께 지움.
+  원본은 팀 저장소 위 경로
 
 - 형식: trajectory_msgs/JointTrajectory 구조(라디안, 0.05초 간격). 관절 이름은
   frybot_description 의 JetCobot URDF 와 같습니다.
@@ -43,6 +46,9 @@
   간섭은 팀도 frybot 도 계산하지 않았습니다(실기기 확인 필요).
 - [수정 2026-12-09] 작업 지시 38: 위 표의 키 이름(motions.fried_rice_9)과
   8번 사본을 읽는 곳(시험) 정정.
+- [수정 2026-12-11] 작업 지시 48 E(T-115): 9번(`fried_rice_9_wok_stir.json`,
+  예전 5단계 볶음밥의 웍질·젓기)과 8번 사본(`fried_rice_8_old.json`)은 지움.
+  남은 것은 치킨담기2 뿐. 원본은 팀 저장소 위 브랜치·사용자가 받은 파일
 - 구간 나누기·관절 한계·속도 표는
   `archive/sim_runs_2026-12-04/20261204_cook_motion_json_REPORT.md`.
 

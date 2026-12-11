@@ -44,8 +44,9 @@ def test_arm_sections_and_roles():
     a = load_arm_config(POSES, 'cook_arm_a')
     assert b['role'] == '웍 팔' and not b['gripper']
     assert a['role'] == '보조 팔' and a['gripper']
-    assert {'STIR_FRY', 'WOK_HOLD', 'POUR'} <= set(b['jobs'])
-    assert {'STIR_ASSIST', 'FETCH_BOWL', 'PLACE_HANDOFF'} <= set(a['jobs'])
+    # [수정 2026-12-11] 작업 지시 48 E(T-115): 5단계 볶음밥 작업 값 삭제
+    assert set(b['jobs']) == {'PLATE/SEASONED'}
+    assert set(a['jobs']) == {'PLACE_HANDOFF'}
     with pytest.raises(ValueError):
         load_arm_config(POSES, 'cook_arm_x')
 
@@ -320,3 +321,51 @@ def test_recover_cancel_and_offline():
     assert r == 'CANCELED' and fake.log[-1] == ('stop',)
     fake.get_angles = lambda: None
     assert runner.run('RECOVER', '', 0.0, lambda: False) == 'ARM_OFFLINE'
+
+
+# [수정 2026-12-11] 작업 지시 48 C(R05-09, T-113): 작업 잠금이 풀리는지
+@pytest.mark.parametrize('bad', ['[1, 2]', '3', '"x"', '{not json'])
+def test_bad_params_json_fails_and_releases_lock(arm_node, bad):
+    """(a) params_json 이 JSON 객체가 아니면 BAD_PARAMS, 잠금은 풀림."""
+    gh = _GH('STIR_ASSIST', 'stir')
+    gh.request.params_json = bad
+    res = _run_job(arm_node, gh)
+    assert res.reason == 'BAD_PARAMS' and gh.ended == 'abort'
+    assert not arm_node.busy.locked()
+    ok = _run_job(arm_node, _GH('STIR_ASSIST', 'stir'))
+    assert ok.reason == 'OK'
+
+
+def test_accepted_goal_never_executed_releases_lock(arm_node):
+    """(b) 수락했는데 실행이 불리지 않으면 EXEC_START_SEC 뒤 잠금을 풂."""
+    from rclpy.action import GoalResponse
+
+    from frybot_arm.cook_arm_driver import EXEC_START_SEC
+    g = _GH('STIR_ASSIST', 'stir').request
+    assert arm_node._goal(g) == GoalResponse.ACCEPT
+    now = time.monotonic()
+    assert not arm_node._release_stale(now + EXEC_START_SEC - 1.0)
+    assert arm_node.busy.locked()
+    assert arm_node._release_stale(now + EXEC_START_SEC + 1.0)
+    assert not arm_node.busy.locked()
+    assert arm_node._goal(g) == GoalResponse.ACCEPT
+
+
+def test_late_execute_after_release_still_runs_alone(arm_node):
+    """(b) 잠금을 푼 뒤 늦은 실행은 다시 잡고, 다른 작업이 잡았으면 거절."""
+    from rclpy.action import GoalResponse
+
+    from frybot_arm.cook_arm_driver import EXEC_START_SEC
+    gh = _GH('STIR_ASSIST', 'stir')
+    assert arm_node._goal(gh.request) == GoalResponse.ACCEPT
+    arm_node._release_stale(time.monotonic() + EXEC_START_SEC + 1.0)
+    res = arm_node._job(gh)
+    assert res.reason == 'OK' and not arm_node.busy.locked()
+    other = _GH('STIR_ASSIST', 'stir')
+    assert arm_node._goal(other.request) == GoalResponse.ACCEPT
+    arm_node._release_stale(time.monotonic() + EXEC_START_SEC + 1.0)
+    assert arm_node.busy.acquire(blocking=False)   # 새 작업이 잡은 것처럼
+    res = arm_node._job(other)
+    assert res.reason == 'REJECTED' and other.ended == 'abort'
+    assert arm_node.busy.locked()
+    arm_node.busy.release()

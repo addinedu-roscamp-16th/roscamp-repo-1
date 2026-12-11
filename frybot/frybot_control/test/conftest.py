@@ -24,13 +24,6 @@ def v06b_map_env(monkeypatch: pytest.MonkeyPatch) -> str:
     return V06B
 
 
-# [수정 2026-12-10] 볶음밥 셀 공정이 젯코봇 도구 동작 COOK_FRIED_RICE 하나로
-# 바뀜(fleet_core.COOK_FRIED_RICE_STEPS = False). 예전 5단계(STIR_FRY →
-# STIR_ASSIST → STIR_FRY → PLATE → PLACE_HANDOFF)를 전제로 한 기존 시험은
-# 그 공정의 복귀·재개·취소 규칙을 검사하므로, 시험 동안은 5단계 스위치를
-# 켜 둔다. 새 공정은 test_cook_fried_rice_tool.py 가 스위치를 끄고 검사함
-@pytest.fixture(autouse=True)
-def _fried_rice_five_steps(monkeypatch: pytest.MonkeyPatch) -> None:
-    """시험 동안 볶음밥 셀 공정을 예전 5단계로 둔다."""
-    from frybot_control import fleet_core
-    monkeypatch.setattr(fleet_core, 'COOK_FRIED_RICE_STEPS', True)
+# [수정 2026-12-11] 작업 지시 48 E(T-115): 시험 동안 예전 5단계 볶음밥으로
+# 두던 autouse fixture(_fried_rice_five_steps) 삭제. 스위치를 지워 모든
+# 시험이 운영과 같은 도구 동작 COOK_FRIED_RICE 로 돔

@@ -68,7 +68,10 @@ const CAT = {
   charge: {ko: '충전', fg: '#8AB8FF', bg: '#16263F', map: '#5B9BFF'},
   hold: {ko: '일시 중단', fg: '#F5B942', bg: '#3A2E12', map: '#D97706'},
   error: {ko: '오류', fg: '#FF8A78', bg: '#3B1512', map: '#FF7A66'},
-  late: {ko: '수신 지연', fg: '#F5B942', bg: '#3A2E12', map: '#6B7280'}};
+  late: {ko: '수신 지연', fg: '#F5B942', bg: '#3A2E12', map: '#6B7280'},
+  // [수정 2026-12-11] 작업 지시 47 B(R10-07, T-108): 홈 복귀 중(목록 배지·
+  // 머리줄 집계가 '대기'로 세던 것)
+  ret: {ko: '복귀 중', fg: '#C4B5FD', bg: '#2A2346', map: '#A78BFA'}};
 // 로봇 하나의 분류(CAT 의 키). 연결·정지·오류를 임무보다 먼저 본다
 function robotCat(r) {
   if (!r.online) return 'late';
@@ -77,6 +80,8 @@ function robotCat(r) {
   if (r.task_type === 'GUIDE') return 'guide';
   if (r.task_type === 'SERVE') return 'serve';
   if (r.task_type) return 'work';
+  // [수정 2026-12-11] 작업 지시 47 B(R10-07, T-108): 임무 없는 홈 복귀
+  if (r.state === 'RETURNING') return 'ret';
   if (r.charging || r.state === 'CHARGING') return 'charge';
   return 'idle';
 }

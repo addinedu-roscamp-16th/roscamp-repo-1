@@ -83,11 +83,10 @@ def aruco_marker(name, bits, x, y, facing):
             f'</pose><link name="link">{"".join(vis)}</link></model>')
 
 
-def world_sdf(fortress=False):
+# [수정 2026-12-11] 작업 지시 48 F(T-116): 인자 fortress(Humble·Fortress 용
+# ignition 이름) 삭제. Jazzy·Harmonic 고정(결정 Q4)
+def world_sdf():
     """매장 월드 전체의 SDF 문자열을 만든다.
-
-    Args:
-        fortress: True 면 Fortress(ROS 2 Humble)용 ignition 이름으로 바꾼다.
 
     Returns:
         SDF 문자열(로봇 모델은 없음. gazebo.launch.py 가 덧붙임).
@@ -127,6 +126,4 @@ def world_sdf(fortress=False):
   {''.join(m)}
 </world></sdf>
 '''
-    if fortress:                       # Fortress (ROS 2 Humble) still uses the ignition names
-        sdf = sdf.replace('gz-sim-', 'ignition-gazebo-').replace('gz::sim::systems', 'ignition::gazebo::systems')
     return sdf
