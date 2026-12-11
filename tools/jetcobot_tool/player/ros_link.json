@@ -1,0 +1,14 @@
+{
+ "_설명": "젯코봇 도구 연결 방식 (2026-12-10). enabled=true 면 arms 에 있는 로봇은 SSH(Pi 의 agent.py) 대신 이 노트북의 robot_link/ros_agent.py 로 연결해 Pi 의 ROS 구동부(cook_arm_driver)에 명령을 보냄. 화면 '연결 방식'으로 바꿈",
+ "enabled": false,
+ "domain_id": 42,
+ "arms": {
+  "jetcobot_aa85": "cook_arm_a",
+  "jetcobot_aab4": "cook_arm_b"
+ },
+ "setup": [
+  "/opt/ros/jazzy/setup.bash",
+  "~/frybot_ws/install/setup.bash"
+ ],
+ "env": {}
+}

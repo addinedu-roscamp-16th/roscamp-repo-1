@@ -10,7 +10,8 @@ arm_controller(대역)와 같은 인터페이스로 떠서 대신 씁니다.
 
 작업마다 config/cook_arm_poses.yaml 의 그 팔 구역(arms.<arm_id>)에 적힌
 자세 목록을 send_angles 로 차례로 보냅니다(Master 가 실어 보낸 키프레임은
-쓰지 않음). 지금 값은 자리 표시(J1 좌우 흔들기)입니다. 구역에 없는 작업은
+쓰지 않음). 자리 표시 동작은 POUR·FETCH_BOWL·PLACE_HANDOFF 뿐이고 나머지는
+팀 동작 JSON 의 구간입니다. 구역에 없는 작업은
 NO_POSE, 제시간에 못 닿으면 ARM_TIMEOUT, 팔이 응답하지 않으면 ARM_OFFLINE,
 취소가 오면 그 자리에 세우고 CANCELED.
 [수정 2026-12-04] 팀 동작 JSON 의 시간 구간(motion·windows)을 적은 작업은
@@ -24,6 +25,13 @@ NO_POSE, 제시간에 못 닿으면 ARM_TIMEOUT, 팔이 응답하지 않으면 A
 backend:=fake 는 pymycobot 없이 명령을 기록하고 fake_move_sec 뒤에 닿은
 것으로 칩니다(PC 확인용). 팔 Pi 에는 frybot_interfaces 와 frybot_arm 만
 올리므로 이 파일은 numpy·기구학·URDF 를 쓰지 않습니다.
+
+[수정 2026-12-10] 젯코봇 도구 동작 자세 단위(params_json 의 play = "steps"):
+Master 가 config/cell_motions.yaml 의 셀 작업(예: COOK_FRIED_RICE)을 자세마다
+하위 작업 하나로 보냄. 키프레임 하나 = 자세 하나(label 'gripper:<값>' 이면
+그리퍼, 'pose:first' 이면 STEP_FIRST_SPEED 로 천천히). send_angles 1번 →
+닿거나 멈출 때까지 기다림 → STEP_DWELL 쉼(젯코봇 도구 자세 단위 재생과 같음).
+설명: frybot_arm/tool_motion.py
 """
 # [수정 2026-12-01] 새 파일: 양팔 조리 셀 2단계(실물 구동부, 정정 5)
 
@@ -46,6 +54,8 @@ from sensor_msgs.msg import JointState
 import yaml
 
 from frybot_arm import team_motion
+# [수정 2026-12-10] 젯코봇 도구 동작 자세 단위
+from frybot_arm import tool_motion
 from frybot_arm.arm_motion import JOINTS
 from frybot_arm.arm_motion import cook_status_state
 from frybot_arm.fms_watch import FmsWatch
@@ -69,6 +79,12 @@ _TRAJ_FB_SEC = 0.2
 RECOVER_JOB = 'RECOVER'
 RECOVER_SPEED = 20
 RECOVER_TIMEOUT = 30.0
+# [수정 2026-12-10] 젯코봇 도구 동작 자세 단위(젯코봇 도구 server.py 와 같은 값)
+STEP_FIRST_SPEED = 20  # 팔마다 첫 자세로 갈 때 속도
+STEP_DWELL = 0.5       # 자세에 닿은 뒤 쉬는 시간(초)
+STEP_GRIP = 1.0        # 그리퍼 명령 뒤 기다리는 시간(초)
+STEP_TOL_DEG = 10.0    # 멈췄을 때 이보다 많이 어긋나면 실패
+STILL_DEG, STILL_N = 0.3, 6   # 관절이 이만큼 안 변하는 읽기가 N 번이면 멈춤
 
 
 # [수정 2026-12-04] 신규: 구동부와 Master 가 같은 순서로 작업을 찾음
@@ -98,8 +114,6 @@ def find_spec(jobs: dict, job: str, phase: str = '', menu: str = ''):
     return None
 
 
-# [수정 2026-12-01] 작업 지시 24 C: 주석 정정: Returns 에서
-# gripper_open·gripper_closed 를 뺌(돌려주지 않음)
 def load_arm_config(path: str, arm_id: str) -> dict:
     """자세 파일에서 한 팔의 구역을 읽고 검사한다.
 
@@ -476,6 +490,111 @@ class JobRunner:
             fb('to_base', 1.0)
         return reason
 
+    # [수정 2026-12-10] 신규: 젯코봇 도구 동작 자세 단위(play = "steps")
+    def step(self, keyframes, speed: int, canceled, feedback=None) -> str:
+        """자세 하나(또는 그리퍼 단계)를 실행하고 결과 사유를 돌려준다.
+
+        Args:
+            keyframes: [{'t', 'q': 도 6개, 'label'}] 하나. label 이
+                'gripper:<값>' 이면 그리퍼, 'pose:first' 이면 느린 속도.
+            speed: send_angles 속도(1~100).
+            canceled: 취소 요청 여부를 돌려주는 함수.
+            feedback: (단계 이름, 진행률) 을 받는 함수.
+
+        Returns:
+            'OK', 'CANCELED', 'NO_POSE', 'ARM_OFFLINE', 'ARM_TIMEOUT'.
+        """
+        fb = feedback or (lambda *_: None)
+        if len(keyframes) != 1:
+            return 'NO_POSE'
+        k = keyframes[0]
+        label = str(k.get('label', ''))
+        if label.startswith(tool_motion.GRIP_LABEL):
+            try:
+                v = int(float(label[len(tool_motion.GRIP_LABEL):]))
+            except ValueError:
+                return 'NO_POSE'
+            if not GRIPPER_MIN <= v <= GRIPPER_MAX:
+                return 'NO_POSE'
+            if self.cfg['gripper']:
+                with self.lock:
+                    self.b.set_gripper_value(v, self.cfg['speed'])
+            if self._pause(STEP_GRIP, canceled):
+                return 'CANCELED'
+            fb('gripper', 1.0)
+            return 'OK'
+        try:
+            q = [float(v) for v in k['q']]
+        except (KeyError, TypeError, ValueError):
+            return 'NO_POSE'
+        if len(q) != 6 or not all(lo <= v <= hi
+                                  for v, (lo, hi) in zip(q, LIMITS_DEG)):
+            return 'NO_POSE'
+        with self.lock:
+            a = self.b.get_angles()
+        if a is None:
+            return 'ARM_OFFLINE'
+        first = label == tool_motion.FIRST_LABEL
+        if first:
+            with self.lock:
+                self.b.power_on()
+        reason = self._settle(q, canceled,
+                              min(speed, STEP_FIRST_SPEED) if first else speed)
+        if reason != 'OK':
+            return reason
+        if self._pause(STEP_DWELL, canceled):
+            return 'CANCELED'
+        fb('pose', 1.0)
+        return 'OK'
+
+    def _pause(self, sec: float, canceled) -> bool:
+        """sec 초 기다린다. 그 사이 취소가 오면 팔을 세우고 True."""
+        t0 = time.time()
+        while time.time() - t0 < sec:
+            if canceled():
+                self._halt()
+                return True
+            time.sleep(0.05)
+        return False
+
+    def _settle(self, target, canceled, speed: int) -> str:
+        """send_angles 1번 뒤 닿거나 멈출 때까지 기다린다.
+
+        닿음 = 모든 관절 오차가 tolerance_deg 미만. 그 전에 관절이 멈추면
+        (STILL_N 번 읽는 동안 STILL_DEG 미만 변화) 오차가 STEP_TOL_DEG
+        미만이면 OK, 넘으면 팔을 세우고 ARM_TIMEOUT.
+        """
+        with self.lock:
+            self.b.send_angles(target, speed)
+        t0 = time.time()
+        tol = self.cfg['tolerance_deg']
+        prev, still = None, 0
+        while True:
+            if canceled():
+                self._halt()
+                return 'CANCELED'
+            with self.lock:
+                a = self.b.get_angles()
+            if a:
+                err = max(abs(x - y) for x, y in zip(a, target, strict=True))
+                if err < tol:
+                    return 'OK'
+                if prev is not None and max(
+                        abs(x - y) for x, y in zip(a, prev)) < STILL_DEG:
+                    still += 1
+                else:
+                    still = 0
+                prev = a
+                if still >= STILL_N and time.time() - t0 > 0.5:
+                    if err < STEP_TOL_DEG:
+                        return 'OK'
+                    self._halt()
+                    return 'ARM_TIMEOUT'
+            if time.time() - t0 > self.cfg['move_timeout']:
+                self._halt()
+                return 'ARM_TIMEOUT'
+            time.sleep(0.05)
+
     def _halt(self) -> None:
         """팔을 그 자리에 세운다."""
         with self.lock:
@@ -597,7 +716,6 @@ class CookArmDriver(Node):
         self.fms = FmsWatch(float(p('fms_timeout', 3.0).value),
                             [self.arm_id])
         self.fms_warned = False   # 생존 신호 없이 작업한다는 경고를 냈는지
-        # [수정 2026-12-01] 작업 지시 24 arm A-7 삭제: self.q_deg(쓰기만 함)
         cb = ReentrantCallbackGroup()
         # [수정 2026-12-05] 작업 지시 35 A(T-99): 타이머와 생존 신호 구독을
         # 각자 상호 배타 그룹으로. 전에는 모두 cb 하나라 관절값 읽기가 느리면
@@ -682,12 +800,22 @@ class CookArmDriver(Node):
             self.task_id = params.get('cook_task_id', '') or g.task_id
             # [수정 2026-12-01] 작업 지시 24 F2: 취소뿐 아니라 노드 종료도
             # 멈춤 조건(전에는 Ctrl+C 뒤에도 다음 send_angles 가 나갈 수 있었음)
-            reason = self.runner.run(
-                g.job, phase, float(g.duration),
-                lambda: self._stop_requested(gh, why),
-                lambda name, pr: gh.publish_feedback(ArmJob.Feedback(
-                    phase=f'{g.job}:{name}', progress=float(pr))),
-                menu)
+            def stop():
+                return self._stop_requested(gh, why)
+
+            def fb(name, pr):
+                gh.publish_feedback(ArmJob.Feedback(
+                    phase=f'{g.job}:{name}', progress=float(pr)))
+
+            # [수정 2026-12-10] 젯코봇 도구 동작 자세 단위: 키프레임 하나 =
+            # 자세 하나(자세 파일의 작업 값은 쓰지 않음)
+            if params.get('play') == tool_motion.PLAY_STEPS:
+                reason = self.runner.step(
+                    params.get('keyframes') or [],
+                    int(params.get('speed') or self.cfg['speed']), stop, fb)
+            else:
+                reason = self.runner.run(g.job, phase, float(g.duration),
+                                         stop, fb, menu)
             self.job = 'IDLE'
         finally:
             if self.busy.locked():

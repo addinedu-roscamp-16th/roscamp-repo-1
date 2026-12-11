@@ -415,7 +415,7 @@ def grab(device: str, latest: str = '', max_age: float = 2.0,
     최신 프레임 파일(latest)이 max_age 초 안의 것이면 그것을 씀.
 
     Args:
-        device: 장치 경로(기본 CEILING_DEVICE).
+        device: 장치 경로(기본값 없음, 보통 CEILING_DEVICE 를 넘김).
         latest: 최신 프레임 파일 경로('' 이면 쓰지 않음).
         max_age: 최신 프레임 파일의 허용 나이(s).
         n: 중앙값을 낼 프레임 수.
@@ -459,7 +459,3 @@ def grab(device: str, latest: str = '', max_age: float = 2.0,
     if not frames:
         raise CameraFailError(f'{device} 에서 프레임을 읽지 못함')
     return np.median(np.stack(frames), axis=0).astype(np.uint8), 'device'
-
-
-# [수정 2026-12-01] 작업 지시 24 control A-01 삭제: write_latest(호출 0건.
-# scripts/cam_record.py 는 자기 _write_latest 를 씀)

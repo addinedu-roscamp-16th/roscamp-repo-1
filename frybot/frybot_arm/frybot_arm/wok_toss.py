@@ -103,7 +103,6 @@ class Toss:
     ramp_in: list
     cycle: list
     ramp_out: list
-    # [수정 2026-12-01] 작업 지시 24 arm A-13 삭제: lift_mm(쓰기만 함)
     max_err_mm: float
     max_axis_deg: float
     ok: bool
@@ -161,9 +160,6 @@ class TossMaker:
         s, t = crank_xyz(th)
         return s[0] - _XC, dz + s[1] - _ZMIN, t
 
-    # [수정 2026-12-01] 작업 지시 24 arm A-11 삭제: make·make_simple·_start 의
-    # seed
-    # 인자(호출 3곳 모두 안 줌)
     def make(self, burner_xy, handle_deg: float) -> Toss:
         """한 화구 위치·손잡이 방향의 웍질을 만든다.
 

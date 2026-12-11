@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Table Occupancy</title>
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  :root { font: 16px/1.5 system-ui, sans-serif; color: #172638; background: #f1f5f9; }
+  body { margin: 0; }
+  header { background: #0f172a; color: white; }
+  nav, main { max-width: 1520px; margin: auto; padding: 14px 24px; }
+  nav, .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  nav strong { margin-right: auto; font-size: 1.1rem; }
+  nav a { color: #e2e8f0; text-decoration:none; padding: 6px 12px; border-radius: 6px; }
+  nav a[aria-current] { background: #334155; color:white; }
+  main { padding-block: 22px; }
+  h1,h2,p { margin: 0; }
+  h1 { font-size: 1.25rem; } h2 { font-size:1.05rem; }
+  .panel, .camera { background:white; border:1px solid #d5dee7; border-radius:10px; }
+  .panel { padding:16px 18px; }
+  .layout { display:grid; grid-template-columns: minmax(0,2.2fr) minmax(260px,1fr); gap:16px; align-items:start; }
+  .camera { overflow:hidden; margin-bottom:12px; }
+  .camera .row { padding:10px 14px; justify-content:space-between; }
+  iframe { display:block; width:100%; border:0; background:#152133; aspect-ratio:16/9; }
+  #cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:8px; margin-top:12px; }
+  article { display:grid; gap:4px; padding:10px; border:1px solid #dbe3ec; border-radius:8px; overflow-wrap:anywhere; }
+  .badge { display:inline-block; font-weight:650; color:#475569; }
+  .AVAILABLE, .online { color:#007454; } .OCCUPIED { color:#b91c1c; } .UNKNOWN { color:#875000; }
+  .clean { color:#006646; font-weight:700; } .hint, small { color:#506071; }
+  .hint { margin:10px 0; } #error { color:#a02c1a; margin-bottom:10px; }
+  .setup { max-width:880px; }
+  .fields { display:flex; flex-wrap:wrap; gap:16px; margin:14px 0; }
+  label { display:grid; gap:5px; font-weight:600; }
+  select, button, .edit { font:inherit; background:white; border:1px solid #aab9c9; padding:7px 10px; border-radius:6px; color:inherit; }
+  select { max-width:100%; } button, .edit { cursor:pointer; }
+  button { color:white; background:#087c60; border-color:#087c60; }
+  .edit { text-decoration:none; } #editors { margin-top:16px; }
+  @media(max-width:800px){ .layout {grid-template-columns:1fr} nav,main {padding-inline:12px} }
+</style></head>
+<body><header><nav><strong>Table Occupancy</strong><a id="liveLink" href="/live">Live Monitor</a><a id="setupLink" href="/setup">Table Setup</a></nav></header>
+<main>
+<p id="error" role="alert" hidden></p>
+<section id="live" hidden class="layout">
+  <div><div id="feeds"></div><div id="connections" class="row"></div></div>
+  <aside class="panel"><h2>Tables <span id="count"></span></h2><p class="hint" id="voteRule" hidden>같은 좌석에서 카메라 2대 이상이 점유 또는 빈자리로 일치하면 확정합니다.</p><div id="cards"></div><p class="hint" id="noTables"></p><p id="tracking" class="hint" hidden></p></aside>
+</section>
+<section class="panel setup" id="setup" hidden><h1>Table Setup</h1>
+<form id="form"><div class="fields"><label>카메라 A<select id="primary" required></select></label><label>카메라 B<select id="secondary"></select></label><label>카메라 C<select id="tertiary"></select></label></div>
+<div class="fields"><label>Live Monitor 영상<select id="preview"><option value="primary">대표 영상 하나 (카메라 A)</option><option value="all">선택한 영상 모두 보기</option></select></label></div>
+<button id="apply" type="submit">적용</button> <button id="rescan" type="button">웹캠 다시 찾기</button> <span id="notice" role="status"></span></form>
+<p class="hint">각 카메라에서 같은 자리에 같은 이름을 입력하세요. 한 테이블의 의자는 좌석 설정의 ‘테이블 묶기’를 사용하면 좌석 1-1, 좌석 1-2처럼 이름이 붙습니다.</p>
+<p class="hint" id="calibrationHint" hidden>각 카메라의 좌석 설정에서 빈 의자와 점유 기준 사진을 촬영하세요. 조도에 따라 해당 좌석의 ‘판정 기준’을 개별 조정할 수 있습니다.</p>
+<div id="editors" class="row"></div></section>
+</main>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const base = location.pathname.startsWith("/lab/") ? "/lab" : "";
+const setupPage = location.pathname === base + "/setup";
+el("liveLink").href=base+"/live";
+el("setupLink").href=base+"/setup";
+if (window.parent !== window) document.querySelector("header").hidden=true;
+el(setupPage ? "setup" : "live").hidden = false;
+el(setupPage ? "setupLink" : "liveLink").setAttribute("aria-current","page");
+let config, feedKey = "";
+const slots = {primary:"A", secondary:"B", tertiary:"C"};
+const info = id => config.cameras.find(c => c.id === id);
+const label = c => c.name + " · /dev/video" + c.index + (c.port ? " · USB " + c.port : "");
+function node(tag, content, cls) {
+  const n = document.createElement(tag);
+  if (content !== undefined) n.textContent = content;
+  if (cls) n.className = cls;
+  return n;
+}
+function error(message) { el("error").textContent=message; el("error").hidden=!message; }
+async function request(path, options) {
+  const res = await fetch(base+path, {cache:"no-store",signal:AbortSignal.timeout(8000),...options});
+  if (!res.ok) {
+    const problem=await res.json();
+    throw Error(typeof problem.detail==="string" ? problem.detail : "카메라 설정을 확인하세요.");
+  }
+  return res.json();
+}
+function setup() {
+  el("calibrationHint").hidden=!config.seat_voting;
+  for (const field of Object.keys(slots)) {
+    const select=el(field);
+    select.replaceChildren();
+    if (field!=="primary") select.add(new Option("선택 안 함",""));
+    for (const c of config.cameras) select.add(new Option(label(c),c.id));
+    const selected=config.selection[field];
+    if (selected && !info(selected)) select.add(new Option("연결 끊김 · "+selected,selected));
+    select.value=selected || "";
+  }
+  el("preview").value=config.selection.preview==="both" ? "all" : config.selection.preview;
+  const links=[];
+  Object.entries(slots).forEach(([field,slot])=>{
+    const id=config.selection[field];
+    if (!id || !info(id)) return;
+    const a=node("a","카메라 "+slot+" 좌석 설정","edit");
+    a.href=info(id).editor_url ?? base+"/camera/"+encodeURIComponent(id)+"/live?slot="+slot;
+    a.target="_top";
+    links.push(a);
+  });
+  el("editors").replaceChildren(...links);
+}
+el("form").onsubmit=async e=>{
+  e.preventDefault();
+  el("apply").disabled=true;
+  try {
+    config=await request("/api/cameras",{method:"PUT",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({primary:el("primary").value,secondary:el("secondary").value||null,
+        tertiary:el("tertiary").value||null,preview:el("preview").value})});
+    setup(); el("notice").textContent="저장했습니다."; error("");
+  } catch (err) { el("notice").textContent=""; error(err.message); }
+  finally {el("apply").disabled=false;}
+};
+el("rescan").onclick=async ()=>{
+  el("apply").disabled=el("rescan").disabled=true;
+  el("notice").textContent="연결된 USB 웹캠을 확인하고 있습니다…";
+  try {
+    config=await request("/api/cameras/rescan",{method:"POST",signal:AbortSignal.timeout(180000)});
+    setup(); el("notice").textContent="웹캠 목록을 갱신했습니다."; error("");
+  } catch(err) { el("notice").textContent=""; error(err.message); }
+  finally {el("apply").disabled=el("rescan").disabled=false;}
+};
+function render(data) {
+  el("voteRule").hidden=!(data.seat_voting && data.cameras.length>=2);
+  const shown=data.preview==="primary" ? data.cameras.slice(0,1) : data.cameras;
+  const key=JSON.stringify(shown.map(c=>[c.slot,c.id,info(c.id)?.index,c.live]));
+  if(key!==feedKey) {
+    feedKey=key;
+    const feeds=shown.map(c=>{
+      const card=node("div",undefined,"camera"), meta=info(c.id);
+      card.append(node("h2","카메라 "+c.slot+" · "+(meta?.name ?? "연결 끊김"),"row"));
+      if(meta && c.live) {
+        const frame=node("iframe");
+        frame.title="카메라 "+c.slot+" 실시간 영상";
+        frame.src=base+"/camera/"+encodeURIComponent(c.id)+"/live?preview=1";
+        if(meta.size) frame.style.aspectRatio=meta.size.join(" / ");
+        card.append(frame);
+      } else card.append(node("p","카메라 영상을 기다리고 있습니다.","panel"));
+      return card;
+    });
+    el("feeds").replaceChildren(...feeds);
+  }
+  el("connections").replaceChildren(...data.cameras.map(c=>node("small","카메라 "+c.slot+" · "+(c.live?"LIVE":"연결 대기"),c.live?"online":"UNKNOWN")));
+  const tracking=el("tracking");
+  tracking.hidden=!(data.cameras.length>=2 && data.cameras.some(c=>"global_ids" in c));
+  if (!tracking.hidden) {
+    const live=data.cameras.filter(c=>c.live);
+    const sightings=new Map();
+    for (const cam of live) {
+      for (const id of new Set(Object.values(cam.global_ids || {}))) {
+        if (!sightings.has(id)) sightings.set(id,[]);
+        sightings.get(id).push(cam.slot);
+      }
+    }
+    const common=[...sightings].filter(([,views])=>views.length>=2).sort(([a],[b])=>a-b);
+    tracking.textContent=live.length<2 ? "공통 추적 · 카메라 2대 이상 연결 대기" :
+      common.length ? "공통 추적 · "+common.map(([id,views])=>"G"+id+" ("+views.join("·")+")").join(", ") :
+      "공통 추적 대기 · LOCAL은 카메라별 번호입니다";
+  }
+  const cards=data.tables.map(t=>{
+    const card=node("article"); card.append(node("strong",t.name));
+    if(t.seats.length>1 || t.seats[0]!==t.name) card.append(node("small",t.seats.join(" · ")));
+    card.append(node("span",({OCCUPIED:"OCCUPIED · 점유",AVAILABLE:"AVAILABLE · 빈자리",UNKNOWN:"판단 보류"})[t.status],"badge "+t.status));
+    if(t.votes && data.cameras.length>=2) {
+      const labels={OCCUPIED:"점유",AVAILABLE:"빈자리",UNKNOWN:"판단 보류",OFFLINE:"연결 끊김",
+        UNMAPPED:"좌석 미등록",UNCALIBRATED:"기준 사진 필요",PENDING_OCCUPIED:"점유 확인 중",PENDING_AVAILABLE:"빈자리 확인 중"};
+      for (const vote of t.votes) {
+        const prefix=t.votes.length>1 ? vote.seat+" · " : "";
+        card.append(node("small",prefix+"점유 "+vote.occupied+"표 · 빈자리 "+vote.available+"표"));
+        card.append(node("small",Object.entries(vote.cameras).map(([slot,state])=>slot+" "+(labels[state] ?? "판단 보류")).join(" / ")));
+      }
+    }
+    if(t.cleanable) card.append(node("span","청소 가능","clean"));
+    else if(t.remaining!==null) {
+      const seconds=t.remaining, clock=Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0");
+      card.append(node("small",(t.status==="UNKNOWN"?"일시정지 · ":"청소 가능까지 ")+clock));
+    }
+    return card;
+  });
+  el("cards").replaceChildren(...cards); el("count").textContent="("+cards.length+")";
+  el("noTables").textContent=cards.length?"":data.cameras.length<2?"Table Setup에서 좌석을 등록하세요.":
+    data.seat_voting?"카메라 2대 이상에 같은 이름으로 좌석을 등록하세요.":"선택한 모든 카메라에 같은 이름으로 등록한 좌석이 아직 없습니다.";
+}
+function methodTabs() {
+  // Project mode only: next to Table Setup there is the Lab calibration page.
+  if (!config.seat_voting || el("setupLink").dataset.tabs) return;
+  el("setupLink").dataset.tabs="1";
+  const a=node("a","Lab 보정");
+  a.href=base+"/setup/lab";
+  a.target="_top";
+  el("setupLink").parentElement.append(a);
+}
+async function start() {
+  try {
+    config=await request("/api/cameras");
+    methodTabs();
+    if(setupPage) setup();
+    else render(await request("/api/monitor"));
+    error("");
+  } catch(err) {
+    error("서버 연결을 확인하세요. "+err.message);
+    if(!setupPage) {el("cards").replaceChildren();el("connections").replaceChildren();el("count").textContent="";el("noTables").textContent="상태 수신 대기";el("tracking").hidden=true;}
+  }
+  if(!setupPage) setTimeout(start,500);
+}
+start();
+</script></body></html>

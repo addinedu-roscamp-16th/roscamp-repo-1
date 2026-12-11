@@ -8,9 +8,7 @@ string task_id
 #   Master Controller 가 cook_cell:=true 로 떴을 때만 받고, 구간별로 두
 #   팔의 하위 작업(아래 job)으로 풀어 동시에 보냄
 string arm_id
-# [수정 2026-11-20] HOME 추가: 서빙 팔 실물 구동부(serving_arm_driver)만 받음.
-# 팔을 rest 자세로 보냄. 관제는 아직 보내지 않음
-# [수정 2026-11-26] 작업 이름 통일(사용자 결정, 위 11-20 의 HOME 뜻이 바뀜):
+# [수정 2026-11-26] 작업 이름 통일(사용자 결정):
 #   HOME = 0도 home 자세 [0,0,0,0,0,0](충전소 대기, LOAD·UNLOAD 시작 전),
 #   REST = 주행용 접은 자세(rest). 둘 다 serving_arm_driver 만 받고, 관제는
 #   보내지 않음. mobile_controller(serving_arm:=real)가 주행 전 REST, 자기
@@ -21,8 +19,7 @@ string arm_id
 #   하위 작업(Master → cook_arm_a/b): WOK_HOLD POUR STIR_FRY(웍 팔)
 #     STIR_ASSIST FETCH_BOWL(접시) PLACE_HANDOFF(반대편 팔)
 #   셀 모드에서 cook_arm_b 의 STIR_FRY 는 wok_toss 웍질 궤적(기본
-#   two_pose, 두 자세 0.6초 왕복)의 키프레임으로 보냄([수정 2026-12-01] 작업
-# 지시 24 C: 주석 정정)
+#   two_pose, 두 자세 0.6초 왕복)의 키프레임으로 보냄
 # [수정 2026-12-04] 정정 3(정정 1 의 셀 STIR_FRY 묶음 폐기): 관제의 볶음밥
 #   셀 공정은 cook_arm_b STIR_FRY(웍질 1) → 셀 STIR_ASSIST(젓기) →
 #   cook_arm_b STIR_FRY(웍질 2) → 셀 PLATE → 셀 PLACE_HANDOFF. 셀
@@ -30,11 +27,18 @@ string arm_id
 #   STIR_ASSIST(잡기·젓기)와 웍 팔 WOK_HOLD 를 겹쳐 보냄
 # [수정 2026-12-05] 작업 지시 35 C: RECOVER(조리 팔, 관제 ARM_RECOVER). 자세 파일의 작업이 아니라
 #   구동부가 지금 자세에서 base 로 속도 20 곧게 감(그리퍼가 있으면 먼저 엶, 제한 30초). 취소·정지 목록·FMS_LOST 로 멈춤
+# [수정 2026-12-10] 젯코봇 도구 동작(주석만): Master 가 config/cell_motions.yaml
+#   에 적힌 셀 작업(arm_id cook_cell)을 도구 동작 파일로 실행함
+#   (frybot_arm/tool_motion.py). COOK_FRIED_RICE = 볶음밥 22(자세 50개,
+#   100.5초, 두 팔), COOK_FRIED_CHICKEN = 후라이드 치킨 튀기기(팔 A, 자세
+#   15개, 29.5초), 볶음밥 조각 10개(PICK_PLATE 등). 자세마다 구간 하나로 그
+#   팔에만 보내고, 하위 작업 params_json 의 play = "steps"(실물도 자세 하나를
+#   send_angles 1번으로 보내 닿을 때까지 기다림)
 string job             # HOME REST LOAD UNLOAD COLLECT_DISHES RETURN_DISHES LOAD_BASKET DROP_IN_FRYER LIFT_DRAIN PLATE PLACE_HANDOFF TO_WOK ADD_SAUCE ADD_INGREDIENTS STIR_FRY STIR_ASSIST FETCH_BOWL POUR WOK_HOLD RECOVER
 # duration: 관제가 계획한 작업 시간(초). 대역(serving_arm_sim,
 #   arm_controller)은 이 시간(최소 0.2초) 동안 진행함. serving_arm_driver
 #   는 쓰지 않고, cook_arm_driver 는 hold·repeat 작업에만 씀. 키프레임
-#   재생도 쓰지 않음([수정 2026-12-01] 작업 지시 24 C: 주석 정정)
+#   재생도 쓰지 않음
 float32 duration
 # params_json: one JSON object. Keys in use:
 #   serving arm (AMR): {"table_id": int, "menu": str}
@@ -47,6 +51,9 @@ float32 duration
 #   재생하고 취소를 받음(없으면 예전 동작). cook_arm_driver(실물)는
 #   keyframes 를 무시하고 phase 만 읽음([수정 2026-12-01] 작업 지시 24 C: 주석
 # 정정)
+# [수정 2026-12-02] 셀 동작 하위 작업은 {"play": "trajectory", "speed": int}
+#   도 실음. 이때는 cook_arm_driver(실물)도 keyframes 를 그대로 재생함
+#   (첫 자세로 이동 후 30Hz 전송)
 # Unknown keys must be ignored.
 string params_json
 ---
@@ -55,13 +62,15 @@ bool success
 # [수정 2026-11-20] 실제로 나오는 값으로 맞춤(주석만)
 #   OK
 #   CANCELED     관제가 목표를 취소함(ESTOP·PAUSE 의 cancel_arm 포함)
-#   E_STOP       생존 신호의 비상 정지 목록에 들어 멈춤(서빙 팔)
+# E_STOP·FMS_LOST 는 서빙 팔·조리 팔 구동부와 Master Controller 가 냄
+#   E_STOP       생존 신호의 비상 정지 목록에 들어 멈춤
+#   FMS_LOST     관제 생존 신호가 fms_timeout 넘게 끊겨 멈춤
 #   ARM_OFFLINE  팔 구동부를 찾지 못함·응답 없음·작업 중 끊김
 #   REJECTED     팔 구동부(또는 Master Controller)가 목표를 받지 않음
 #   NO_POSE      작업 자세가 정해지지 않음(serving_arm_driver,
 #                cook_arm_driver)
 #   ARM_TIMEOUT  제시간에 자세에 닿지 못함(serving_arm_driver,
-#                cook_arm_driver). [수정 2026-12-01] 작업 지시 24 C: 주석 정정
+#                cook_arm_driver)
 #   ARM_FAIL     [수정 2026-12-01] 셀 작업의 하위 작업이 사유 없이 실패
 #   셀 작업(cook_cell)은 한 팔이 없거나 끊기면 ARM_OFFLINE, 하위 작업이
 #   실패·취소되면 그 사유로 끝나고 다른 팔의 하위 작업은 취소됨
@@ -74,5 +83,4 @@ string phase
 # progress: 진행률 0..1. 대역은 경과 시간 / duration,
 #   serving_arm_driver 는 지난 자세 수 / 전체 자세 수, cook_arm_driver 는
 #   지난 단계 수 / 전체 단계 수, 셀 작업은 구간 시간으로 가중한 진행률
-#   ([수정 2026-12-01] 작업 지시 24 C: 주석 정정)
 float32 progress

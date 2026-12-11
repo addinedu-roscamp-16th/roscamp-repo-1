@@ -3,6 +3,7 @@
   ros2 run frybot_arm cell_demo                       # 기본 순서
   ros2 run frybot_arm cell_demo --record DIR          # 관절값·상태 기록
   ros2 run frybot_arm cell_demo --jobs cook_cell:STIR_ASSIST
+  ros2 run frybot_arm cell_demo --jobs cook_cell:COOK_FRIED_RICE   # 볶음밥 셀 동작
 
 기본 순서([수정 2026-12-04] 정정 3: 관제의 볶음밥 셀 공정과 같음):
   STIR_FRY(cook_arm_b, 웍질 1) → STIR_ASSIST(cook_cell, 젓기, Master 시간표)

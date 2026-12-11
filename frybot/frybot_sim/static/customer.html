@@ -9,7 +9,7 @@
  <label class="row" style="margin-top:10px"><input type="checkbox" id="auto"> 자동 손님 (착석하면 임의 메뉴 주문, 다 먹으면 퇴장)</label></div>
 <div class="card"><h2>② 손님별 행동</h2><div id="visits" class="mute">아직 손님이 없습니다.</div></div></div>
 <div><div class="card"><canvas id="cv" width="900"></canvas></div><div class="card"><h2>테이블</h2><div class="row" id="tables"></div></div></div></div></main>
-<!-- 지도는 ui.js 의 drawStore 로 그림(D-18) -->
+<!-- 지도는 ui.js 의 drawStore 로 그림(2026-11-20 map.js 의 drawMap 을 지우고 합침) -->
 <script>document.write(`<script src="http://${location.hostname}:8080/static/map.js"><\/script><script src="http://${location.hostname}:8080/static/ui.js"><\/script>`)</script><script>
 // 관리자 화면 링크, 도면(L)·메뉴, 손님별 담은 수량·자동 손님 진행 기록
 adm.href=`http://${location.hostname}:8080/admin`;let L=null,MENU={};const qty={},autoDone={},eatAt={};

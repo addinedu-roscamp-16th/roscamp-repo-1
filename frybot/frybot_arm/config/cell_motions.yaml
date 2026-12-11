@@ -1,0 +1,109 @@
+# 셀 작업(arm_id = cook_cell) → 두 팔 협동 동작 파일 (2026-12-02)
+#
+# Master Controller 가 여기 적힌 셀 작업을 받으면 동작 파일의 두 팔 궤적을
+# 구간 두 개로 보냅니다: approach(두 팔이 첫 자세로) → play(동시에 출발).
+# 설명: frybot_arm/tool_motion.py
+#
+# file : 이 파일 기준 경로. 젯코봇 도구(tools/jetcobot_tool)의 협동 동작
+#        (한 파일에 robot1·robot2 궤적이 함께 있음)
+# arms : 동작 파일의 자리 → 조리 팔 id
+#        robot1 = 로봇1 (jetcobot_aa85, 주걱 팔) → cook_arm_a
+#        robot2 = 로봇2 (jetcobot_aab4, 웍 팔)   → cook_arm_b
+# speed: pymycobot 속도(1~100). 없으면 동작 파일의 play_hint.speed
+# mode : [수정 2026-12-09] steps(자세 단위: 자세마다 send_angles 1번, 닿으면
+#        다음) 또는 trajectory(0.05초 점을 30Hz 로). 없으면 동작 파일에 자세
+#        목록(pose_steps)이 있을 때 steps
+
+# [수정 2026-12-10] 모든 작업의 기본 속도(pymycobot 1~100). 작업마다 speed 를 적으면 그 값.
+# 젯코봇 도구 「로봇 속도」 기본값과 같게 30 (동작 파일 play_hint.speed 50 은 빨라서)
+speed: 30
+
+jobs:
+  # 볶음밥 조리.
+  # [수정 2026-12-09] 동작 5(웍질 2 → 젓기 1 → 웍질 2, 54.2초, 점 30Hz)에서
+  # 젯코봇 도구 볶음밥 20(132.0초, 자세 65개 = 자세 48 + 그리퍼 17)로 바꿈.
+  # [수정 2026-12-10] 볶음밥 22(100.5초, 자세 50개 = 자세 37 + 그리퍼 13)로 바꿈.
+  # 볶음밥 20에서 '튀김기 접시에 넣기'를 뺀 것(그건 후라이드 치킨 튀기기로 따로).
+  # 자세 목록이 있어 자세 단위(mode steps)로 재생. 예전 파일
+  # motions/fried_rice_back_cook.json 은 남겨 둠(쓰지 않음)
+  COOK_FRIED_RICE:
+    file: motions/fried_rice_22.json
+    arms:
+      robot1: cook_arm_a
+      robot2: cook_arm_b
+
+  # [수정 2026-12-10] 후라이드 치킨 튀기기(한 팔: 로봇1 aa85).
+  # 젯코봇 도구 후라이드_튀기기(29.5초, 자세 15개 = 자세 11 + 그리퍼 4):
+  # 튀김기 접시에 넣기. 자세 단위(mode steps)로 재생
+  COOK_FRIED_CHICKEN:
+    file: motions/fried_chicken.json
+    arms:
+      robot1: cook_arm_a
+
+  # [수정 2026-12-10] 볶음밥 안의 조각(셀 작업 하나씩). 동작 파일은 COOK_FRIED_RICE 와
+  # 같은 fried_rice_22.json, group 에 적은 그룹(젯코봇 도구 자세 목록의 그룹)의 자세만
+  # 자세 단위로 재생. 볶음밥 파일을 바꾸면 조각도 같이 바뀜.
+  # 주의: 조각만 실행할 때는 로봇이 그 조각을 시작할 수 있는 상태여야 함
+  # (예: SERVE_RICE_2 는 뒤집개를 든 상태). 부르는 순서는 보내는 쪽이 맞춤.
+  # [수정 2026-12-10] '볶음밥 담아주기'(SERVE_RICE)는 조각에서 뺌, SERVE_RICE_2 만 씀
+  # (COOK_FRIED_RICE 전체에는 그대로 들어 있음)
+  CELL_HOME:                    # 초기자세
+    file: motions/fried_rice_22.json
+    group: 초기자세
+    arms:
+      robot1: cook_arm_a
+      robot2: cook_arm_b
+  PICK_PLATE:                    # 접시 잡기
+    file: motions/fried_rice_22.json
+    group: 접시 잡기
+    arms:
+      robot1: cook_arm_a
+      robot2: cook_arm_b
+  PLACE_PLATE:                    # 접시 놓기
+    file: motions/fried_rice_22.json
+    group: 접시 놓기
+    arms:
+      robot1: cook_arm_a
+      robot2: cook_arm_b
+  PICK_TURNER:                    # 뒤집개 잡기
+    file: motions/fried_rice_22.json
+    group: 뒤집개 잡기
+    arms:
+      robot1: cook_arm_a
+      robot2: cook_arm_b
+  WOK_TO_PLATE:                    # 웍->접시에 담기
+    file: motions/fried_rice_22.json
+    group: 웍->접시에 담기
+    arms:
+      robot1: cook_arm_a
+      robot2: cook_arm_b
+  SERVE_RICE_2:                    # 볶음밥 담아주기2
+    file: motions/fried_rice_22.json
+    group: 볶음밥 담아주기2
+    arms:
+      robot1: cook_arm_a
+      robot2: cook_arm_b
+  PLACE_TURNER:                    # 뒤집개 놓기
+    file: motions/fried_rice_22.json
+    group: 뒤집개 놓기
+    arms:
+      robot1: cook_arm_a
+      robot2: cook_arm_b
+  WOK_RETURN:                    # 웍 제자리로 돌아오기
+    file: motions/fried_rice_22.json
+    group: 웍 제자리로 돌아오기
+    arms:
+      robot1: cook_arm_a
+      robot2: cook_arm_b
+  MOVE_FOOD_PLATE:                    # 음식담긴 접시 잡고 놓기
+    file: motions/fried_rice_22.json
+    group: 음식담긴 접시 잡고 놓기
+    arms:
+      robot1: cook_arm_a
+      robot2: cook_arm_b
+  CELL_RETURN:                    # 제자리로 돌아가기
+    file: motions/fried_rice_22.json
+    group: 제자리로 돌아가기
+    arms:
+      robot1: cook_arm_a
+      robot2: cook_arm_b

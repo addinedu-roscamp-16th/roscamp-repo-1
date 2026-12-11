@@ -79,8 +79,6 @@ arms:
       STIR_FRY@toss2:
         motion: fried_rice_9
         windows: [[43.6, 48.6], [58.7, 63.9]]
-      # [수정 2026-12-04] 정정 3: STIR_FRY@toss2_full(정정 1 의 셀 STIR_FRY
-      # 묶음 전용 웍질 2) 삭제. 묶음을 폐기해 쓰는 곳이 없음
       # 오른팔이 젓는 동안·접시를 가져오는 동안 정지(시간만 유지)
       WOK_HOLD:
         hold: true
@@ -143,6 +141,5 @@ arms:
         - [45, 0, 0, 0, 0, 0]
         - {gripper: open}
         - [0, 0, 0, 0, 0, 0]
-      # [수정 2026-12-01] 작업 지시 24 arm A-9 삭제: 빈 작업 5개(LOAD_BASKET,
-      # DROP_IN_FRYER, LIFT_DRAIN, PLATE, ADD_INGREDIENTS). 없는 작업도 빈
-      # 작업과 같이 NO_POSE 로 실패함(튀김·양념치킨 공정은 실물 미지원)
+      # LOAD_BASKET, DROP_IN_FRYER, LIFT_DRAIN, PLATE, ADD_INGREDIENTS 는
+      # 작업이 없어 NO_POSE 로 실패함(튀김·양념치킨 공정은 실물 미지원)

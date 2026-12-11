@@ -7,7 +7,7 @@ ROS 없이 동작합니다.
 셀 좌표계(휴머노이드형, 기획 3.4절): 원점은 두 밑동의 가운데 밑동
 바닥면, +x 정면, +y 왼쪽(웍 팔), +z 위(단위 m). 웍 팔의 웍질은 화구
 위치·손잡이 방향에서 팀 크랭크 공식으로 만듦(wok_toss.py. 기본 two_pose
-는 크랭크의 두 자세만 씀, [수정 2026-12-01] 작업 지시 24 C: 주석 정정).
+는 크랭크의 두 자세만 씀).
 """
 # [수정 2026-12-01] 새 파일: 양팔 조리 셀 1단계(시뮬)의 배치·간섭 계산
 
@@ -76,8 +76,6 @@ def _yaw_tf(x: float, y: float, yaw_deg: float) -> np.ndarray:
     return tf
 
 
-# [수정 2026-12-01] 작업 지시 24 arm A-1 삭제: 스칼라판 seg_seg_dist(호출 0건,
-# 간섭 계산은 seg_seg_dist_many 만 씀)
 def seg_seg_dist_many(p0, p1, q0, q1) -> np.ndarray:
     """선분 p0-p1 과 q0-q1 사이 최소 거리(배열, 브로드캐스트, 마지막 축 xyz).
 
@@ -280,10 +278,6 @@ class CookCell:
             dict: burner(화구 윗면 중심), plate_stack·handoff(접시 바닥
             중심), stand(거치대의 그리퍼 끝), wait(오른팔 대기 플랜지).
         """
-        # [수정 2026-12-01] 작업 지시 24 arm A-6 삭제:
-        # wok_rim·pour_plate·pour_dir 키와
-        # 그 계산(읽는 곳이 choreography 의 쓰기만 하는 속성뿐. 담는 위치는
-        # Choreographer._choose_pour 가 다시 계산함)
         tz = self.cfg['table_z_m']
         b, pl = self.cfg['burner'], self.cfg['places']
         bxy = self.layout['burner']

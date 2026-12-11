@@ -23,7 +23,8 @@ import cv2
 import numpy as np
 import yaml
 
-# 거리장 격자(m). 지도 셀(5 cm)을 5배로 나눠 벽 표면 위치를 1 cm 로 다룸
+# 거리장 격자(m). 지도 셀을 res / _FINE 배로 나눠 벽 표면 위치를 1 cm 로
+# 다룸(5 cm 지도면 5배, v06b·v07 같은 1 cm 지도면 그대로)
 _FINE = 0.01
 
 
@@ -446,7 +447,7 @@ class ScanMatcher:
             yaw: AMCL 방향.
             check_score: 이 점수(m) 이하면 맞다고 보고 탐색하지 않음.
             max_score: 새 자세가 이보다 나쁘면 보정하지 않음.
-            improve: 새 자세가 이만큼(m) 넘게 좋아야 보정.
+            improve: 새 자세가 이만큼(m) 이상 좋아야 보정.
             ratio: 새 점수가 지금 점수의 이 배 이하여야 보정(뚜렷함).
 
         Returns:

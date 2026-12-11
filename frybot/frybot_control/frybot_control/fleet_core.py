@@ -61,6 +61,10 @@ COOK_ARM_IDS = {'A': 'cook_arm_a', 'B': 'cook_arm_b', 'CELL': 'cook_cell'}
 # 0 이라 하한만 적용
 COOK_ARM_TIMEOUT_MIN = 120.0
 COOK_ARM_TIMEOUT_FACTOR = 3.0
+# [수정 2026-12-10] False: 볶음밥 셀 공정을 젯코봇 도구 동작 COOK_FRIED_RICE
+#   하나로 보냄. True: 예전 5단계(STIR_FRY → STIR_ASSIST → STIR_FRY →
+#   PLATE → PLACE_HANDOFF)
+COOK_FRIED_RICE_STEPS = False
 # [수정 2026-12-01] 작업 지시 24 F1: COOK 취소 때 조리 팔 취소 결과를
 # 기다리는 시간(초). 이보다 늦으면 결과 없이 팔을 놓음(Master·구동부 없음)
 COOK_CANCEL_WAIT = 10.0
@@ -113,14 +117,11 @@ class FleetIO:
     # 로봇의 경로 실행을 취소
     def cancel_route(self, robot_id): ...
     # 팔 작업 취소(일시 중단·비상 정지 때 서빙 팔, COOK 취소·시간 초과 때
-    # 조리 팔. [수정 2026-12-01] 작업 지시 24 C: 주석 정정)
+    # 조리 팔)
     def cancel_arm(self, arm_id): ...
-    # 팔 작업 요청. arm_id: 로봇 id(서빙 팔) 또는 cook_arm_a/b·cook_cell
-    # ([수정 2026-12-01] 작업 지시 24 C: 주석 정정),
+    # 팔 작업 요청. arm_id: 로봇 id(서빙 팔) 또는 cook_arm_a/b·cook_cell,
     # duration: 예상 시간(초), params: params_json 으로 갈 dict
     def arm_job(self, arm_id, task_id, job, duration, params): ...
-    # [수정 2026-11-25] I/F 정의서 v0.2 이름: TaskEvent -> TaskProgress
-    # [수정 2026-11-26] I/F v0.3 최종 판 이름: TaskProgress -> TaskEvent
     # 임무 상태 변화(TaskEvent)를 central_control 로
     def task_event(self, ev: dict): ...
     # 실행 로그 한 줄(/frybot/event_log)
@@ -494,10 +495,6 @@ class FleetCore:
                 self._start_move(r, r.goal, r.mode, replan=True)
 
     # ------------------------------------------------------------------ task intake
-    # [수정 2026-11-25] I/F 정의서 v0.2 이름: /fms/submit_task ->
-    # /frybot/tasks/submit
-    # [수정 2026-11-26] I/F v0.3 최종 판 이름(docstring):
-    # /frybot/tasks/submit -> /fms/submit_task
     def submit_task(self, type, visit_id=0, order_id=0, item_id=0, table_id=0, menu='', priority=0):
         """새 임무를 접수한다(central_control 의 /fms/submit_task).
 
@@ -762,9 +759,6 @@ class FleetCore:
     # 노드로 되돌리는 이동은 받음. 통신·위치·팔 오류는 받지 않음
     # [수정 2026-11-27] T-65: 목적지(dest)가 자기 홈이면 배터리 하한 아래여도
     # 받음(홈 = 충전소). 다른 노드로 가는 이동은 그대로 거절
-    # [수정 2026-12-01] 작업 지시 24 control A-03 삭제: dest 인자와 배터리
-    # 조건(호출처는 가상 매장 GO_HOME 한 곳이고 늘 dest=r.home 이라 배터리
-    # 조건이 항상 참이었음. 실측 지도 이동 명령은 _unmovable_reason 이 봄)
     def _movable(self, r: Robot) -> bool:
         """관리자의 홈 복귀 명령(가상 매장)을 받을 수 있는 로봇인지.
 
@@ -936,8 +930,7 @@ class FleetCore:
                         # 지도에서 아무것도 하지 않아 옛 임무의 첫 지점까지
                         # 가서 섰음)
                         # [수정 2026-12-01] 작업 지시 24 control B-01: 실측
-                        # 지도·
-                        # 가상 매장 루프 둘을 if/else 하나로(동작 같음)
+                        # 지도·가상 매장 루프 둘을 if/else 하나로(동작 같음)
                         if self.graph.map_id:
                             for o, tid in released:
                                 if o.task is None:
@@ -1214,9 +1207,6 @@ class FleetCore:
         r.returning = True
         self._start_move(r, goal, 'NORMAL')
 
-    # [수정 2026-11-25] I/F 정의서 v0.2 이름: TaskEvent -> TaskProgress
-    # [수정 2026-11-26] I/F v0.3 최종 판 이름(docstring):
-    # TaskProgress -> TaskEvent
     def _event(self, t, state, reason=''):
         """임무 상태 이벤트(TaskEvent)를 낸다. reason 이 비면 t.reason."""
         self.io.task_event(dict(task_id=t.id, task_type=t.type, state=state, robot_id=t.robot_id, visit_id=t.visit_id,
@@ -1747,13 +1737,14 @@ class FleetCore:
         r 이 막다른 노드 D(이웃 하나)나 그 진입 구역(D, 진입 노드 E, E 의
         이웃)에 서서 나갈 길이 없을 때, 같은 구역에 서서 D 로 가려고
         기다리는 임무 로봇을 구역 밖으로 물러나게 한다. 물러날 자리는 r 이
-        goal 로 가는 최단 길을 비우는 곳을 먼저 고른다(한 칸만 물러나 그
-        길 위에 서면 둘이 번갈아 비키기를 되풀이함, 경량 시뮬 실행 25).
-        r 은 임무 없는 로봇이라 길은 r 의 홈까지로 본다.
+        홈(r.home)으로 가는 최단 길을 비우는 곳을 먼저 고른다(한 칸만
+        물러나 그 길 위에 서면 둘이 번갈아 비키기를 되풀이함, 경량 시뮬 실행
+        25). goal 인자는 반복문 안에서 덮어써져 쓰이지 않고, 길은 항상
+        r.home 기준.
 
         Args:
             r: 나가지 못한 로봇.
-            goal: r 이 가려는 노드.
+            goal: r 이 가려는 노드(쓰이지 않음, 위 참고).
 
         Returns:
             물러나기 시작한 로봇이 있으면 True.
@@ -1918,8 +1909,6 @@ class FleetCore:
         return PlanRequest(o.id, o.heading or o.node, goal, t0, speed,
                            goal_hold=hold, overhead=ov)
 
-    # [수정 2026-12-01] 작업 지시 24 control A-04 삭제: goal, mode 인자(본문에서
-    # 안 씀)
     def _plan_joint(self, r, req):
         """Joint planners (CCBS): plan `r` together with every other robot that is on its way somewhere."""
         others = [o for o in self.robots.values() if o.id != r.id and not o.estop and (o.route or o.pending_goal)]
@@ -2390,8 +2379,7 @@ class FleetCore:
             success: 성공 여부.
             reason: 실패 이유(NAV2_FAILED, NO_PROGRESS, PREEMPTED 등).
             reached: 마지막으로 도착한 경로 칸(쓰지 않음. R16-02 미해결:
-                진행 피드백이 유실되면 실제보다 뒤인 채로 재계획, [수정
-                2026-12-01] 작업 지시 24 C: 주석 정정).
+                진행 피드백이 유실되면 실제보다 뒤인 채로 재계획).
         """
         r = self.robots.get(rid)
         if not r or plan_version != r.plan_version:
@@ -2482,7 +2470,7 @@ class FleetCore:
 
         Args:
             arm_id: 서빙 팔이면 로봇 id, 조리 팔이면 cook_arm_a/b, 양팔 셀
-                작업이면 cook_cell([수정 2026-12-01] 작업 지시 24 C: 주석 정정).
+                작업이면 cook_cell.
             task_id: 작업의 임무 id.
             success: 성공 여부.
             reason: 실패 이유(ARM_OFFLINE, REJECTED 등).
@@ -3028,19 +3016,15 @@ class FleetCore:
         return out
 
     # ------------------------------------------------------------------ operator commands
-    # [수정 2026-11-25] I/F 정의서 v0.2 이름: /fms/command ->
-    # /frybot/tasks/control
-    # [수정 2026-11-26] I/F v0.3 최종 판 이름(docstring):
-    # /frybot/tasks/control -> /fms/command
     def command(self, cmd, target, arg=''):
         """관리자·관제 명령을 처리한다(/fms/command).
 
         Args:
             cmd: GO_HOME, MOVE_TO_VERTEX, SET_SCHEDULER, SET_PLANNER, PAUSE,
                 ESTOP, SET_STANDBY, RESUME, RETRY_TASK, REASSIGN, CANCEL_TASK,
-                SET_GUIDE_TABLE. ESTOP·RESUME 은 target ALL 이면 전체 비상
-                정지·재개(_all_stop). 전체 정지 중 개별 RESUME·RETRY_TASK 는
-                거절([수정 2026-12-05] 작업 지시 31: 목록 보충).
+                SET_GUIDE_TABLE, ARM_RECOVER. ESTOP·RESUME 은 target ALL
+                이면 전체 비상 정지·재개(_all_stop). 전체 정지 중 개별
+                RESUME·RETRY_TASK 는 거절.
             target: 로봇 id, 임무 id 또는 알고리즘 이름(명령에 따라).
             arg: 목적 노드, on/off, 사유 등.
 
@@ -3254,10 +3238,8 @@ class FleetCore:
         """메뉴의 조리 공정 목록을 만든다(시간은 cook_time_scale 로 나눔).
 
         공정: ('acq', 자원) 한꺼번에 잡기, ('rel', 자원) 놓기,
-        ('arm', 'A'|'B'|'CELL', 작업, 초)([수정 2026-12-01] 작업 지시 24 C:
-        주석 정정: CELL 추가), ('timer', 초,
-        이름), ('doneness',) 익힘
-        판정, ('ready', 받는 곳). 'SLOT:' 자원은 받는 곳 한 칸.
+        ('arm', 'A'|'B'|'CELL', 작업, 초), ('timer', 초, 이름), ('doneness',)
+        익힘 판정, ('ready', 받는 곳). 'SLOT:' 자원은 받는 곳 한 칸.
         """
         s = self.cook_scale
         fry = [('acq', {'ARM_A', 'FRYER'}), ('arm', 'A', 'LOAD_BASKET', 3.0), ('arm', 'A', 'DROP_IN_FRYER', 2.0),
@@ -3281,6 +3263,17 @@ class FleetCore:
         # 하나(I/F v0.3 29번). 웍질 1 → 젓기(셀, 두 팔 타이밍은 Master 시간표)
         # → 웍질 2 → 담기 → 내놓기. 오른팔 A 는 젓기·담기·내놓기 때만 잡아
         # 웍질 동안 다른 주문(튀김)이 씀(정정 1 의 셀 STIR_FRY 묶음은 폐기)
+        # [수정 2026-12-10] 볶음밥(셀 공정) = 젯코봇 도구 동작 「볶음밥 22」
+        #   통째 하나(셀 작업 COOK_FRIED_RICE, 두 팔·자세 50개, 도구 미리보기
+        #   약 100초). Master 가 config/cell_motions.yaml 로 풀어 자세마다 그
+        #   팔에 보냄. 두 팔·웍을 처음부터 끝까지 잡음. 계획 시간 100초는
+        #   팔 작업 시간 제한(3배 = 300초)에만 씀. 아래 5단계(정정 3)는 쓰지
+        #   않으며 COOK_FRIED_RICE_STEPS 를 True 로 두면 다시 씀
+        if menu == 'FRIED_RICE' and self.cook_cell and not COOK_FRIED_RICE_STEPS:
+            return [('acq', {'ARM_A', 'ARM_B', 'WOK', 'SLOT:WOK_PICKUP'}),
+                    ('arm', 'CELL', 'COOK_FRIED_RICE', 100.0),
+                    ('rel', {'ARM_A', 'ARM_B', 'WOK'}),
+                    ('ready', 'WOK_PICKUP')]
         if menu == 'FRIED_RICE' and self.cook_cell:
             half = 150.0 / s  # 웍질 한 번(대역 시간, Master 궤적이면 안 씀)
             return [('acq', {'ARM_B', 'WOK', 'SLOT:WOK_PICKUP'}),

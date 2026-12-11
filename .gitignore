@@ -223,3 +223,6 @@ __marimo__/
 /build/
 /install/
 /log/
+
+# FryBot 실행 기록·카메라 녹화(scripts/cam_record.py)
+/runs/

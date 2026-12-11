@@ -6,8 +6,9 @@
 없는 경량 시뮬(kinematic)에는 붙지 않음(sim_backend 와 같은 방식).
 
 흐름:
-  1. 위치가 잡힌 동안 5초마다(1 cm 넘게 움직였거나 60초 지났을 때)와 종료 때
-     자세를 ~/.frybot/last_pose/<map_id>/<robot_id>.json 에 저장.
+  1. 위치가 잡힌 동안 5초마다(1 cm 또는 방향 0.02 rad 이상 바뀌었거나 60초
+     지났을 때)와 종료 때 자세를 ~/.frybot/last_pose/<map_id>/<robot_id>.json
+     에 저장.
   2. 기동 때 initial_pose 를 받지 않았고 auto_localize 가 켜져 있으면, 첫 스캔과
      라이다 장착 자세(TF)를 받은 뒤 별도 스레드에서 한 번만 scan_match 로
      자세를 찾음(저장 자세를 후보로 검증 + 전체 지도 탐색). 그동안 상태
@@ -88,7 +89,6 @@ class AutoLocalizer:
         # Nav2 실패 처리에서 겹쳐 돌지 않게 함
         # [수정 2026-11-20] T-50: 위치 추정 감시·보정(서 있을 때만)
         self.matcher: ScanMatcher | None = None  # 지도 읽은 맞춤기(재사용)
-        self.offset: tuple[float, float, float] | None = None  # 라이다 자세
         self.odom_hist: list[tuple[float, tuple[float, float, float]]] = []
         self.fix_t = -1e9                  # 마지막 보정 시각(monotonic)
         self.check_t = 0.0  # 마지막 정기 점검 시각(monotonic)
@@ -215,7 +215,7 @@ class AutoLocalizer:
         pts = m.points(np.asarray(scan.ranges), scan.angle_min,
                        scan.angle_increment)
         saved = self.saved_pose()
-        self.matcher, self.offset = m, offset  # 감시에서 다시 씀
+        self.matcher = m  # 감시에서 다시 씀
         # [수정 2026-11-20] T-50: 저장 자세가 없으면 자기 홈 근처를 마지막
         # 기준으로(home_prior 켬일 때)
         # [수정 2026-11-23] T-55: 모호하면 저장 자세·홈보다 카메라를 먼저

@@ -321,8 +321,7 @@ def generate_launch_description():
             # [수정 2026-11-24] MT-4: 로봇별 바퀴 치수(m). 비우면 명목값
             ('wheel_radius', ''), ('wheel_separation', ''),
             # [수정 2026-11-24] MT-6: pinky_driver cmd_vel 감시 시간(s). 비우면
-            # 노드 기본값 0.3([수정 2026-12-01] 작업 지시 24 C: 주석 정정, MT-7
-            # 에서 0.5 -> 0.3)
+            # 노드 기본값 0.3(MT-7 에서 0.5 -> 0.3)
             ('cmd_vel_timeout', '')]
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in args] +
                              [OpaqueFunction(function=setup)])

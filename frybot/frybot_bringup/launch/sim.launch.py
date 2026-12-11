@@ -9,19 +9,19 @@ UIs:  http://localhost:8080 (reception / table / admin)   http://localhost:8090 
   map_id:=proto          가상 매장 도면(기본값): 매장·손님·조리 팔까지 전부
   map_id:=test_map_v001  실측 지도: 관제 + 가상 로봇 + 그 지도만. 가상 매장용
                          노드와 화면은 띄우지 않음. 노드 간 이동만 지원.
-                         지도에 store 키가 있으면(test_map_v06b) 매장
-                         노드도 띄움(store:=false 로 끔). [수정 2026-12-01]
-                         작업 지시 24 C: 주석 정정
+                         지도에 store 키가 있으면(test_map_v06b·v07) 매장
+                         노드도 띄움(store:=false 로 끔).
 
 경량 시뮬레이션 전체(관제, 웹, 가상 로봇, 매장·손님·조리 팔 대역, RViz)를
 한 번에 띄우는 런치. 로봇은 Nav2 없이 자세를 직접 움직임(drive:=kinematic).
 
 [수정 2026-12-05] 작업 지시 33: 실물 자리 점유 카메라 값으로 시험
   sim_occupancy:=false occupancy_camera:=true
-  대역 ai_server 의 TABLE_OCCUPANCY 를 끄고 관제 PC 의 자리 점유 카메라
-  판정(frybot_ai occupancy_cam, occupancy_device 기본 C920 by-id)을 보냄.
-  시뮬 손님은 카메라에 보이지 않음(착석 뒤 '사람 없음'으로 이용 종료될 수 있음)
-  occupancy_show:=true occupancy_show_geometry:=WxH+X+Y 면 판정 화면 창
+  [수정 2026-12-10] 작업 지시 43: 대역 ai_server 의 TABLE_OCCUPANCY 를 끄고
+  tools/occupancy_lab 판정을 송신기(frybot_ai occupancy_lab_sender,
+  occupancy_lab_url 기본 http://127.0.0.1:5174)로 보냄. occupancy_lab 은
+  따로 띄움(tools/occupancy_lab/run_lab.sh 2). 시뮬 손님은 카메라에 보이지
+  않음(착석 뒤 '사람 없음'으로 이용 종료될 수 있음)
 """
 # [수정 2026-12-05] 작업 지시 29 11.5 B-7a: RViz 임시 폴더를 런치 종료 때 삭제
 import atexit
@@ -32,7 +32,8 @@ import tempfile
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+# [수정 2026-12-10] 작업 지시 43: 자리 점유 안내 로그(LogInfo)
+from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration as LC
 from launch_ros.actions import Node
@@ -349,15 +350,14 @@ def measured_nodes(map_id, robots, g, st):
     # [수정 2026-12-01] 지도에 store(테이블·조리 팔)가 있고 store:=true(기본)
     # 면 매장 기능(접수·주문·조리·손님·AI 대역)을 함께 띄움. 실기기
     # (real.launch.py)는 기본 꺼짐이고 store:=true 면 store_ops 만 켬(대역
-    # 노드는 띄우지 않음, 작업 지시 21). [수정 2026-12-01] 작업 지시 24 C: 주석
-    # 정정
+    # 노드는 띄우지 않음, 작업 지시 21).
     store = store_json(map_id) if g('store') == 'true' else None
     ops = store is not None
     # 관제 PC 쪽 노드: 업무 상태·기록, 임무 배정·경로·허가, 웹, 지도
     nodes = [
         # Central Control: 식당 상태, 실행 기록(runs/<run_id>)
-        # [수정 2026-12-01] store_ops·qr_vacant_sec: 매장 시뮬 접수·주문
-        # [수정 2026-12-05] 작업 지시 28 10.6: qr_vacant_sec -> vacant_sec
+        # [수정 2026-12-01] store_ops·vacant_sec(12-05 작업 지시 28 10.6 에서
+        # qr_vacant_sec 를 바꾼 이름): 매장 시뮬 접수·주문
         Node(package='frybot_control', executable='central_control',
              output='screen',
              parameters=[{'run_id': g('run_id'),
@@ -508,8 +508,12 @@ def ai_server_node(g) -> Node:
 
 
 # [수정 2026-12-05] 작업 지시 33: 신규
+# [수정 2026-12-10] 작업 지시 43: occupancy_cam 대신 occupancy_lab 송신기
 def occupancy_camera_nodes(g) -> list:
-    """실물 자리 점유 카메라 판정·송신 노드(occupancy_camera:=true 일 때).
+    """자리 점유 송신 노드(occupancy_camera:=true 일 때).
+
+    tools/occupancy_lab(포트 5174)의 판정을 TABLE_OCCUPANCY 로 보낸다.
+    occupancy_lab 자체는 띄우지 않는다(자체 venv·브라우저 설정).
 
     Args:
         g: 런치 인자 이름을 받아 값을 돌려주는 함수.
@@ -519,14 +523,13 @@ def occupancy_camera_nodes(g) -> list:
     """
     if g('occupancy_camera') != 'true':
         return []
-    return [Node(package='frybot_ai', executable='occupancy_cam',
+    return [LogInfo(msg='자리 점유: tools/occupancy_lab/run_lab.sh 2 를 따로 '
+                        f"띄우세요(포트 5174, {g('occupancy_lab_url')})"),
+            Node(package='frybot_ai', executable='occupancy_lab_sender',
                  output='screen',
-                 arguments=['run', '--device', g('occupancy_device'),
+                 arguments=['--lab-url', g('occupancy_lab_url'),
                             '--central-url',
-                            'http://127.0.0.1:8100/ai/result',
-                            *(['--show', '--show-geometry',
-                               g('occupancy_show_geometry')]
-                              if g('occupancy_show') == 'true' else [])])]
+                            'http://127.0.0.1:8100/ai/result'])]
 
 
 def setup(context):
@@ -676,11 +679,11 @@ def generate_launch_description():
             ('occupancy_valid_sec', '5.0'), ('occupancy_extra', ''),
             # [수정 2026-12-05] 작업 지시 33: 대역 ai_server 의 자리 점유
             # 송신(기본 true = 예전과 같음), 실물 자리 점유 카메라 판정·송신
-            # (frybot_ai occupancy_cam, 기본 끔)과 장치
-            # occupancy_show: 판정 화면 창(녹화용, 크기·위치 WxH+X+Y)
+            # (기본 끔)
+            # [수정 2026-12-10] 작업 지시 43: 송신기는 occupancy_lab_sender,
+            # occupancy_lab 주소 인자. 장치·판정 화면 인자(occupancy_device·
+            # occupancy_show·occupancy_show_geometry)는 occupancy_cam 과
+            # 함께 지움
             ('sim_occupancy', 'true'), ('occupancy_camera', 'false'),
-            ('occupancy_show', 'false'),
-            ('occupancy_show_geometry', '960x540+0+0'),
-            ('occupancy_device', '/dev/v4l/by-id/'
-             'usb-046d_HD_Pro_Webcam_C920-video-index0')]
+            ('occupancy_lab_url', 'http://127.0.0.1:5174')]
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in args] + [OpaqueFunction(function=setup)])

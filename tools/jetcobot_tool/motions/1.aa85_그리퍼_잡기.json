@@ -1841,5 +1841,7 @@
     "nanosec": 0
    }
   }
- ]
+ ],
+ "scene": "kitchen_table_wok_v4",
+ "mount": "robot1"
 }

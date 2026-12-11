@@ -151,7 +151,7 @@ class ArucoDockDetector(Node):
             t = self.tf_buf.lookup_transform(self.base_frame, self.camera_frame, Time()).transform
         # [수정 2026-12-05] 작업 지시 29 Q-1: lookup_transform 은 TF 가 아직
         # 없으면 Lookup·Connectivity·ExtrapolationException(모두
-        # TransformException)을 냄. 다음 영상에서 다시 시도
+        # TransformException)을 냄. 1초 타이머(tf_timer)가 다시 시도
         except TransformException:
             return
         R = quat_matrix(t.rotation)

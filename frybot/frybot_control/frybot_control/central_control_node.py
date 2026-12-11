@@ -14,6 +14,7 @@ HTTP(:8100 POST)로 받아 DONENESS 는
 판정도 TABLE_OCCUPANCY 로 한다.
 """
 import json
+# [수정 2026-12-09] 주문 세션 값(관제 기동마다 새 값)
 from uuid import uuid4
 import os
 # [수정 2026-12-05] 작업 지시 29 11.2 C-7(T-94): DB 저장 거절 처리
@@ -32,31 +33,24 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from std_msgs.msg import String
 
-# [수정 2026-11-25] I/F 정의서 v0.2 이름: TaskEvent·CheckIn·PlaceOrder·EndUse·
-# AdminCommand·FleetCommand -> TaskProgress·RegisterVisit·SubmitOrder·
-# EndVisit·RequestAdminOperation·ControlTask
-# [수정 2026-11-26] I/F v0.3 최종 판 이름: TaskProgress -> TaskEvent
 from frybot_interfaces.msg import GuestTrack, TaskEvent
-# [수정 2026-11-26] I/F v0.3 최종 판 이름: ControlTask -> FleetCommand,
-# EndVisit -> EndUse, RegisterVisit -> CheckIn,
-# RequestAdminOperation -> AdminCommand, SubmitOrder -> PlaceOrder
+# [수정 2026-12-09] 주문 상태 조회(GetOrderState)
 from frybot_interfaces.srv import (AdminCommand, CheckIn, EndUse,
-                                   FleetCommand, GetOrderState, PlaceOrder, SubmitTask)
+                                   FleetCommand, GetOrderState, PlaceOrder,
+                                   SubmitTask)
 
 from .db import Store
 from .restaurant import Restaurant, RestaurantIO
 from .runlog import RunLogger
-from .map_catalog import active_map_id
 # [수정 2026-12-01] 실측 지도 매장 시뮬의 테이블 표
 from .layout import store_tables
 # [수정 2026-11-18] P1(D1): 지도 이름 없이 뜨지 않음
-from .map_catalog import require_map_id
+# [수정 2026-12-09] 작업 지시 38: 같은 모듈 import 두 줄을 합침
+from .map_catalog import active_map_id, require_map_id
 
 # README 의 EVENT QoS(reliable, volatile, 깊이 100). 임무 이벤트와
 # 실행 로그 구독에 씀
 QOS = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST)
-# [수정 2026-11-25] I/F 정의서 v0.2 이름: /fms/command -> /frybot/tasks/control
-# [수정 2026-11-26] I/F v0.3 최종 판 이름: /frybot/tasks/control -> /fms/command
 # 관리자 명령 중 Task Manager(/fms/command)로 그대로 넘기는 것.
 # 나머지(SET_TABLE, END_USE)는 Restaurant.admin 이 처리
 # [수정 2026-12-05] 착석 확인(편집장 요청): SEAT_CONFIRM 도 Restaurant.admin
@@ -120,64 +114,46 @@ class CentralControl(Node, RestaurantIO):
             occupancy_unknown_ok=p('occupancy_unknown_ok', True).value,
             occupancy_hold_sec=p('occupancy_hold_sec', 3.0).value)
         self.rest.now = time.time()
-        # 콜백 그룹. 서비스(g_srv)·클라이언트(g_cli)는 재진입이라
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름:
-        # /frybot/tasks/control -> /fms/command
-        # _admin 이 서비스 안에서 /fms/command 을 동기 호출할 수 있음.
+        # 콜백 그룹. 서비스(g_srv)·클라이언트(g_cli)는 재진입이라 _admin 이
+        # 서비스 안에서 /fms/command 을 동기 호출할 수 있음.
         # 구독·타이머(g_main)는 상호 배제라 서로 겹치지 않음
         g_srv, g_cli, g_main = ReentrantCallbackGroup(), ReentrantCallbackGroup(), MutuallyExclusiveCallbackGroup()
         # Task Manager 로 가는 클라이언트: 임무 접수, 관제 명령
-        # [수정 2026-11-25] I/F 정의서 v0.2 이름: 아래 서비스·토픽의 타입과
-        # 주소(/fms/submit_task·/fms/command·/frybot/check_in·place_order·
-        # end_use·admin·/fms/task_events·/frybot/state -> /frybot/tasks/·
-        # /frybot/central/ 아래 새 이름)
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름:
-        # /frybot/tasks/submit -> /fms/submit_task
         self.cli_submit = self.create_client(
             SubmitTask, '/fms/submit_task', callback_group=g_cli)
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름: ControlTask -> FleetCommand,
-        # /frybot/tasks/control -> /fms/command
         self.cli_fleet = self.create_client(
             FleetCommand, '/fms/command', callback_group=g_cli)
         # Web Service 가 부르는 서비스: 접수, 주문, 이용 종료, 관리자 명령
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름: RegisterVisit -> CheckIn,
-        # /frybot/central/register_visit -> /frybot/check_in
         self.create_service(
             CheckIn, '/frybot/check_in', self._check_in,
             callback_group=g_srv)
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름: SubmitOrder -> PlaceOrder,
-        # /frybot/central/submit_order -> /frybot/place_order
         self.create_service(
             PlaceOrder, '/frybot/place_order', self._place_order,
             callback_group=g_srv)
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름: EndVisit -> EndUse,
-        # /frybot/central/end_visit -> /frybot/end_use
         self.create_service(
             EndUse, '/frybot/end_use', self._end_use,
             callback_group=g_srv)
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름:
-        # RequestAdminOperation -> AdminCommand,
-        # /frybot/central/request_admin_operation -> /frybot/admin
         self.create_service(
             AdminCommand, '/frybot/admin',
             self._admin, callback_group=g_srv)
         # Task Manager 의 임무 이벤트와 실행 로그(JSON) 구독
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름: TaskProgress -> TaskEvent,
-        # /frybot/tasks/progress -> /fms/task_events
         self.create_subscription(
             TaskEvent, '/fms/task_events', self._task_event, QOS,
             callback_group=g_main)
         self.create_subscription(String, '/frybot/event_log', self._fleet_log, QOS, callback_group=g_main)
-        # 식당 상태 JSON(Web Service 가 화면에 씀)
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름:
-        # /frybot/central/view_state -> /frybot/state
+        # [수정 2026-12-09] 주문 중복 방지: 관제 기동마다 새 주문 세션,
+        # 주문 상태 조회 서비스
         self.order_session = str(uuid4())
-        self.create_service(GetOrderState, '/frybot/order_state', self._order_state)
+        self.create_service(GetOrderState, '/frybot/order_state',
+                            self._order_state)
+        # 식당 상태 JSON(Web Service 가 화면에 씀)
         self.pub_state = self.create_publisher(
             String, '/frybot/state', 10)
-        # Opt in for a single Pinky and its associated voice player.
+        # [수정 2026-12-09] voice_robot_id: 음성 안내를 켤 로봇 한 대(그
+        # 로봇의 음성 재생기). 비우면 /voice_event 를 내지 않음
         self.voice_robot_id = p('voice_robot_id', '').value
-        self.pub_voice = self.create_publisher(String, '/voice_event', 10) if self.voice_robot_id else None
+        self.pub_voice = (self.create_publisher(String, '/voice_event', 10)
+                          if self.voice_robot_id else None)
         # 익힘 판정(DONENESS) JSON. Task Manager 가 조리 판단에 씀
         self.pub_ai = self.create_publisher(String, '/ai/results', 50)
         # [수정 2026-11-17] UR-03: AI 서버의 손님 추적 결과를 AMR 에게 전달
@@ -196,8 +172,7 @@ class CentralControl(Node, RestaurantIO):
         self.guides_sent = (None, 0.0)  # (마지막으로 보낸 목록, 시각)
         self.guides_thread = None
         self.guides_warned = False
-        # [수정 2026-12-01] 작업 지시 24 C: 주석 정정: 아래 로그의
-        # 127.0.0.1 은 실제로는 0.0.0.0 에 엶(문자열은 바꾸지 않음)
+        # 아래 로그의 127.0.0.1 은 실제로는 0.0.0.0 에 엶(문자열은 바꾸지 않음)
         self.get_logger().info(f'central control up. run folder: {self.runlog.dir}  (AI ingest http://127.0.0.1:{port}/ai/result)')
 
     # ---------------------------------------------------------------- RestaurantIO
@@ -240,10 +215,6 @@ class CentralControl(Node, RestaurantIO):
                 self.rest.now = time.time()
                 self.rest.on_task_rejected(kw, r.message, cb)
 
-    # [수정 2026-11-25] I/F 정의서 v0.2 이름: FleetCommand, /fms/command ->
-    # ControlTask, /frybot/tasks/control
-    # [수정 2026-11-26] I/F v0.3 최종 판 이름(docstring):
-    # /frybot/tasks/control -> /fms/command, ControlTask -> FleetCommand
     def fleet_command(self, cmd, target, arg=''):
         """관제 명령을 /fms/command 로 보낸다. 거절 응답만 업무 모델에 알린다.
 
@@ -252,7 +223,6 @@ class CentralControl(Node, RestaurantIO):
             target: 대상(로봇 id, 임무 id 등). 문자열로 바꿔 보냄.
             arg: 추가 값. 문자열로 바꿔 보냄.
         """
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름: ControlTask -> FleetCommand
         fut = self.cli_fleet.call_async(FleetCommand.Request(
             command=cmd, target=str(target), arg=str(arg)))
         # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 거절(ok=false)이면 업무
@@ -310,8 +280,11 @@ class CentralControl(Node, RestaurantIO):
         return res
 
     # 주문: 테이블 번호와 (메뉴 코드, 수량) 목록. (수락, order_id, 문구)
+    # [수정 2026-12-09] 주문 중복 방지: session·request_key 확인, 같은 요청은
+    # 앞 결과를 돌려줌(replayed), 새로 받은 주문만 음성 안내
     def _place_order(self, req, res):
-        if (req.session or req.request_key) and req.session != self.order_session:
+        if ((req.session or req.request_key)
+                and req.session != self.order_session):
             res.message = 'ROS order session changed'
             return res
         if len(req.menu_codes) != len(req.quantities):
@@ -319,7 +292,10 @@ class CentralControl(Node, RestaurantIO):
             return res
         with self.lock:
             self.rest.now = time.time()
-            res.replayed = bool(req.request_key and (req.visit_id, req.request_key) in self.rest.order_requests)
+            res.replayed = bool(
+                req.request_key
+                and (req.visit_id, req.request_key)
+                in self.rest.order_requests)
             res.accepted, res.order_id, res.message = self.rest.place_order(
                 req.table_id, list(zip(req.menu_codes, req.quantities)),
                 visit_id=req.visit_id, request_key=req.request_key)
@@ -328,6 +304,8 @@ class CentralControl(Node, RestaurantIO):
             self.pub_voice.publish(String(data='order_received'))
         return res
 
+    # [수정 2026-12-09] 주문 상태 조회: 주문 세션과 주문의 방문 번호·상태
+    # (없는 주문이면 visit_id 0, status '')
     def _order_state(self, req, res):
         res.session = self.order_session
         with self.lock:
@@ -353,10 +331,6 @@ class CentralControl(Node, RestaurantIO):
             if not self.cli_fleet.wait_for_service(timeout_sec=1.0):
                 res.ok, res.message = False, 'task manager is not running'
                 return res
-            # [수정 2026-11-25] I/F 정의서 v0.2 이름:
-            # FleetCommand -> ControlTask
-            # [수정 2026-11-26] I/F v0.3 최종 판 이름:
-            # ControlTask -> FleetCommand
             r = self.cli_fleet.call(FleetCommand.Request(
                 command=req.command, target=req.target, arg=req.arg))
             res.ok, res.message = r.ok, r.message
@@ -383,6 +357,9 @@ class CentralControl(Node, RestaurantIO):
         with self.lock:
             self.rest.now = time.time()
             self.rest.on_task_event(ev)
+        # [수정 2026-12-09] voice_robot_id 로봇의 안내 시작·도착, 서빙 도착을
+        # 음성 안내 이벤트로(SERVE ARRIVED 는 지금 관제가 내지 않아 서빙
+        # 도착 안내는 나가지 않음, 리뷰 R09-12)
         if self.pub_voice is not None and m.robot_id == self.voice_robot_id:
             announcement = {
                 ('GUIDE', 'AT_START'): 'guide_follow',
@@ -404,10 +381,6 @@ class CentralControl(Node, RestaurantIO):
             return
         self.runlog.log(d.pop('event'), timestamp=d.pop('timestamp', None), **d)
 
-    # [수정 2026-11-25] I/F 정의서 v0.2 이름: /frybot/state ->
-    # /frybot/central/view_state
-    # [수정 2026-11-26] I/F v0.3 최종 판 이름:
-    # /frybot/central/view_state -> /frybot/state
     # 0.25초 주기: 업무 시계 진행, 밀린 임무 전송, /frybot/state
     # 발행
     def _tick(self):
@@ -504,9 +477,7 @@ class CentralControl(Node, RestaurantIO):
     def _ai_result(self, d):
         kind = d.get('kind')
         d['received'] = time.time()
-        # [수정 2026-12-05] 작업 지시 28 10.6 삭제: SEAT_QR 분기(의자 QR 으로
-        # 이용 종료 판단). 이제 모르는 kind 와 같이 무시하고, 이용 종료는
-        # TABLE_OCCUPANCY 로 판정
+        # SEAT_QR 등 모르는 kind 는 무시(이용 종료는 TABLE_OCCUPANCY 로 판정)
         # [수정 2026-11-17] UR-03: 안내 중인 손님의 동행 상태 (AMR 카메라)
         if kind == 'GUEST_TRACK':
             # [수정 2026-11-24] 실제 AI 서버(frybot_ai guest_tracker)는

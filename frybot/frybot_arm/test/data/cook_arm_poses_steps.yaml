@@ -82,6 +82,5 @@ arms:
         - [45, 0, 0, 0, 0, 0]
         - {gripper: open}
         - [0, 0, 0, 0, 0, 0]
-      # [수정 2026-12-01] 작업 지시 24 arm A-9 삭제: 빈 작업 5개(LOAD_BASKET,
-      # DROP_IN_FRYER, LIFT_DRAIN, PLATE, ADD_INGREDIENTS). 없는 작업도 빈
-      # 작업과 같이 NO_POSE 로 실패함(튀김·양념치킨 공정은 실물 미지원)
+      # LOAD_BASKET, DROP_IN_FRYER, LIFT_DRAIN, PLATE, ADD_INGREDIENTS 는
+      # 작업이 없어 NO_POSE 로 실패함(튀김·양념치킨 공정은 실물 미지원)

@@ -212,28 +212,3 @@ def cut(track: Track, windows: list,
     return Segment(times, angles, grips, before[-1] if before else None,
                    [[float(a), float(b)] for a, b in windows],
                    dict(track.hint))
-
-
-def max_joint_speed(times: list, angles: list) -> tuple:
-    """점 사이 관절 속도의 최대값.
-
-    Args:
-        times: 시각(초).
-        angles: 관절값(도).
-
-    Returns:
-        (관절별 최대 속도 도/초 6개, 전체 최대 도/초, 그 시각 초).
-    """
-    best = [0.0] * 6
-    top, at = 0.0, 0.0
-    for i in range(1, len(times)):
-        dt = times[i] - times[i - 1]
-        if dt <= 0:
-            continue
-        for j in range(6):
-            v = abs(angles[i][j] - angles[i - 1][j]) / dt
-            if v > best[j]:
-                best[j] = v
-            if v > top:
-                top, at = v, times[i - 1]
-    return best, top, at

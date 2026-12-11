@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""마커 도킹 - 조리대 + 충전대 (Pinky 에서 실행). 원래 aruco_dock.py 는 고치지 않고 불러다 쓴다.
+
+  python3 ~/pinky_reverse/aruco_dock_counter.py
+
+같은 폴더(~/pinky_reverse)에 원래 aruco_dock.py 가 있어야 한다. 명령·상태는 원래와 같다.
+  /dock/cmd  "dock 29" (조리대), "dock 1" (충전대), "undock", "stop"      /dock/state  DONE ... / FAIL ...
+
+마커: AprilTag 36h11, 25 mm.  조리대 마커 번호 29 (바꾸려면 COUNTER_ID=번호 python3 ...)
+
+번호가 조리대 번호이면 (조리대 모드)
+  1) 마커 인식·정렬·들어가기는 원래와 같다. 앞면이 벽에서 COUNTER_STOP_CM(14 cm) 되는 곳에서 선다.
+  0) 시작 조건: LiDAR 로 잰 앞면-벽 거리를 본다 (벽을 대략 정면으로 보고 있어야 함).
+     COUNTER_MIN_START_CM(16.5) 보다 가까우면 FAIL, COUNTER_MAX_START_CM(25.5) 이내면 바로 시작,
+     25.5 ~ COUNTER_FAR_CM(40) 이면 회전 없이 곧게 앞으로 COUNTER_ENTRY_CM(22)까지 들어간 뒤 시작, 40 보다 멀면 FAIL.
+     시작했는데 마커가 안 보이면 (벽에서 바퀴 중심 30 cm 이내라서 안전하므로) 제자리로 좌우 COUNTER_SWEEP_DEG(60)도 훑는다.
+     그래도 없으면 FAIL. COUNTER_ENTRY=0 이면 들어가기·훑기 없이 범위(16.5~25.5) 밖은 FAIL (거리만 읽고 싶으면 COUNTER_ENTRY=0 COUNTER_MAX_START_CM=1).
+     앞 벽 거리는 LiDAR 로만 잰다 (초음파 값은 쓰지 않음). 좁은 물체를 벽으로 착각하지 않도록 넓은 범위로 맞춘 벽 거리와 3 cm 넘게 다르면 FAIL.
+     회전까지 끝난 도킹 자리에서 dock 이 또 오면 움직이지 않고 FAIL (먼저 undock).
+     번호 없이 'dock' 이면 보이는 마커 번호로 모드를 정한다 (조리대 번호 -> 조리대 모드, 다른 번호 -> 충전대 원래 동작,
+     안 보임 -> 1초 기다린 뒤 FAIL, 훑지 않음).
+  2) 선 뒤 벽 각도 보정(SETTLE)이 끝나면 제자리에서 180도 돈다 (FLIP). 트레이가 벽을 향한다. 후진은 없다.
+     돌기 전에 앞면-벽이 COUNTER_MIN_FLIP_GAP_CM(12 cm)보다 가까우면 돌지 않고 FAIL (앞 모서리가 벽에 닿는다).
+  3) 출차(undock)는 후진이 아니라 앞으로 COUNTER_EXIT_CM(10 cm) 간다. (너무 나가면 다음 회전 때 트레이가 정면 테이블에 닿는다: 바퀴 중심이 벽에서 30 cm 이내여야 함) (돈 뒤에는 트레이가 벽 쪽이라 후진하면 박힌다)
+     회전까지 끝난 도킹 뒤에만 출차한다. 회전이 끝나지 않았거나 이미 출차했으면 FAIL 하고 움직이지 않는다 (손으로 옮길 것).
+그 밖의 번호(충전대)는 원래 값 그대로다 (앞면 3 cm 정지, 회전 없음, 후진 출차).
+
+공통: LiDAR 로 '앞 벽'을 찾을 때 로봇 바로 앞(좌우 5.5 cm) 점만 쓴다 (aruco_dock_wall.py 와 같은 방식).
+회전 안전장치: 회전 중 몸이 3 cm 넘게 밀리면, 시간이 초과되면, /odom 이 끊기면 멈추고 FAIL.
+시험용: COUNTER_FLIP=0 python3 ... 이면 회전 없이 앞면 14 cm 정지까지만 하고 출차는 원래대로(후진).
+검증: 도킹·회전·출차 기본 동작은 실물 시험을 했다. 시작 범위·번호 없는 dock·돌기 전 거리 확인·출차 거부는 가짜 로봇 모형 시험만 했고 실물은 아직.
+"""
+import math
+import os
+import sys
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import aruco_dock   # noqa: E402  (원래 파일)
+
+CORRIDOR = 0.055
+MAX_WALL_DEG = 30.0
+COUNTER_ID = int(os.environ.get('COUNTER_ID', '29'))
+COUNTER_STOP = float(os.environ.get('COUNTER_STOP_CM', '14')) / 100.0   # 앞면-벽 [m]
+COUNTER_EXIT = float(os.environ.get('COUNTER_EXIT_CM', '10')) / 100.0   # 출차 때 앞으로 갈 거리 [m]
+COUNTER_FLIP = os.environ.get('COUNTER_FLIP', '1') != '0'   # 0 이면 회전 없이 정지만 (시험용)
+# 조리대 시작 조건: 마커가 이보다 멀면 도킹을 시작하지 않는다 (통로 안에서 돌면 트레이가 테이블에 닿는다).
+# 근거: 벽~테이블 48 cm - 회전 반경 14.6 cm - 여유 = 바퀴 중심 약 30 cm. 마커 거리 27 cm 이면 여유 약 2.9 cm (계산, 실물 미확인)
+# 시작 조건은 LiDAR 로 잰 '앞면-벽' 거리다 (마커 직선 거리가 아님: 마커가 옆에 있으면 직선 거리가 커진다)
+COUNTER_MAX_START = float(os.environ.get('COUNTER_MAX_START_CM', '25.5')) / 100.0   # 이 안이면 바로 시작 (바퀴 중심 벽에서 약 30 cm 이내)
+COUNTER_MIN_START = float(os.environ.get('COUNTER_MIN_START_CM', '16.5')) / 100.0  # 너무 가까우면 앞 모서리가 위험
+COUNTER_ENTRY = os.environ.get('COUNTER_ENTRY', '1') != '0'                    # 0 이면 들어가기·훑기 없이 예전처럼 범위 밖은 거절
+COUNTER_ENTRY_GAP = float(os.environ.get('COUNTER_ENTRY_CM', '22')) / 100.0     # 들어가서 멈출 앞면-벽 [m]
+COUNTER_FAR = float(os.environ.get('COUNTER_FAR_CM', '40')) / 100.0             # 이보다 멀면 조리대 앞이 아니라고 보고 거절
+IDLE_SAVE = os.environ.get('IDLE_SAVE', '1') != '0'                                # 0 이면 대기 중에도 마커 인식 (예전 동작)
+COUNTER_CREEP_V = 0.05                                                         # 들어가는 속도 [m/s]
+COUNTER_SWEEP_DEG = float(os.environ.get('COUNTER_SWEEP_DEG', '60'))            # 마커를 찾으려고 좌우로 도는 각도
+COUNTER_MIN_FLIP_GAP = float(os.environ.get('COUNTER_MIN_FLIP_GAP_CM', '12')) / 100.0   # 돌기 전 앞면-벽 최소 [m]
+NOMARKER_GRACE = 1.0    # 시작 직후 마커가 아직 안 잡혔을 때 기다리는 시간 [s]
+FLIP_DEG = 180.0
+FLIP_W_MAX = 0.4        # [rad/s] (회전 시험 때와 같은 값)
+FLIP_W_MIN = 0.15
+FLIP_TOL_DEG = 1.0
+FLIP_LAG = 0.15         # 정지 명령이 늦게 먹는 시간 [s] (회전 시험 때와 같은 값)
+FLIP_MAX_DRIFT = 0.03   # 회전 중 허용 밀림 [m]
+FLIP_TIMEOUT = 25.0
+COUNTER_SET = dict(stop_dist=COUNTER_STOP)
+
+
+def wrap(a):
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+def make_flip(node, orig_finish, now_fn):
+    """조리대 FLIP 상태. 반환: (start(detail), tick()). ROS 와 무관한 논리라 모형으로 시험할 수 있다."""
+    f = {'on': False}
+
+    def start(detail):
+        x, y, yaw = node.odom
+        f.update(on=True, detail=detail, acc=0.0, last=yaw, xy=(x, y), t0=now_fn(),
+                 phase='turn', settle_until=0.0)
+        node.set_state('FLIP', 'FLIP 180도 회전')
+
+    def fail(why):
+        f['on'] = False
+        node.drive(0.0, 0.0)
+        orig_finish('FAIL', why)
+
+    def tick():
+        if not f['on']:
+            return
+        if node.state != 'FLIP':           # 사용자 정지 등으로 다른 상태가 됨
+            f['on'] = False
+            return
+        if node.odom is None:
+            return fail('회전 중 /odom 끊김')
+        now = now_fn()
+        x, y, yaw = node.odom
+        f['acc'] += wrap(yaw - f['last'])
+        f['last'] = yaw
+        if f['phase'] == 'turn':
+            if now - f['t0'] > FLIP_TIMEOUT:
+                return fail(f'회전 시간 초과 (돈 양 {math.degrees(f["acc"]):.0f}도)')
+            if math.hypot(x - f['xy'][0], y - f['xy'][1]) > FLIP_MAX_DRIFT:
+                return fail('회전 중 몸이 밀림 (제자리 회전이 아님)')
+            remaining = math.radians(FLIP_DEG) - f['acc']
+            if remaining <= math.radians(FLIP_TOL_DEG) + abs(node.cmd_w) * FLIP_LAG:
+                node.drive(0.0, 0.0)
+                f.update(phase='settle', settle_until=now + 1.0)
+                return
+            w = min(max(1.2 * remaining, FLIP_W_MIN), FLIP_W_MAX)
+            return node.drive(0.0, w, in_place=True)
+        node.drive(0.0, 0.0)                # 1초 멈춘 뒤 끝
+        if now >= f['settle_until']:
+            f['on'] = False
+            orig_finish('DONE', f'{f["detail"]} flip={math.degrees(f["acc"]):.1f}')
+
+    return start, tick
+
+
+def install(mod):
+    """aruco_dock 모듈의 build_node 를 조리대 기능이 더해진 것으로 바꾼다. (시험용으로 분리)"""
+    orig_fit, orig_build = mod.fit_wall, mod.build_node
+
+    def fit_wall_ahead(points, center, half_width=0.35, max_range=1.2):
+        if points is None:
+            return None
+        pts = points[(points[:, 0] > 0) & (np.abs(points[:, 1]) < CORRIDOR)]
+        w = orig_fit(pts, center, half_width, max_range)
+        if w is not None and abs(np.degrees(w[0])) > MAX_WALL_DEG:
+            return None
+        return w
+
+    def build_node():
+        import time
+        node = orig_build()
+        normal = {k: getattr(node, k) for k in COUNTER_SET}
+        mode = {'counter': False, 'flipped': False, 'undocking': False}
+
+        def sync():
+            """지금 번호(node.target)로 조리대 모드를 바로 정한다 (타이머에 맡기지 않는다)."""
+            counter = node.target == COUNTER_ID
+            if counter != mode['counter']:
+                mode['counter'] = counter
+                for k, v in (COUNTER_SET if counter else normal).items():
+                    setattr(node, k, v)
+                node.get_logger().info(
+                    f'{node.target}번: 조리대 모드 (앞면 {COUNTER_STOP * 100:.0f} cm 정지 후 180도 회전)' if counter
+                    else '충전대 주차 설정 (원래 값)')
+
+        orig_finish, orig_undock, orig_search = node.finish, node.do_undock, node.do_search
+
+        def flip_finish(state, detail=''):
+            if state == 'DONE':
+                mode['flipped'] = True          # 회전까지 끝난 도킹
+                mode['flip_pose'] = tuple(node.odom[:2]) if node.odom else None
+            return orig_finish(state, detail)
+
+        flip_start, flip_tick = make_flip(node, flip_finish, time.monotonic)
+
+        def front_gap_now():
+            # LiDAR 로만 잰다 (초음파 값은 비스듬한 벽에서도 나올 수 있어 시작 판단에는 쓰지 않는다)
+            w = node.wall(0.0)
+            if w is None:
+                return None
+            return w[1] - node.front_offset
+
+        def wall_is_wide(narrow_gap):
+            """좁은 물체를 벽으로 착각했는지: 넓은 범위 벽이 없거나 3 cm 넘게 다르면 False."""
+            if node.points is None:
+                return False
+            wide = orig_fit(node.points, 0.0)
+            if wide is None:                    # 넓은 범위로는 벽이 안 맞음 = 좁은 물체일 수 있어 시작하지 않는다
+                return False
+            return abs((wide[1] - node.front_offset) - narrow_gap) <= 0.03
+
+        def finish(state, detail=''):
+            sync()
+            mode['undocking'] = False           # 출차 중 stop 등으로 끝나면 이어서 다시 나가지 않는다
+            # 조리대: 벽 각도 보정이 끝난 DONE 이면 바로 끝내지 않고 180도 돈 뒤 끝낸다
+            if mode['counter'] and COUNTER_FLIP and state == 'DONE' and node.state == 'SETTLE':
+                node.drive(0.0, 0.0)
+                gap = front_gap_now()
+                if gap is None:
+                    return orig_finish('FAIL', '돌기 전 앞면-벽 거리를 알 수 없어 돌지 않음')
+                if gap < COUNTER_MIN_FLIP_GAP:
+                    return orig_finish('FAIL', f'앞면-벽 {gap * 100:.1f} cm < {COUNTER_MIN_FLIP_GAP * 100:.0f} cm: '
+                                               '돌면 뒤쪽 트레이 모서리가 벽에 닿아 돌지 않음')
+                return flip_start(detail)
+            return orig_finish(state, detail)
+
+        def do_undock(moved):
+            sync()
+            if not (mode['counter'] and COUNTER_FLIP):   # 회전을 안 했으면 원래대로 후진 출차
+                return orig_undock(moved)
+            if not (mode['flipped'] or mode['undocking']):
+                node.drive(0.0, 0.0)
+                return orig_finish('FAIL', '조리대 도킹(회전)이 끝난 상태가 아니라 출차하지 않음: 손으로 옮기세요')
+            # 돈 뒤에는 트레이가 벽 쪽이므로 후진하지 않고 앞으로 나온다
+            mode['undocking'] = True            # 출차를 시작하면 허용 표시를 바로 지운다 (중간에 멈추면 재출차 거부)
+            mode['flipped'] = False
+            if moved >= COUNTER_EXIT:
+                node.travelled = None
+                mode['undocking'] = False
+                return orig_finish('UNDOCKED', f'(조리대: 앞으로 {moved * 100:.0f} cm)')
+            if node.front_blocked():
+                node.travelled = None
+                mode['undocking'] = False
+                return orig_finish('UNDOCKED', '(앞에 물체가 있어 중간에 멈춤)')
+            node.drive(node.v_approach, 1.5 * wrap(node.start_pose[2] - node.odom[2]))
+
+        st = {'t': None, 'phase': 'measure', 'yaw0': 0.0, 'until': 0.0, 'swept': False}
+
+        def fail(why):
+            node.drive(0.0, 0.0)
+            return orig_finish('FAIL', why)
+
+        def do_search():
+            now = time.monotonic()
+            waited = now - node.t_start
+            if node.t_start != st['t']:         # 새 dock 명령이 옴
+                st.update(t=node.t_start, phase='measure', until=0.0, swept=False)
+                fp = mode.get('flip_pose')
+                if mode['flipped'] and fp and node.odom and math.hypot(node.odom[0] - fp[0], node.odom[1] - fp[1]) > 0.5:
+                    mode['flipped'] = False     # 도킹 자리에서 50 cm 넘게 옮겨졌음(팀 출차·사람이 옮김): 새 도킹 허용
+                if mode['flipped']:
+                    # 회전까지 끝난 도킹 자리에서 또 dock: 앞이 벽이 아니라 테이블일 수 있어 움직이지 않는다.
+                    # 마지막 번호는 조리대로 되돌려, 이어서 오는 undock 이 후진 출차로 가지 않게 한다.
+                    node.target = COUNTER_ID
+                    sync()
+                    return fail('이미 조리대에 도킹함(회전까지 끝남): 먼저 undock')
+                mode['undocking'] = False
+            if node.target is None:
+                # 번호 없는 dock: 보이는 마커 번호로 모드를 정한다. 안 보이면 훑지 않고 실패.
+                node.sweep = []
+                m = node.get_marker(0.3)
+                if m is None:
+                    node.drive(0.0, 0.0)
+                    if waited < NOMARKER_GRACE:
+                        return
+                    return orig_finish('FAIL', '번호 없는 dock: 마커가 안 보임 (제자리로 훑지 않음)')
+                node.target = m[4]
+            sync()
+            if not mode['counter']:
+                return orig_search()
+            if not COUNTER_ENTRY:
+                node.sweep = []
+            if st['phase'] == 'measure':
+                gap = front_gap_now()
+                if gap is None:
+                    node.drive(0.0, 0.0)
+                    if waited < NOMARKER_GRACE:
+                        return
+                    return orig_finish('FAIL', '앞 벽을 못 찾음 (벽을 정면으로 보고 있어야 함)')
+                lim = f'허용 {COUNTER_MIN_START * 100:.1f}~{COUNTER_MAX_START * 100:.1f} cm'
+                if gap < COUNTER_MIN_START:
+                    return fail(f'벽이 가깝다: 앞면-벽 {gap * 100:.1f} cm ({lim}). 조금 물러난 뒤 시작')
+                if gap > COUNTER_FAR or (gap > COUNTER_MAX_START and not COUNTER_ENTRY):
+                    return fail(f'벽이 멀다: 앞면-벽 {gap * 100:.1f} cm ({lim}). 조리대 앞으로 더 들어온 뒤 시작')
+                if not wall_is_wide(gap):
+                    return fail(f'앞 {gap * 100:.1f} cm 에 좁은 물체가 있는 듯함(벽이 아님): 시작하지 않음')
+                if gap > COUNTER_MAX_START:
+                    st.update(phase='creep', yaw0=node.odom[2])
+                    node.get_logger().info(f'앞면-벽 {gap * 100:.1f} cm: 앞으로 {COUNTER_ENTRY_GAP * 100:.0f} cm 까지 들어감')
+                else:
+                    st.update(phase='search', until=now + 0.8)   # 마커 인식이 켜질 때까지 잠깐 기다림
+            if st['phase'] == 'creep':
+                w = node.wall(0.0)
+                if w is None:
+                    return fail('들어가는 중 앞 벽을 놓침')
+                main = w[1] - node.front_offset - max(node.cmd_v, 0.0) * node.lidar_lag
+                if node.front_blocked():
+                    return fail('들어가는 중 앞에 물체가 있음')
+                if main <= COUNTER_ENTRY_GAP:
+                    node.drive(0.0, 0.0)
+                    st.update(phase='search', until=now + 0.8)   # 완전히 멈출 때까지 + 마커 인식 확인
+                    return
+                return node.drive(COUNTER_CREEP_V, 1.5 * wrap(st['yaw0'] - node.odom[2]))
+            if now < st['until']:
+                return node.drive(0.0, 0.0)
+            # 마커 찾기: 안 보이면 (벽에서 30 cm 이내) 제자리로 좌우를 훑는다
+            if COUNTER_ENTRY and not st['swept']:      # 명령 때 정해진 ±35도 훑기는 쓰지 않고, 들어간 뒤 자리에서 다시 정한다
+                y = node.odom[2]
+                d = math.radians(COUNTER_SWEEP_DEG)
+                node.sweep = [wrap(y + d), wrap(y - d), wrap(y)]
+                st['swept'] = True
+            return orig_search()
+
+        # 대기 중 CPU 절약: 도킹·출차 중이 아닐 때는 마커 인식을 하지 않는다 (팀 프로그램과 같이 돌 때 로봇이 느려지던 문제).
+        class IdleDetector:
+            def __init__(self, det):
+                self.det = det
+
+            def detectMarkers(self, gray):
+                if node.state in ('IDLE', 'DONE', 'UNDOCKED', 'FAIL'):
+                    time.sleep(0.25)
+                    return [], None, []
+                return self.det.detectMarkers(gray)
+
+            def __getattr__(self, name):
+                return getattr(self.det, name)
+
+        if IDLE_SAVE and getattr(node, 'detector', None) is not None:
+            node.detector = IdleDetector(node.detector)
+
+        node.finish = finish
+        node.do_search = do_search
+        node.do_undock = do_undock
+        node.create_timer(0.05, flip_tick)
+        return node
+
+    mod.fit_wall = fit_wall_ahead
+    mod.build_node = build_node
+
+
+def main():
+    install(aruco_dock)
+    # 실물 마커 기본값 (뒤에 직접 준 --ros-args 값이 있으면 그 값이 우선)
+    sys.argv[1:1] = ['--ros-args', '-p', 'dictionary:=APRILTAG_36h11', '-p', 'marker_size:=0.025', '--']
+    print(f'[마커] AprilTag 36h11, 25 mm. 조리대 마커: {COUNTER_ID}번 (시작 앞면-벽 {COUNTER_MIN_START * 100:.1f}~{COUNTER_MAX_START * 100:.1f} cm, 멀면 {COUNTER_ENTRY_GAP * 100:.0f} cm 까지 들어가 마커를 찾음) '
+          f'(앞면 {COUNTER_STOP * 100:.0f} cm 정지 -> 180도 회전, 출차는 앞으로 {COUNTER_EXIT * 100:.0f} cm). '
+          '그 밖의 번호는 충전대(원래 동작).', flush=True)
+    aruco_dock.main()
+
+
+if __name__ == '__main__':
+    main()

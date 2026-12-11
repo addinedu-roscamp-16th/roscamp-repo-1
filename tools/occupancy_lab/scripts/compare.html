@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>점유 판정 비교 · Table Occupancy</title>
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: #f1f5f9; color: #182538; font: 16px/1.5 system-ui, sans-serif; }
+  header { background: #0f172a; color: white; }
+  nav, main { max-width: 1180px; margin: auto; padding: 14px 24px; }
+  nav, .toolbar, .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  nav strong { margin-right: auto; }
+  nav a { color: #e2e8f0; text-decoration: none; padding: 5px 9px; border-radius: 6px; }
+  nav a[aria-current] { background: #334155; color: white; }
+  h1 { font-size: 1.5rem; margin: 0; } h2 { font-size: 1.05rem; margin: 0; }
+  .spacer { flex: 1; }
+  .panel { background: white; border: 1px solid #dbe3ec; border-radius: 10px; padding: 14px 18px; margin-top: 14px; }
+  #stage { position: relative; width: 100%; aspect-ratio: 16/9; background: #152133; border-radius: 10px; overflow: hidden; margin-top: 10px; }
+  #stage img, #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #stage img:not([src]) { visibility: hidden; }
+  button, select, input[type=number] { font: inherit; padding: 6px 10px; background: white; border: 1px solid #aebdcd; border-radius: 7px; color: inherit; }
+  button { cursor: pointer; } button.primary { background: #047857; border-color: #047857; color: white; }
+  input[type=number] { width: 6.2rem; }
+  .row { padding: 8px 0; border-top: 1px solid #e1e7ef; font-variant-numeric: tabular-nums; }
+  .row strong { min-width: 6.5rem; }
+  .status { font-size: .86rem; border-radius: 5px; padding: 2px 8px; background: #e2e8f0; color: #334155; }
+  .AVAILABLE { background: #d1fae5; color: #065f46; } .OCCUPIED { background: #fee2e2; color: #991b1b; }
+  .pending { background: #fef3c7; color: #854d0e; }
+  .group { border: 2px solid #94a3b8; border-radius: 10px; padding: 8px 14px; margin: 10px 0; }
+  .muted { color: #475569; font-size: .9rem; margin: 6px 0; }
+  #notice { color: #8a311e; }
+  #truth label { display: inline-block; margin-right: 12px; }
+</style>
+</head>
+<body>
+<header><nav id="tabs"><strong>Table Occupancy</strong></nav></header>
+<main>
+  <div class="toolbar">
+    <h1 id="title">좌석 모니터</h1>
+    <label><input type="checkbox" id="hide-seats"> 좌석 가리기</label>
+    <label><input type="checkbox" id="show-heat" checked> 변화 위치 표시</label>
+    <span class="spacer"></span><span id="load" class="muted"></span><span id="connection" class="status">연결 대기</span>
+  </div>
+  <p class="muted">Lab 판정 설정과 빈 기준 촬영 화면입니다. 여기서 저장한 값이 Live Monitor와 중앙 서버 전송의 판정에 그대로 쓰입니다. 영역·확인점·테이블 묶기는 Table Setup에서 수정합니다.</p>
+  <p id="notice" role="alert" hidden></p>
+  <div id="stage"><img id="video" alt="실시간 카메라 영상"><canvas id="overlay"></canvas></div>
+
+  <section class="panel">
+    <h2>판정 설정 (모든 좌석 공통)</h2>
+    <form id="settings" class="toolbar">
+      <label id="space-field" hidden>색공간 <select id="space"><option value="lab">Lab (a, b)</option><option value="hsv">HSV (H, S)</option></select></label>
+      <label>해상도 <select id="resolution"><option value="64">64×64</option><option value="128">128×128</option><option value="original">원본</option></select></label>
+      <label>칸 차이 기준 (0~1) <input id="cell_threshold" type="number" min="0.001" max="1" step="0.001" required></label>
+      <label>빈자리 최대 (%) <input id="empty_max" type="number" min="0" max="99.9" step="any" required></label>
+      <label>점유 최소 (%) <input id="occupied_min" type="number" min="0.1" max="100" step="any" required></label>
+      <label id="weight-field">밝기 가중치 (0~1) <input id="brightness_weight" type="number" min="0" max="1" step="0.05" required></label>
+      <label><input type="checkbox" id="anchors"> 확인점 사용</label>
+      <button class="primary" type="submit">적용·저장</button>
+    </form>
+    <p class="muted">점수 = 영역 안에서 '칸 차이 기준' 이상 달라진 칸의 비율. 기본값은 시험 시작값이며 검증된 값이 아닙니다.</p>
+  </section>
+
+  <section class="panel">
+    <div class="toolbar"><h2>좌석 판정</h2><span class="spacer"></span><button id="capture-all" class="primary">전체 빈 기준 촬영</button></div>
+    <p class="muted">모든 의자를 비운 상태에서 한 번 촬영하면 Live Monitor의 Lab 판정이 이 사진을 기준으로 씁니다. Table Setup의 사진은 바뀌지 않습니다.</p>
+    <div id="seats"></div>
+    <span id="timing" class="muted"></span>
+  </section>
+
+  <section class="panel">
+    <h2>비교용 녹화</h2>
+    <div class="toolbar">
+      <label>용도 <select id="purpose"><option value="calibration">보정용</option><option value="evaluation">평가용</option></select></label>
+      <label>시험 조건 <select id="condition"></select></label>
+      <button id="record-start" class="primary">녹화 시작</button>
+      <button id="record-stop" hidden>녹화 종료</button>
+      <span id="record-state" class="muted"></span>
+    </div>
+    <p class="muted">지금 <b>실제로 점유된 의자</b>를 체크하세요. 녹화 중에도 상황이 바뀔 때마다 체크를 바꿉니다. 이 정답으로 오판율을 계산합니다. 보정용과 평가용은 따로 녹화하세요.</p>
+    <div id="truth"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const cameraPath = location.pathname.match(/^\/camera\/[^/]+/)?.[0] ?? "";
+// The Live Monitor judges with Lab, so this page only edits Lab (the other methods are no longer offered here).
+const algo = "color";
+let variant = "lab";
+let view = {live:false, size:[1920,1080], seats:[], tables:[]}, loaded = "", signature = "", truthSignature = "";
+
+function node(tag, text, cls) {
+  const n = document.createElement(tag);
+  if (text !== undefined) n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+}
+for (const [text, href] of [["Live Monitor","/live"], ["Table Setup","/setup"], ["Lab 보정","/setup/lab"]]) {
+  const a = node("a", text);
+  a.href = href;
+  if (href === "/setup/lab") a.setAttribute("aria-current","page");
+  el("tabs").append(a);
+}
+el("title").textContent = "Lab 보정";
+el("space-field").hidden = true;  // HSV is no longer offered
+el("space").value = "lab";
+for (const id of ["hide-seats","show-heat"]) {
+  const saved = localStorage.getItem(id);
+  if (saved !== null) el(id).checked = saved === "1";
+  el(id).onchange = () => { localStorage.setItem(id, el(id).checked ? "1" : "0"); paint(); showImage(); };
+}
+function notice(message) { el("notice").textContent = message; el("notice").hidden = !message; }
+async function send(path, method, body) {
+  notice("");
+  try {
+    const res = await fetch(cameraPath + path, {method, headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+    if (!res.ok) {
+      const detail = (await res.json().catch(() => ({}))).detail;
+      throw Error(typeof detail === "string" ? detail : "입력값을 확인하세요.");
+    }
+    return true;
+  } catch (error) { notice(error.message); return false; }
+}
+const labels = {AVAILABLE:"빈자리", OCCUPIED:"점유", PENDING_AVAILABLE:"빈자리 확인 중", PENDING_OCCUPIED:"점유 확인 중",
+  UNKNOWN:"판정 보류", UNCALIBRATED:"빈 기준 필요"};
+const reasons = {CHANGE_BAND:"점수가 두 기준 사이", ANCHOR_UNCHANGED:"확인점이 그대로", UNCOMPUTABLE:"계산할 수 있는 칸 없음", NO_FRAME:"프레임 대기"};
+const colour = status => status === "AVAILABLE" ? "#047857" : status === "OCCUPIED" ? "#b91c1c" : status.startsWith("PENDING") ? "#946300" : "#475569";
+const badge = (n, status) => { n.textContent = labels[status]; n.className = "status " + (status.startsWith("PENDING") ? "pending" : status); };
+
+function paint() {
+  const canvas = el("overlay"), ctx = canvas.getContext("2d"), box = canvas.getBoundingClientRect();
+  canvas.width = box.width; canvas.height = box.height;
+  if (el("hide-seats").checked) return;
+  const sx = box.width/view.size[0], sy = box.height/view.size[1];
+  for (const s of view.seats) {
+    const [x0,y0,x1,y1] = s.rect, points = s.polygon ?? [[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
+    ctx.beginPath();
+    points.forEach(([x,y],i) => i ? ctx.lineTo(x*sx,y*sy) : ctx.moveTo(x*sx,y*sy));
+    ctx.closePath();
+    ctx.lineWidth = 2; ctx.strokeStyle = ctx.fillStyle = colour(s.status); ctx.stroke();
+    ctx.font = "bold 13px system-ui";
+    const [x,y] = points.reduce((a,b) => a[1] <= b[1] ? a : b);
+    ctx.fillRect(x*sx, y*sy-19, ctx.measureText(s.name).width+10, 19);
+    ctx.fillStyle = "white"; ctx.fillText(s.name, x*sx+5, y*sy-5);
+    if (el("anchors").checked) for (const [ax,ay] of s.anchors) {
+      ctx.beginPath(); ctx.arc(ax*sx, ay*sy, 4, 0, 2*Math.PI); ctx.fillStyle = "#facc15"; ctx.fill();
+    }
+  }
+}
+let plainImage = null;
+async function showImage() {
+  // The server image carries the red change marks; without them show the baseline preview.
+  if (!view.live) { el("video").removeAttribute("src"); return; }
+  if (el("show-heat").checked) { el("video").src = view.image; return; }
+  if (plainImage) el("video").src = plainImage;
+}
+
+function fillSettings() {
+  const s = view.settings, key = variant + JSON.stringify([s.resolution, s.anchors, s.brightness_weight, s.common]);
+  if (loaded === key) return;
+  loaded = key;
+  el("resolution").value = s.resolution;
+  el("anchors").checked = s.anchors;
+  el("brightness_weight").value = s.brightness_weight;
+  for (const id of ["cell_threshold","empty_max","occupied_min"]) el(id).value = s.common[id];
+}
+function formSettings(seats) {
+  return {resolution: el("resolution").value, anchors: el("anchors").checked,
+    brightness_weight: el("brightness_weight").valueAsNumber,
+    common: Object.fromEntries(["cell_threshold","empty_max","occupied_min"].map(id => [id, el(id).valueAsNumber])), seats};
+}
+el("settings").onsubmit = async e => {
+  e.preventDefault();
+  if (await send("/api/compare/"+variant+"/settings", "PUT", formSettings(view.settings.seats))) loaded = "";
+};
+el("space").onchange = () => {
+  variant = el("space").value;
+  localStorage.setItem("color-space", variant);
+  loaded = signature = "";
+};
+el("capture-all").onclick = () => {
+  if (confirm("모든 의자가 비어 있나요? 지금 화면을 전체 좌석의 빈 기준으로 저장합니다.")) send("/api/compare/reference", "POST", {});
+};
+async function editOverride(seat) {
+  const t = seat.thresholds;
+  const answer = prompt(seat.name + " 개별 기준을 '칸 차이 기준, 빈자리 최대, 점유 최소' 순서로 입력하세요.\n비우고 확인하면 공통값을 씁니다.",
+    [t.cell_threshold, t.empty_max, t.occupied_min].join(", "));
+  if (answer === null) return;
+  const seats = {...view.settings.seats};
+  if (!answer.trim()) delete seats[seat.id];
+  else {
+    const values = answer.split(",").map(Number);
+    if (values.length !== 3 || !values.every(Number.isFinite)) return notice("숫자 3개를 쉼표로 구분해 입력하세요.");
+    seats[seat.id] = {cell_threshold:values[0], empty_max:values[1], occupied_min:values[2]};
+  }
+  const s = view.settings;
+  await send("/api/compare/"+variant+"/settings", "PUT",
+    {resolution:s.resolution, anchors:s.anchors, brightness_weight:s.brightness_weight, common:s.common, seats});
+}
+function renderSeats() {
+  const key = JSON.stringify([variant, view.seats.map(s => [s.id,s.name,s.override,s.reference]), view.tables.map(t => [t.id,t.seat_ids])]);
+  if (key !== signature) {
+    signature = key;
+    const rows = new Map(view.seats.map(s => {
+      const row = node("div", undefined, "row");
+      const state = node("span", undefined, "status"); state.id = "state-"+s.id;
+      const detail = node("span", undefined, "muted"); detail.id = "detail-"+s.id;
+      const override = node("button", s.override ? "개별 기준 (적용 중)" : "개별 기준");
+      override.onclick = () => editOverride(view.seats.find(x => x.id === s.id));
+      const capture = node("button", s.reference ? "빈 기준 다시 촬영" : "빈 기준 촬영");
+      capture.onclick = () => send("/api/compare/reference", "POST", {seat_id:s.id});
+      row.append(node("strong", s.name), state, detail, node("span", undefined, "spacer"), override, capture);
+      return [s.id, row];
+    }));
+    const groups = view.tables.map(t => {
+      const box = node("div", undefined, "group"), head = node("div", undefined, "toolbar");
+      const state = node("span", undefined, "status"); state.id = "table-"+t.id;
+      head.append(node("h2", "테이블 "+t.id), state);
+      box.append(head);
+      for (const id of t.seat_ids) { box.append(rows.get(id)); rows.delete(id); }
+      return box;
+    });
+    el("seats").replaceChildren(...groups, ...rows.values());
+  }
+  for (const t of view.tables) badge(el("table-"+t.id), t.status);
+  for (const s of view.seats) {
+    badge(el("state-"+s.id), s.status);
+    const parts = [];
+    if (s.score != null) parts.push("점수 "+s.score.toFixed(2)+"%", "평균 거리 "+s.mean.toFixed(3));
+    if (s.whole_correlation != null) parts.push("전체 상관 "+s.whole_correlation.toFixed(3));
+    if (s.anchor_changed != null) parts.push("확인점 "+(s.anchor_changed ? "변함" : "그대로"));
+    if (s.ms != null) parts.push(s.ms.toFixed(1)+"ms");
+    if (s.reason) parts.push(reasons[s.reason] ?? s.reason);
+    el("detail-"+s.id).textContent = parts.join(" · ");
+  }
+}
+
+const checked = () => [...el("truth").querySelectorAll("input:checked")].map(i => Number(i.value));
+function renderRecording() {
+  if (!el("condition").options.length) for (const c of view.conditions) el("condition").add(new Option(c,c));
+  const key = JSON.stringify(view.seats.map(s => [s.id,s.name]));
+  if (key !== truthSignature) {
+    truthSignature = key;
+    el("truth").replaceChildren(...view.seats.map(s => {
+      const label = node("label"), box = node("input");
+      box.type = "checkbox"; box.value = s.id;
+      box.checked = view.recording.active && view.recording.occupied.includes(s.id);
+      box.onchange = () => { if (view.recording.active) send("/api/compare/recording", "PUT", {occupied:checked()}); };
+      label.append(box, " "+s.name);
+      return label;
+    }));
+  }
+  const r = view.recording;
+  el("record-start").hidden = r.active;
+  el("record-stop").hidden = !r.active;
+  el("purpose").disabled = el("condition").disabled = r.active;
+  el("record-state").textContent = r.name ? (r.active ? "녹화 중" : "녹화 종료")+" · "+r.name+" · "+r.frames+"장"+(r.error ? " · "+r.error : "") : "";
+}
+el("record-start").onclick = () => send("/api/compare/recording", "POST",
+  {purpose:el("purpose").value, condition:el("condition").value, occupied:checked()});
+el("record-stop").onclick = () => send("/api/compare/recording", "DELETE");
+
+async function poll() {
+  try {
+    const res = await fetch(cameraPath+"/api/compare/"+variant, {cache:"no-store", signal:AbortSignal.timeout(8000)});
+    if (!res.ok) throw Error("서버 응답 오류");
+    const data = await res.json();
+    if (data.variant === variant) {
+      view = data;
+      if (!el("show-heat").checked) {
+        const base = await (await fetch(cameraPath+"/api/view", {cache:"no-store"})).json();
+        plainImage = base.image;
+      }
+      el("stage").style.aspectRatio = view.size.join(" / ");
+      fillSettings(); renderSeats(); renderRecording(); showImage(); paint();
+      el("load").textContent = "이 방식 계산 "+view.compute_ms.toFixed(0)+"ms · 프로그램 CPU "+view.cpu_percent.toFixed(0)+"% · 메모리 "+view.memory_mb.toFixed(0)+"MB";
+      el("timing").textContent = "점유 확정 "+view.enter_seconds+"초 · 빈자리 확정 "+view.leave_seconds+"초";
+      el("connection").textContent = view.live ? "LIVE" : "연결 대기";
+      el("connection").className = "status" + (view.live ? " AVAILABLE" : "");
+    }
+  } catch (error) {
+    el("connection").textContent = "연결 대기";
+    el("connection").className = "status";
+  }
+  setTimeout(poll, 500);
+}
+window.addEventListener("resize", paint);
+poll();
+</script>
+</body>
+</html>

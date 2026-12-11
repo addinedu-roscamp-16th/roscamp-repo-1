@@ -141,13 +141,10 @@ class ServingArmDriver(Node):
         p = self.declare_parameter
         # 팔을 올린 AMR 이름: 액션·토픽 이름의 /<robot_id>/serving_arm 접두어
         self.rid = p('robot_id', 'pinky1').value
-        # [수정 2026-11-20] 기본 20 → 10: 사용자 요구(주행용 접기 등 큰 이동을
-        # 천천히). 실물에서 0도 ↔ rest(최대 148도) 왕복이 각 약 10초
-        # [수정 2026-11-20] 기본 10 → 70: 실물 측정에서 속도 20~70 의 목표
-        # 초과·발열 차이가 없고 접기가 1.7초(10 은 너무 오래 걸림). 80 이상은
-        # 미측정. docs/2026-11-20_SERVING_ARM_REST_POSE.md
-        # [수정 2026-11-20] 기본 70 → 60: 새 rest 를 70 으로 왕복할 때 사용자가
-        # 육안으로 흔들림을 봄(읽은 초과는 0.0도). 사용자 결정, 같은 문서 7.1절
+        # [수정 2026-11-20] 기본 60(20 → 10 → 70 → 60). 실물 측정에서 속도
+        # 20~70 의 목표 초과·발열 차이가 없었고, 새 rest 를 70 으로 왕복할 때
+        # 사용자가 육안으로 흔들림을 봐 60 으로 정함(사용자 결정). 80 이상은
+        # 미측정. docs/2026-11-20_SERVING_ARM_REST_POSE.md 4절·7.1절
         self.speed = int(p('speed', 60).value)            # pymycobot 1~100
         # tolerance_deg: 모든 관절 오차가 이 값(도) 미만이면 그 자세에 닿음
         # move_timeout: 경유 자세 하나에 닿기까지의 제한 시간(초)
@@ -236,11 +233,10 @@ class ServingArmDriver(Node):
     def _waypoints(self, job: str) -> list[list[float]]:
         """작업의 경유 자세 목록. 자세가 정해지지 않았으면 빈 목록.
 
-        [수정 2026-11-20] 모든 작업은 성공하면 rest 로 끝남: 마지막 경유
-        자세가 rest 가 아니면 rest 를 덧붙임. HOME 은 rest 하나.
-        [수정 2026-11-26] 작업 이름 통일: rest 하나로 가는 작업은 REST(예전
-        HOME), HOME 은 0도 home 자세 하나. 그 밖의 작업은 home 에서 시작(맨
-        앞이 home 이 아니면 덧붙임). 자세가 빈 작업은 예전처럼 빈 목록(NO_POSE).
+        [수정 2026-11-26] REST 는 rest 하나, HOME 은 0도 home 자세 하나. 그
+        밖의 작업은 home 에서 시작해(맨 앞이 home 이 아니면 덧붙임) rest 로
+        끝남(마지막이 rest 가 아니면 덧붙임). 자세가 빈 작업은 빈
+        목록(NO_POSE).
         """
         if job == REST_JOB:
             return [self.rest]

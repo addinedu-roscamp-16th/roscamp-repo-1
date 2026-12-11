@@ -1,0 +1,307 @@
+"""두 팔 협동 동작 파일(젯코봇 도구에서 만든 궤적)을 셀 작업으로 재생한다.
+
+젯코봇 도구(tools/jetcobot_tool)의 협동 동작 파일은 한 파일에 두 팔의
+궤적이 같은 시간축으로 들어 있습니다(points = 이 파일의 팔, partner.points =
+짝 팔, 라디안, 0.05초 간격). 실물 두 대로 시험해 확인한 동작을 그대로
+쓰려고, 셀 작업 하나를 이 파일 하나에 대응시킵니다
+(config/cell_motions.yaml).
+
+Master Controller 는 셀 작업을 두 구간으로 나눠 보냅니다.
+  approach  두 팔이 각자 궤적의 첫 자세로 천천히 감. 둘 다 닿아야 다음 구간
+  play      두 팔에 같은 순간 궤적 전체를 키프레임으로 보냄
+구간 경계에서 Master 가 두 팔을 맞추므로 두 팔은 서로 통신하지 않습니다.
+하위 작업의 params_json 에는 play = "trajectory" 가 실려, 실물 구동부
+(cook_arm_driver)도 키프레임을 그대로 재생합니다. 대역(arm_controller)은
+원래대로 키프레임을 보간해 재생합니다.
+
+numpy·ROS 없이 동작합니다(팔 Pi 의 구동부도 씀).
+
+[수정 2026-12-09] 자세 단위 재생(mode: steps, 동작 파일에 pose_steps 가
+있으면 기본): 0.05초 점 대신 젯코봇 도구에서 만든 자세 목록(볶음밥 20 =
+1904점 → 65자세)을 하나씩 보냅니다. 자세 하나가 구간 하나이고 그 자세의
+팔만 움직입니다. Master 는 구간이 끝나야 다음 구간을 보내므로 두 팔의
+차례(aa85 → aab4 → aa85 …)가 그대로 지켜집니다. 하위 작업 params_json 의
+play = "steps" 이고, 실물 구동부는 키프레임 하나를 send_angles 1번으로
+보내 닿을 때까지 기다립니다. 키프레임 label 이 'gripper:<값>' 이면 그리퍼
+단계, 'pose:first' 이면 그 팔의 첫 자세(느린 속도). 젯코봇 도구의
+「▶ 로봇으로 실행」(자세 하나씩)과 같은 방식입니다.
+"""
+# [수정 2026-12-02] 새 파일: 볶음밥 셀 작업 = 젯코봇 도구 동작 5(협동)
+
+import json
+import math
+import os
+
+import yaml
+
+# 하위 작업 params_json 의 play 값: 키프레임을 실물에서도 그대로 재생
+PLAY_TRAJECTORY = 'trajectory'
+# [수정 2026-12-09] 자세 단위 재생(키프레임 하나 = 자세 하나 또는 그리퍼)
+PLAY_STEPS = 'steps'
+# 자세 단위 구간의 계획 시간(초): 대역 재생 시간과 진행률에만 씀. 실물은
+# 닿을 때까지 기다림
+STEP_SEC = 2.0
+GRIP_SEC = 1.0
+# 키프레임 label: 그리퍼 단계 / 그 팔의 첫 자세
+GRIP_LABEL = 'gripper:'
+FIRST_LABEL = 'pose:first'
+# approach 구간의 계획 시간(초). 대역은 이 시간에 첫 자세로 가고, 실물은
+# 느린 속도로 가서 닿을 때까지 기다림
+APPROACH_SEC = 3.0
+# 동작 파일의 자리 이름(젯코봇 도구: robot1 = 로봇1, robot2 = 로봇2)
+MOUNTS = ('robot1', 'robot2')
+
+
+def _sec(t) -> float:
+    """JointTrajectory 의 time_from_start({sec, nanosec} 또는 초) → 초."""
+    if isinstance(t, dict):
+        return float(t.get('sec', 0)) + float(t.get('nanosec', 0)) * 1e-9
+    return float(t)
+
+
+def _points(raw) -> list:
+    """JointTrajectory 점 목록 → [(초, 관절값 도 6개)]."""
+    out = []
+    for p in raw:
+        q = [math.degrees(float(r)) for r in p['positions']]
+        if len(q) != 6:
+            raise ValueError(f'관절값 6개가 필요합니다: {p["positions"]}')
+        out.append((_sec(p['time_from_start']), q))
+    if len(out) < 2:
+        raise ValueError('점이 2개보다 적습니다')
+    t0 = out[0][0]
+    return [(t - t0, q) for t, q in out]
+
+
+def _steps(m: dict, path: str) -> list:
+    """동작 파일의 pose_steps → [(자리, 'pose'|'gripper', 값)].
+
+    [수정 2026-12-09] 신규. 자세의 robot(젯코봇 이름)을 동작 파일의
+    robot·mount, partner.robot·partner.mount 로 자리에 맞춘다. 자세 값은
+    도(젯코봇 도구 자세 목록과 같음).
+
+    Raises:
+        ValueError: 자리를 모르는 로봇이나 잘못된 자세가 있을 때.
+    """
+    pa = m.get('partner') or {}
+    where = {r: mt for r, mt in ((m.get('robot'), m.get('mount')),
+                                 (pa.get('robot'), pa.get('mount')))
+             if r and mt in MOUNTS}
+    out = []
+    for i, s in enumerate(m.get('pose_steps') or []):
+        mt = where.get(s.get('robot'))
+        if mt is None:
+            raise ValueError(f'{path}: 자세 {i + 1}({s.get("name")})의 로봇 '
+                             f'{s.get("robot")} 자리를 모릅니다')
+        if 'gripper' in s:
+            out.append((mt, 'gripper', int(s['gripper'])))
+        else:
+            q = [float(v) for v in s['angles']]
+            if len(q) != 6:
+                raise ValueError(f'{path}: 자세 {i + 1} 관절값이 6개가 아닙니다')
+            out.append((mt, 'pose', q))
+    return out
+
+
+def load_motion(path: str) -> dict:
+    """동작 파일을 읽는다.
+
+    Args:
+        path: 젯코봇 도구 형식의 동작 파일(json).
+
+    Returns:
+        {'name', 'speed', 'tracks': {자리: [(초, 도 6개)]},
+         'steps': [(자리, 'pose'|'gripper', 값)]}.
+        tracks 는 협동 동작(두 팔 궤적)일 때만, steps 는 pose_steps 가
+        있을 때만 채워짐([수정 2026-12-09] steps 추가, 한 팔 동작도 steps
+        가 있으면 읽음).
+
+    Raises:
+        OSError: 파일을 읽지 못할 때.
+        ValueError: 두 팔 궤적도 자세 목록도 없을 때.
+    """
+    with open(path, encoding='utf-8') as f:
+        m = json.load(f)
+    pa = m.get('partner') or {}
+    mount, pmount = m.get('mount'), pa.get('mount')
+    steps = _steps(m, path)
+    coop = {mount, pmount} == set(MOUNTS)
+    if not coop and not steps:
+        raise ValueError(f'{path}: 두 팔(robot1, robot2) 궤적이 함께 든 '
+                         f'협동 동작이 아닙니다 ({mount}, {pmount})')
+    hint = m.get('play_hint') or {}
+    return {'name': str(m.get('name', os.path.basename(path))),
+            'speed': int(hint.get('speed', 50)),
+            'tracks': ({mount: _points(m['points']),
+                        pmount: _points(pa['points'])} if coop else {}),
+            'steps': steps,
+            # [수정 2026-12-10] 자세마다 그룹(젯코봇 도구 자세 목록의 그룹, 없으면 '')
+            'groups': [str(x.get('group') or '')
+                       for x in m.get('pose_steps') or []]}
+
+
+def _pick_groups(job: str, m: dict, want) -> list:
+    """동작 파일 자세 중 want 그룹(이름 하나 또는 목록)의 자세만 고른다.
+
+    [수정 2026-12-10] 신규. 파일 순서 그대로 (볶음밥 안의 '접시 잡기' 같은 조각).
+
+    Raises:
+        ValueError: 동작 파일에 없는 그룹이 있을 때.
+    """
+    want = [want] if isinstance(want, str) else list(want)
+    have = set(m['groups'])
+    miss = [g for g in want if g not in have]
+    if miss:
+        raise ValueError(f'{job}: 동작 파일에 없는 그룹 {miss} '
+                         f'(있는 그룹: {sorted(g for g in have if g)})')
+    return [st for st, g in zip(m['steps'], m['groups']) if g in want]
+
+
+def load_config(path: str) -> dict:
+    """셀 동작 설정을 읽고 동작 파일까지 읽어 둔다.
+
+    Args:
+        path: config/cell_motions.yaml 형식 파일. 동작 파일 경로는 이
+            파일이 있는 폴더 기준.
+
+    Returns:
+        [수정 2026-12-10] group: 동작 파일 자세 중 그 그룹(이름 하나 또는
+        목록)만 → 큰 동작 안의 조각을 셀 작업 하나로.
+        셀 작업 이름 → {'file', 'name', 'speed', 'mode',
+        'arms': {팔 id: 궤적}, 'steps': [(팔 id, 'pose'|'gripper', 값)]}.
+        [수정 2026-12-09] mode: 'steps'(자세 단위) 또는 'trajectory'(점
+        30Hz). 설정에 없으면 동작 파일에 자세 목록이 있을 때 'steps'.
+
+    Raises:
+        OSError, ValueError: 설정이나 동작 파일이 잘못됐을 때.
+    """
+    with open(path, encoding='utf-8') as f:
+        data = yaml.safe_load(f) or {}
+    base = os.path.dirname(os.path.abspath(path))
+    out = {}
+    for job, spec in (data.get('jobs') or {}).items():
+        file = os.path.join(base, spec['file'])
+        m = load_motion(file)
+        arms = spec.get('arms') or {}
+        if spec.get('group'):                       # [수정 2026-12-10] 조각: 그 그룹 자세만, 자세 단위로
+            if spec.get('mode', PLAY_STEPS) != PLAY_STEPS:
+                raise ValueError(f'{job}: group 은 mode steps 에서만 씁니다')
+            m = dict(m, steps=_pick_groups(job, m, spec['group']))
+        mode = spec.get('mode') or (PLAY_STEPS if m['steps']
+                                    else PLAY_TRAJECTORY)
+        if mode == PLAY_STEPS:
+            if not m['steps']:
+                raise ValueError(f'{job}: mode steps 인데 동작 파일에 '
+                                 f'자세 목록(pose_steps)이 없습니다')
+            need = {mt for mt, _, _ in m['steps']}
+            if not need <= set(arms):
+                raise ValueError(f'{job}: arms 에 {sorted(need)} 가 '
+                                 f'필요합니다: {arms}')
+        elif mode == PLAY_TRAJECTORY:
+            if set(arms) != set(MOUNTS) or not m['tracks']:
+                raise ValueError(f'{job}: arms 에 robot1, robot2 가 모두 '
+                                 f'필요하고 협동 동작이어야 합니다: {arms}')
+        else:
+            raise ValueError(f'{job}: mode 는 steps 또는 trajectory: {mode}')
+        out[job] = {'file': file, 'name': m['name'],
+                    # [수정 2026-12-10] 작업에 speed 가 없으면 설정 맨 위 speed, 그것도 없으면 동작 파일 값
+                    'speed': int(spec.get('speed', data.get('speed', m['speed']))),
+                    'mode': mode,
+                    'arms': ({arms[k]: m['tracks'][k] for k in MOUNTS}
+                             if mode == PLAY_TRAJECTORY else {}),
+                    'steps': [(arms[mt], kind, val)
+                              for mt, kind, val in m['steps']
+                              if mt in arms]}
+    return out
+
+
+def plan(job: str, motion: dict) -> list:
+    """셀 작업 → [approach 구간, play 구간].
+
+    Args:
+        job: 셀 작업 이름(하위 작업 이름으로도 씀).
+        motion: load_config() 의 한 항목.
+
+    Returns:
+        Phase 두 개.
+    """
+    # 팔 Pi 의 구동부는 sample() 만 쓰고 numpy 가 없으므로 여기서만 import
+    from frybot_arm.choreography import Keyframe
+    from frybot_arm.choreography import Phase
+    from frybot_arm.choreography import SubJob
+    approach, play = {}, {}
+    for arm, track in motion['arms'].items():
+        q0 = tuple(track[0][1])
+        approach[arm] = SubJob(arm, job, q0, None,
+                               [Keyframe(APPROACH_SEC, q0, 'start')])
+        play[arm] = SubJob(arm, job, q0, None,
+                           [Keyframe(t, tuple(q), f'p{i}')
+                            for i, (t, q) in enumerate(track)])
+    return [Phase('approach', approach), Phase('play', play)]
+
+
+def plan_steps(job: str, motion: dict) -> list:
+    """[수정 2026-12-09] 자세 단위 셀 작업 → 자세마다 구간 하나.
+
+    구간에는 그 자세의 팔 하나만 있고 키프레임도 하나다. 그리퍼 단계는
+    그 팔의 지금 자세를 그대로 두는 키프레임(label 'gripper:<값>')이다.
+    팔마다 첫 자세의 label 은 'pose:first'(실물은 느린 속도로 감).
+
+    Args:
+        job: 셀 작업 이름(하위 작업 이름으로도 씀).
+        motion: load_config() 의 한 항목(mode steps).
+
+    Returns:
+        Phase 목록(자세 수만큼).
+
+    Raises:
+        ValueError: 자세가 하나도 없는 팔에 그리퍼 단계만 있을 때.
+    """
+    from frybot_arm.choreography import Keyframe
+    from frybot_arm.choreography import Phase
+    from frybot_arm.choreography import SubJob
+
+    steps = motion['steps']
+    last = {}
+    for arm, kind, val in steps:          # 그리퍼가 먼저 오면 그 팔의 첫 자세에 둠
+        if kind == 'pose' and arm not in last:
+            last[arm] = tuple(val)
+    phases, moved = [], set()
+    for i, (arm, kind, val) in enumerate(steps):
+        if arm not in last:
+            raise ValueError(f'{job}: {arm} 은 자세 없이 그리퍼만 있습니다')
+        q0 = last[arm]
+        if kind == 'gripper':
+            kf = Keyframe(GRIP_SEC, q0, f'{GRIP_LABEL}{int(val)}')
+        else:
+            q = tuple(val)
+            kf = Keyframe(STEP_SEC, q,
+                          FIRST_LABEL if arm not in moved else 'pose')
+            moved.add(arm)
+            last[arm] = q
+        phases.append(Phase(f's{i + 1}',
+                            {arm: SubJob(arm, job, q0, None, [kf])}))
+    return phases
+
+
+def sample(points: list, t: float) -> list:
+    """시각 t 의 관절값(도). 점 사이는 직선 보간, 범위 밖은 끝 값.
+
+    Args:
+        points: [(초, 도 6개)] 시각 오름차순.
+        t: 시각(초).
+    """
+    if t <= points[0][0]:
+        return list(points[0][1])
+    if t >= points[-1][0]:
+        return list(points[-1][1])
+    lo, hi = 0, len(points) - 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if points[mid][0] <= t:
+            lo = mid
+        else:
+            hi = mid
+    (ta, qa), (tb, qb) = points[lo], points[hi]
+    a = (t - ta) / max(tb - ta, 1e-9)
+    return [x + (y - x) * a for x, y in zip(qa, qb, strict=True)]

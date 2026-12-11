@@ -19,7 +19,6 @@ Master Controller 가 셀 작업 하나(arm_id = cook_cell)를 받으면 이 모
   STIR_FRY       웍질(wok_toss.py, 기본 two_pose = 크랭크 공식의 두
                  자세를 0.6초씩 왕복)을 작업 시간 동안 반복. 화구 위가
                  아니면 0도에서 화구로 가는 동작을 먼저 함
-                 ([수정 2026-12-01] 작업 지시 24 C: 주석 정정)
 주걱 실물이 없어 잡음·놓음은 그리퍼 닫힘·열림 상태로만 나타냅니다.
 
 ROS 없이 동작합니다.
@@ -37,8 +36,7 @@ from frybot_arm.cook_cell import CookCell
 CELL_JOBS = ('STIR_ASSIST', 'PLATE', 'PLACE_HANDOFF')
 # 웍 팔 한 대 작업 중 셀 모드에서 확정 동작으로 재생하는 것
 WOK_JOBS = ('STIR_FRY',)
-# 화구로 가는 구간 키프레임의 점 간격(초). [수정 2026-12-01] 작업 지시 24 C:
-# 주석 정정:
+# 화구로 가는 구간 키프레임의 점 간격(초).
 # 웍질 키프레임 간격은 wok_toss 의 dt(two_pose 0.6초)
 MOTION_DT = 0.05
 # 셀 작업의 arm_id
@@ -49,8 +47,6 @@ SCENE0 = {'gripper': 'open', 'spatula': 'stand', 'plate': 'stack',
           'food': 'none'}
 # 키프레임 이벤트(Master 가 장면 상태 /frybot_arm/cell_state 로 냄)
 #   grip:<물건>(그리퍼 닫음), release:<물건>(그리퍼 엶), food:<wok|plate>
-# [수정 2026-12-01] 작업 지시 24 arm A-3 삭제: EVENTS 튜플(읽는 곳 0건, 이벤트
-# 문자열은 master_controller._apply_event 가 따로 다룸)
 # 키프레임 재생 첫 구간의 최소 시간(초)
 _FIRST_SEC = 0.3
 
@@ -245,9 +241,6 @@ class Choreographer:
         down = -up
         right = c.right
         tip = (0.0, 0.0, g['tip_m'])
-        # [수정 2026-12-01] 작업 지시 24 arm A-5 삭제:
-        # stir_heading_offset·pour_dir_deg·
-        # pour_plate 속성(쓰기만 하고 읽는 곳 0건)
         plate = tuple(np.array(c.cfg['plate']['grip_offset_m'])
                       + [0.0, 0.0, g['tip_m']])
         flange = (0.0, 0.0, 0.0)
@@ -445,8 +438,6 @@ class Choreographer:
             kfs.append(Keyframe(until, tuple(q), 'hold_end', held))
         return SubJob(arm, job, tuple(q), held, kfs)
 
-    # [수정 2026-12-01] 작업 지시 24 arm A-10 삭제: start_q 인자(호출 4곳 모두
-    # 안 줌)
     def wok_toss(self, duration: float, at_hold: bool = True) -> SubJob:
         """웍 팔 STIR_FRY: 크랭크 웍질(팀 공식, wok_toss.py)의 한 주기 반복.
 
@@ -476,9 +467,6 @@ class Choreographer:
         kfs[-1].label = 'end'
         return SubJob(c.left, 'STIR_FRY', start, None, kfs)
 
-    # [수정 2026-12-01] 작업 지시 24 arm A-12 삭제: duration 인자(본문에서
-    # 버렸음.
-    # 구간 길이는 동작에 필요한 시간으로 정해짐)
     def plan(self, job: str) -> CellPlan:
         """셀 작업 하나를 구간 목록으로 푼다.
 

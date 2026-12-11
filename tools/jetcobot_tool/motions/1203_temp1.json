@@ -2345,5 +2345,7 @@
     "nanosec": 500000000
    }
   }
- ]
+ ],
+ "scene": "kitchen_table_wok_v4",
+ "mount": "robot1"
 }

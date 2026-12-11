@@ -11,8 +11,6 @@ builtin_interfaces/Time stamp
 # stamp: Central Control 이 AI 결과를 받아 다시 보낸 시각(ROS 시계)
 # robot_id: 손님을 안내 중인 로봇(AI 결과의 robot_id)
 string robot_id
-# [수정 2026-11-25] I/F 정의서 v0.2 이름: CheckIn -> RegisterVisit
-# [수정 2026-11-26] I/F v0.3 최종 판 이름: RegisterVisit -> CheckIn
 # visit_id: 안내 중인 손님 그룹의 방문 번호(CheckIn 의 visit_id)
 # [수정 2026-11-24] AI 결과에 없으면 Central Control 이 채움(위 설명)
 int64 visit_id

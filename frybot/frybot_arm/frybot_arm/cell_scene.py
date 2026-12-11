@@ -2,10 +2,10 @@
 
 두 팔의 관절값(/<arm>/joint_states)과 Master Controller 의 장면 상태
 (/frybot_arm/cell_state)를 받아 /frybot_arm/cell_markers(MarkerArray,
-프레임 cook_cell = 두 팔 밑동의 가운데)를 냅니다([수정 2026-12-01] 작업 지시 24
-C: 주석 정정). 웍·접시·화구·공구는 팀 저장소의
-STL(meshes/, 출처 config/motions/SOURCE.md)로 그립니다. 주걱은 실물이 없어
-그리지 않고, 오른팔 그리퍼의 닫힘(주황)·열림(회색)과 글자로 나타냅니다.
+프레임 cook_cell = 두 팔 밑동의 가운데)를 냅니다. 웍·접시·화구·공구는
+팀 저장소의 STL(meshes/, 출처 config/motions/SOURCE.md)로 그립니다. 주걱은
+실물이 없어 그리지 않고, 오른팔 그리퍼의 닫힘(주황)·열림(회색)과 글자로
+나타냅니다.
 """
 # [수정 2026-12-01] 새 파일: 양팔 조리 셀 1단계(시뮬)의 RViz 장면
 

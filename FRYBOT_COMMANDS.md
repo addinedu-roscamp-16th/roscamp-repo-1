@@ -3,13 +3,14 @@
 `frybot/` 폴더의 패키지를 받아서 빌드하고 실행하는 명령입니다. 전체 구조와 인터페이스는 [frybot/README.md](frybot/README.md)를 참고합니다.
 
 - 작성: 2026-11-19
+- 갱신: 2026-12-10 — 기본 플래너 `ccbs`, 지도 `test_map_v07` 반영. 작업 공간의 `scripts/stop_all.sh`(전체 종료)와 `scripts/cam_record.py`(천장 카메라 녹화)를 이 저장소 `scripts/`에 넣었습니다.
 - 갱신: 2026-11-30 — 개인 작업 공간의 2026-11-30 코드로 `frybot/`을 다시 덮어씀. 1 cm 지도 `test_map_v06b`, AMCL `sigma_hit: 0.05`(T-61), 배터리 낮음 해제 기준(30 %)과 5 % 알람(T-65~67)을 반영했습니다.
 - 갱신: 2026-11-27 — 개인 작업 공간의 2026-11-27 코드로 `frybot/`을 덮어쓴 것에 맞춤. 관리자 API 경로(`/api/admin/operations`), `auto_home` 기본 `false`와 자동 위치 추정, 지도 `test_map_v05`·`test_map_v06`(후진 도킹), 로봇별 바퀴 치수, `cmd_vel_timeout`, 서빙 팔, 손님 추적(`frybot_ai`), 천장 카메라를 반영했습니다.
 - 환경: Ubuntu 24.04, ROS 2 Jazzy, Gazebo Harmonic, Nav2 Jazzy
 - 확인(2026-11-30): 이 저장소의 `frybot/`만으로 새 작업 공간에서 빌드(9개 패키지), pytest, `fleet_bench --scenario rush --check`(기본 조합)를 다시 확인했습니다. 시뮬·실기기 런치는 다시 실행하지 않았습니다.
 - 확인(2026-11-27): 이 저장소의 `frybot/`만으로 새 작업 공간에서 빌드(9개 패키지), pytest, `fleet_bench --scenario rush --check`(기본 조합)를 확인했습니다. 시뮬·실기기 런치는 이 문서를 쓰면서 다시 실행하지 않았습니다.
 - `<run_id>`, `<방향>`처럼 꺾쇠로 적은 부분은 실제 값으로 바꿉니다.
-- 원본 작업 공간의 `docs/`와 `scripts/`(전체 종료 스크립트, 카메라 녹화, 실행 기록 등)는 이 저장소에 없습니다. `frybot/README.md`의 `docs/...`, `scripts/...`, `runs/...`, `archive/...` 링크와 경로는 열리지 않습니다.
+- 원본 작업 공간의 `docs/`, 실행 기록(`runs/`, `archive/`), 그리고 `scripts/`의 `stop_all.sh`·`cam_record.py`를 뺀 나머지는 이 저장소에 없습니다. `frybot/README.md`의 `docs/...`, `archive/...` 링크와 그 밖의 `scripts/...` 경로는 열리지 않습니다.
 
 ## 1. 받기와 빌드
 
@@ -99,7 +100,7 @@ ros2 launch frybot_arm cooking.launch.py
 | `map_id` | `proto` | 지도 이름 |
 | `robots` | `3` | 로봇 대수 (가상 매장은 7대까지) |
 | `scheduler` | `min_cost_eta_rh` | `min_cost`, `min_cost_eta`, `priority_greedy`, `fifo_nearest` |
-| `planner` | `sipp` | `ccbs`, `cooperative_astar`, `independent_astar` |
+| `planner` | `ccbs` | `sipp`, `ccbs`, `cbs`, `cooperative_astar`, `independent_astar` |
 | `rviz` | `true` | RViz 표시 |
 | `serving_arm` | 없음 | `real`이면 서빙 팔 작업을 `/<로봇>/serving_arm/arm_job`으로 넘김 |
 | `serving_robots` | 없음 | SERVE·COLLECT를 맡길 로봇(쉼표) |
@@ -150,6 +151,8 @@ ros2 launch frybot_bringup fleet_rviz.launch.py robots:=pinky1,pinky2,pinky3
 - `auto_home` 기본은 `false`입니다(2026-11-20부터). 연결된 로봇은 지금 자리에서 대기합니다. `auto_home:=true`면 위치가 잡힌 로봇이 출발 노드로 한 번 움직입니다.
 - 관제 PC의 천장 카메라 노드(`ceiling_locator`)가 기본으로 뜹니다. 카메라가 없으면 `ceiling_camera:=false`를 붙입니다(로봇도 카메라 판정을 기다리지 않음).
 - 종료는 런치 터미널에서 Ctrl-C입니다. 로봇 쪽도 함께 멈춥니다. 로봇에 프로그램이 남았으면 `robot_remote --all --stop`을 씁니다.
+- 다른 터미널에서 끌 때는 저장소 루트에서 `./scripts/stop_all.sh`(이 셸과 같은 `ROS_DOMAIN_ID`의 `frybot_bringup` 런치와 그 자손만 끔, `run_id`를 주면 그 실행만, `--dry-run`은 대상만 보여 줌)를 씁니다. 시뮬은 `export ROS_DOMAIN_ID=74` 뒤에 실행합니다. 녹화·`guest_tracker`·`occupancy_lab`처럼 런치가 띄우지 않은 것은 끄지 않습니다.
+- 천장 카메라(LKZC) 녹화: 런치를 띄운 뒤 `python3 scripts/cam_record.py --runs-dir ~/frybot_ws/runs --run-id latest`(관제 실행 기록과 같은 폴더에). 관제 실행 기록은 `~/frybot_ws/runs/<run_id>/`(central_control `run_dir` 기본값)이고, `--runs-dir`를 빼면 저장소 루트의 `runs/`에 저장되어 `latest`가 관제 폴더를 찾지 못합니다. 그 밖에 `--run-id <run_id>`, `--duration 60 --no-preview`. 저장소 루트 `runs/`는 커밋하지 않습니다(`.gitignore`의 `/runs/`). 미리보기 창에서 q 나 Ctrl-C 로 멈춥니다. 녹화 중에는 `ceiling_locator`가 장치를 열지 못하고 녹화가 남기는 `~/.frybot/ceiling/latest.jpg`를 씁니다. C920(자리 점유)과는 다른 카메라입니다.
 - Pinky 안에서 직접 띄울 때: `ros2 launch frybot_mobile robot.launch.py robot_id:=pinky1 map_id:=test_map_v05`
 - Pinky 안에서 드라이버만(수동 조종·센서 점검용): `ros2 launch frybot_mobile bringup.launch.py robot_id:=pinky1`. 관제 PC에서 `ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/pinky1/cmd_vel -p speed:=0.08 -p turn:=0.5`
 
@@ -261,12 +264,13 @@ curl -s http://localhost:8080/api/events
 | 하려는 것 | 명령 |
 |---|---|
 | 한 시나리오의 모든 조합 | `ros2 run frybot_control fleet_bench --scenario rush` |
-| 기본 조합만, 통과 판정까지 | `ros2 run frybot_control fleet_bench --scenario rush --schedulers min_cost_eta_rh --planners sipp --check` |
+| 기본 조합만, 통과 판정까지 | `ros2 run frybot_control fleet_bench --scenario rush --schedulers min_cost_eta_rh --planners ccbs --check` |
 | 조합을 골라 3회 평균, CSV 저장 | `ros2 run frybot_control fleet_bench --scenario bottleneck --seeds 3 --schedulers min_cost min_cost_eta_rh --planners sipp ccbs --csv raw.csv --csv-mean mean.csv` |
-| 실측 지도 이동 명령 비교 | `ros2 run frybot_control fleet_bench --scenario moves --map-id test_map_v05 --robots 2 --seeds 30 --schedulers min_cost_eta_rh --planners sipp independent_astar --jobs 8` |
+| v07에서 SIPP·CCBS·CBS 비교 | `ros2 run frybot_control fleet_bench --scenario moves --map-id test_map_v07 --robots 2 --time-model measured --seeds 30 --schedulers min_cost_eta_rh --planners sipp ccbs cbs --check --csv v07m_raw.csv --csv-mean v07m_mean.csv` |
 
 - 시나리오는 `normal`, `rush`, `bottleneck`, `moves`(실측 지도)입니다. `--check`는 못 넘으면 종료 코드 1을 돌려줍니다.
 - 관제 로직이나 스케줄러·플래너를 고쳤으면 `fleet_bench --scenario rush` 결과를 고치기 전과 비교합니다.
+- 최종 v07 비교 결과와 CCBS 기본 선택 근거는 [2026-12-09 보고서](docs/2026-12-09_V07_PLANNER_COMPARE.md) 참조.
 
 ## 7. 지도
 
@@ -276,7 +280,7 @@ curl -s http://localhost:8080/api/events
 | 지도를 고친 뒤 PC에 반영 | `colcon build --symlink-install --packages-select frybot_control frybot_web` |
 | 지도를 로봇에 반영 | 3장의 배포 명령 |
 
-- 지도 폴더는 `frybot/frybot_control/frybot_control/maps/<map_id>/`입니다(`proto`, `test_map_v001`, `test_map_v002`, `test_map_v03`, `test_map_v04`, `test_map_v05`, `test_map_v06`, `test_map_v06b`).
+- 지도 폴더는 `frybot/frybot_control/frybot_control/maps/<map_id>/`입니다(`proto`, `test_map_v001`, `test_map_v002`, `test_map_v03`, `test_map_v04`, `test_map_v05`, `test_map_v06`, `test_map_v06b`, `test_map_v07`).
 - `roadmap.json`의 `"dock_backwards"`: 그 지도의 도크에 뒤로 들어갈지. 키가 없으면 실측 지도는 `true`, `test_map_v04`·`test_map_v05`는 `false`(전진). 바꾼 뒤에는 PC 빌드와 로봇 배포가 필요합니다.
 
 ## 8. 하지 말 것

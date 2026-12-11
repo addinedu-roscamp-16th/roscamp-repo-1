@@ -79,10 +79,6 @@ def test_t24_wait_needs_real_yield():
     assert c.m['replans'] == before + 1              # 기다리지 않고 처리
 
 
-# [수정 2026-12-05] (나) 되돌림으로 test_optimistic_table_holds_robot_
-# waiting_to_restart 삭제(pending_goal 로봇은 다시 5초 점유, T-87)
-
-
 def test_optimistic_table_moving_robot_still_five_seconds():
     """낙관 예약표에서 움직이는 로봇은 지금 잡은 노드만 5초."""
     w = _world()

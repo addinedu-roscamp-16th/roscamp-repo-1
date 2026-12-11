@@ -138,12 +138,6 @@ class TimelineRun:
         self.started, self.finished = [], []
         self.t0 = None
 
-    @property
-    def duration(self) -> float:
-        """계획 전체 길이(초) = 가장 늦게 끝나는 하위 작업."""
-        return max((at + max(s.duration for s in ph.subjobs.values())
-                    for at, ph in self.items), default=0.0)
-
     def step(self, cancel_requested: bool) -> str | None:
         """한 번 확인한다.
 

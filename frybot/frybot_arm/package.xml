@@ -7,7 +7,6 @@
   <description>Frybot Cooking Package (조리 팔 A 치킨 / B 웍): FrybotArm Master Controller,
     FrybotArm Controller, Camera Streamer. FrybotArm Controller 는 시간 기반 대역(arm_controller,
     관절 애니메이션)과 실물 구동부(cook_arm_driver, pymycobot) 두 가지입니다.</description>
-  <!-- [수정 2026-12-01] 작업 지시 24 C: 주석 정정: 실물 구동부 cook_arm_driver 가 있음 -->
   <maintainer email="oneteam@example.com">OneTeam</maintainer>
   <license>Apache-2.0</license>
   <!-- 실행 의존: 노드(rclpy, 메시지·액션)와 런치(launch, launch_ros) -->

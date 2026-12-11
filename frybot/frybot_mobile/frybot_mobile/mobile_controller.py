@@ -26,6 +26,7 @@ NavigateRoute 경로를 허가(TrafficGrant)받은 구간까지만 주행하고,
 상태를 10 Hz 로 보고한다.
 """
 import math
+import os
 import threading
 import time
 
@@ -335,6 +336,20 @@ class MobileController(Node):
                        try_t0=0.0, try_pos=(0.0, 0.0), goal_fk=None)
         # docks by node position; dk = state of the docking approach in progress
         self.docks = {(round(d['x'], 3), round(d['y'], 3)): d for d in docks().values()}
+        # [프로토A+ 2026-12-10] 조리대 마커 도킹 연결(환경변수 MARKER_DOCK=1 일 때만). 경로가 [.., A1|B1, D1_IN, D1_STOP]
+        # 로 끝나고 A1|B1 에 도착하면, 나머지 구간(D1_IN, D1_STOP, 후진 도킹) 대신 사용자의 마커 도킹 프로그램
+        # (aruco_dock_counter.py, /dock/cmd 에 'dock 29', /dock/state 로 결과)을 실행한다. 아니면 원래 동작.
+        self.md_on = os.environ.get('MARKER_DOCK', '0') == '1'
+        self.md_id = int(os.environ.get('MARKER_DOCK_ID', '29'))
+        self.md_last = os.environ.get('MARKER_DOCK_NODE', 'D1_STOP')
+        self.md_from = set(os.environ.get('MARKER_DOCK_FROM', 'A1,B1').split(','))
+        self.md_timeout = float(os.environ.get('MARKER_DOCK_TIMEOUT', '120'))
+        self.md_state = ''
+        if self.md_on:
+            self.md_pub = self.create_publisher(String, '/dock/cmd', 10)
+            self.create_subscription(String, '/dock/state', self._md_cb, 10, callback_group=cb)
+            self.get_logger().info(f'{self.rid}: marker dock hook ON (marker {self.md_id}, from {sorted(self.md_from)} '
+                                   f'-> {self.md_last}, timeout {self.md_timeout:.0f} s)')
         # [수정 2026-11-26] 후진 도킹(사용자 결정 방안 다: 모든 도크 후진).
         # 실측 지도는 기본 True(도크에 뒤로 들어감, 도킹 서버 dock_backwards 도
         # navigator.py 가 실측 지도에서 true), 가상 매장(proto)의 마커 도크는
@@ -408,16 +423,15 @@ class MobileController(Node):
                      goal_callback=lambda g_: GoalResponse.ACCEPT, cancel_callback=lambda g_: CancelResponse.ACCEPT,
                      handle_accepted_callback=self._accepted, callback_group=cb)
         # 팔 작업 액션 서버. 늘 /<robot>/serving_arm/arm_job 으로 전달(받는
-        # 쪽은 대역 serving_arm_sim 또는 실물 구동부, [수정 2026-12-01] 작업
-        # 지시 24 C: 주석 정정)
+        # 쪽은 대역 serving_arm_sim 또는 실물 구동부)
         # [수정 2026-12-01] 작업 지시 24 mobile A-5: _arm_job 래퍼를 지우고
         # _arm_forward 를 직접 씀
         ActionServer(self, ArmJob, f'/{self.rid}/arm_job',
                      execute_callback=self._arm_forward,
                      cancel_callback=lambda g_: CancelResponse.ACCEPT,
                      callback_group=cb)
-        # [수정 2026-11-20] 실물 서빙 팔로 넘길 때만 만드는 액션 클라이언트
-        # [수정 2026-12-01] 늘 만듦(대역 serving_arm_sim 도 같은 액션을 받음).
+        # [수정 2026-12-01] 팔 구동부로 넘기는 액션 클라이언트. 늘 만듦(대역
+        # serving_arm_sim 도 같은 액션을 받음, 11-20 에는 실물일 때만).
         # 자세 연동은 arm_link(serving_arm:=real)일 때만
         self.arm_cli = ActionClient(
             self, ArmJob, f'/{self.rid}/serving_arm/arm_job',
@@ -664,7 +678,11 @@ class MobileController(Node):
 
     # [수정 2026-11-17] 신규 (UR-17, 19): 서빙 팔 상태 보고
     def _publish_arm(self) -> None:
-        """서빙 팔의 상태를 /fleet/arm_status 로 보낸다 (대역: 오류 없음)."""
+        """서빙 팔의 상태를 /fleet/arm_status 로 보낸다(오류 없음으로 보고).
+
+        대역만이 아니라 serving_arm:=real 일 때도 같은 보고(오류 필드를
+        채우지 않음).
+        """
         if self.measured_map and not self.have_truth:  # 위치 모르면 안 냄
             return
         busy = self.arm_state != 'IDLE'
@@ -802,7 +820,9 @@ class MobileController(Node):
             res.reached_index, res.reason = reached, 'ARM_BUSY'
             gh.abort()
             return res
-        # [수정 2026-11-17] UR-03: 안내 경로면 카메라 프레임을 보내기 시작
+        # [수정 2026-11-17] UR-03: 안내 경로의 목표 핸들을 둠(동행 확인용)
+        # 이 자리는 guide_goal 만 둠. 카메라 프레임은 시뮬에서만 sim_backend
+        # 가 보냄
         if guide:
             self.guide_goal, self.track_warned = gh, False
         dt, lost_since = 0.05, None  # 주기(s), 손님 놓친 시각
@@ -876,6 +896,23 @@ class MobileController(Node):
                 self.nav_state = 'WAIT_GRANT'
                 time.sleep(dt)
                 continue
+            # [프로토A+ 2026-12-10] 조리대 마커 도킹: A1|B1 에 도착했고 남은 경로가 [D1_IN, D1_STOP] 이면
+            # 우리 도킹 프로그램으로 대신한다 (벽 정면 자세로 도착해 있어야 함)
+            if (self.md_on and not guide and not yielding and tgt >= 1 and tgt == len(route) - 2
+                    and route[-1].node_id == self.md_last and route[tgt - 1].node_id in self.md_from):
+                why = self._marker_dock(gh, dt)
+                if why == 'OK':
+                    reached = self.reached = len(route) - 1
+                    self.node_id, self.drive_error = route[-1].node_id, False
+                    self._fb(gh, pv, reached, 'MOVING')
+                    continue                                      # 다음 반복에서 마지막 노드 도착으로 끝남
+                if why == 'STOPPED':
+                    continue                                      # 비상정지·취소·선점은 반복 처음의 확인이 처리
+                self._stop()
+                self.nav_state, self.drive_error = 'IDLE', True
+                res.reached_index, res.reason = reached, why
+                gh.abort()
+                return res
             # [수정 2026-11-17] UR-03: 동행 확인을 추적 토픽 기준으로 바꿈
             # (_guest_away). 멈춤·재출발 거리와 시간 초과는 그대로
             if guide and tgt > 0:
@@ -1347,6 +1384,47 @@ class MobileController(Node):
         self.det = (yaw, time.time(), self.x + math.cos(self.yaw) * bx - math.sin(self.yaw) * by,
                     self.y + math.sin(self.yaw) * bx + math.cos(self.yaw) * by)
 
+    # [프로토A+ 2026-12-10] 조리대 마커 도킹 연결
+    def _md_cb(self, m):
+        self.md_state = m.data
+
+    def _marker_dock(self, gh, dt) -> str:
+        """사용자 마커 도킹 프로그램에 dock 을 시키고 끝날 때까지 기다린다.
+
+        Returns:
+            'OK'(DONE), 'STOPPED'(비상정지·취소·선점으로 멈춤), 'MARKER_DOCK_FAILED'(FAIL), 'MARKER_DOCK_TIMEOUT'.
+        """
+        self._stop()
+        self.nav_state = 'DOCKING'
+        self.md_state = ''
+        time.sleep(0.7)                    # 예전 상태 메시지(0.5초 주기 재발행)가 지나가게 한 뒤 비움
+        self.md_state = ''
+        self.md_pub.publish(String(data=f'dock {self.md_id}'))
+        t0, seen_search = time.time(), False
+        self.get_logger().info(f'{self.rid}: marker dock started (dock {self.md_id})')
+        while rclpy.ok():
+            if self.estop or gh is not self.cur or gh.is_cancel_requested or gh is self.void:
+                self.md_pub.publish(String(data='stop'))
+                self.get_logger().warn(f'{self.rid}: marker dock stopped (estop/cancel/preempt)')
+                time.sleep(0.5)
+                return 'STOPPED'
+            st = self.md_state
+            if st.startswith('SEARCH'):
+                seen_search = True
+            if st.startswith('FAIL') and (seen_search or time.time() - t0 > 2.0):
+                self.get_logger().error(f'{self.rid}: marker dock failed: {st}')
+                return 'MARKER_DOCK_FAILED'
+            if st.startswith('DONE') and seen_search:
+                self.get_logger().info(f'{self.rid}: marker dock done: {st}')
+                return 'OK'
+            if time.time() - t0 > self.md_timeout:
+                self.md_pub.publish(String(data='stop'))
+                self.get_logger().error(f'{self.rid}: marker dock timeout ({self.md_timeout:.0f} s)')
+                time.sleep(0.5)
+                return 'MARKER_DOCK_TIMEOUT'
+            time.sleep(dt)
+        return 'STOPPED'
+
     def _dock_segment(self, key, d, reverse, dt, prev):
         """Last segment of a route that ends on dock `d`. Returns True once the robot stands on the dock pose.
         start -> turn (to the dock heading) -> docking (Nav2 docking server) -> trim (heading), or, when the dock is
@@ -1742,7 +1820,11 @@ class MobileController(Node):
         return False
 
     def _refresh_costmap(self):
-        """While driving, rebuild the local costmap from the newest scan once a second (see _nav2_segment)."""
+        """주행 중 1초마다 지역 costmap 을 최신 스캔으로 다시 채운다.
+
+        가상 매장 Nav2 에서만 하고 실측 지도에서는 하지 않음
+        (_nav2_segment 참고).
+        """
         if not self.measured_map and self.n2['key'] is not None and self.clear_local.service_is_ready():
             self.clear_local.call_async(ClearEntireCostmap.Request())
 
@@ -1782,13 +1864,9 @@ class MobileController(Node):
             n.update(key=None, state='', handle=None)
 
     # ------------------------------------------------------------ Arm Controller (serving arm on the AMR)
-    # [수정 2026-12-01] 작업 지시 24 mobile A-5 삭제: _arm_job(상태 두 줄 뒤
-    # _arm_forward 를 부르기만 함). 그 두 줄은 _arm_forward 맨 앞으로 옮김
-
     # [수정 2026-11-20] 신규: 팔 작업을 /<robot>/serving_arm/arm_job 으로
-    # 넘김(받는 쪽은 실물 구동부 또는 대역 serving_arm_sim, [수정 2026-12-01]
-    # 작업 지시 24 C: 주석 정정)
-    # (frybot_arm/master_controller 와 같은 방식)
+    # 넘김(frybot_arm/master_controller 와 같은 방식). 받는 쪽은 실물 구동부
+    # 또는 대역 serving_arm_sim
     def _arm_forward(self, gh) -> ArmJob.Result:
         """팔 작업을 /<robot>/serving_arm/arm_job 으로 넘기고 결과를 돌려준다.
 

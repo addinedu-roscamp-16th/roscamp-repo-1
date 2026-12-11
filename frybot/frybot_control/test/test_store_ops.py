@@ -128,8 +128,7 @@ def test_seat_zones_clear_of_roadmap():
 def test_real_launch_does_not_turn_store_on():
     """실기기 런치의 store·cooking 인자 기본값이 꺼짐(false)인지.
 
-    [수정 2026-12-01] 작업 지시 24 C: 주석 정정: 원문 '넘기지 않음'은
-    store:=true 일 때 넘기므로 틀림.
+    store:=true 일 때는 두 인자를 넘김.
     """
     root = Path(__file__).resolve().parents[2] / 'frybot_bringup' / 'launch'
     for name in ('real.launch.py', 'robots.launch.py'):

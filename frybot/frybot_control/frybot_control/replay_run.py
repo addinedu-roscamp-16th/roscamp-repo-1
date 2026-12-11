@@ -30,8 +30,7 @@ KEY_EVENTS = ('PLAN', 'REPLAN', 'ZONE_REQUEST', 'PLAN_WAIT', 'YIELD_WAIT',
               'YIELD_SKIP', 'RETREAT', 'ROUTE_RETRY', 'TASK_DONE')
 
 
-# [수정 2026-11-18] W3: TimeModel·Bot 과 모의 로봇 이동 코드는 mock_fleet 으로
-# 옮겨 삭제함(fleet_bench 와 같은 모의 로봇을 씀)
+# 모의 로봇(TimeModel·Bot, 이동 코드)은 fleet_bench 와 같은 mock_fleet 것을 씀
 class ReplayWorld(MockFleet):
     """FleetCore 에 모의 로봇을 붙여 시간 순서대로 실행함."""
 
@@ -429,7 +428,9 @@ def main() -> None:
     # 가상 매장 실행은 map_version 이 'frybot_...' 이라 빈 값(proto)으로 둠
     map_id = manifest.get('map_version', '')
     os.environ['FRYBOT_MAP_ID'] = '' if map_id.startswith('frybot_') else map_id
-    # 지역 import 인 이유는 확인 필요(Graph 는 만들 때 FRYBOT_MAP_ID 를 읽음)
+    # 지역 import 일 필요는 없음:
+    # layout 은 import 때 FRYBOT_MAP_ID 를 읽지 않고 Graph() 를 만들 때
+    # 읽으며, 맨 위의 mock_fleet 가 이미 layout 을 import 함(순환 없음)
     from .layout import Graph
     overhead, speed, n = fit_segments(rows, Graph())
     print(f'{args.run_dir}: 지도 {map_id}, 로봇 {manifest["robots"]}, '

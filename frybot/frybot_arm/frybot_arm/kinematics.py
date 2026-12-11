@@ -23,9 +23,6 @@ import numpy as np
 # make_toss_크랭크스냅_1.2초_20261127.py 의 lo·hi)
 TEAM_LIMITS_DEG = ((-168.0, 168.0), (-140.0, 140.0), (-150.0, 150.0),
                    (-150.0, 150.0), (-155.0, 160.0), (-180.0, 180.0))
-# [수정 2026-12-01] 작업 지시 24 arm A-16 삭제: PYMYCOBOT_LIMITS_DEG(cell_check
-# 의
-# 참고 출력에만 쓰였음. 같은 값이 cook_arm_driver·serving_arm_driver 에 있음)
 # IK 해를 한계 안쪽으로 이만큼 떨어뜨려 찾음(도). 서빙 팔 rest 자세를
 # 정할 때 쓴 여유(2도)와 같음
 IK_LIMIT_MARGIN_DEG = 2.0

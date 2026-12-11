@@ -3,16 +3,17 @@
 Continuous time, one search state per (node, safe interval). Already-planned robots are fixed
 obstacles in the reservation table (prioritized planning), so one query costs about as much as A*.
 
-기본 경로 계획기. 먼저 계획된 로봇의 예약(ReservationTable)을 고정
-장애물로 보고, 로봇 한 대의 경로를 (노드, 안전 구간) 상태 위에서 시간
-최단으로 찾는다. 노드에서 기다리는 시간도 결과의 depart 로 나온다.
+우선순위 SIPP 경로 계획기(ccbs 의 하위 탐색·대체 계획에도 씀). 먼저
+계획된 로봇의 예약(ReservationTable)을 고정 장애물로 보고, 로봇 한 대의
+경로를 (노드, 안전 구간) 상태 위에서 시간 최단으로 찾는다. 노드에서
+기다리는 시간도 결과의 depart 로 나온다.
 """
 import heapq
 from .base import PathPlanner, Step, INF, start_interval_end
 
 
 class SippPlanner(PathPlanner):
-    """우선순위 SIPP 플래너(PLANNERS['sipp'], 기본값)."""
+    """우선순위 SIPP 플래너(PLANNERS['sipp']). 기본 계획기는 ccbs."""
 
     name = 'sipp'
     coordinated = True

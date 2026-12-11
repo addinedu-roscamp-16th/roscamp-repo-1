@@ -101,6 +101,101 @@ def ros_api(path, body=None):
         raise WebError(503, 'RESULT_UNCONFIRMED') from exc
 
 
+# [수정 2026-12-10] 작업 지시 44: 관제 접수로 만든 웹 방문의 관제 연결
+def ros_visit_link(cur, visit_id):
+    """웹 방문 번호로 관제 방문 연결을 찾는다.
+
+    Args:
+        cur: DB 커서.
+        visit_id: 웹 방문 번호.
+
+    Returns:
+        방문 접수 요청(web_request operation='visit')의 operation_result
+        {'ros_visit_id', 'session', 'table_id'}. 관제 접수가 아니면 None.
+    """
+    cur.execute(
+        "SELECT operation_result FROM web_request WHERE operation='visit' "
+        "AND JSON_UNQUOTE(JSON_EXTRACT(response, '$.visit_id'))=%s "
+        'AND operation_result IS NOT NULL', (str(visit_id),),
+    )
+    row = cur.fetchone()
+    return json.loads(row['operation_result']) if row else None
+
+
+# [수정 2026-12-10] 작업 지시 44: 관제 상태 → 웹 방문·테이블 동기화.
+# 관제 방문 상태 → 화면 안내 단계, 관제 테이블 상태 → 웹 테이블 상태
+# (그 밖의 COLLECTING·WAIT_EMPTY_*·CLOSED 는 CLEANING)
+ROS_GUIDE = {'ASSIGNED': 'TO_ENTRANCE', 'GUIDING': 'GUIDING',
+             'SEATED': 'ARRIVED', 'GUIDE_FAILED': 'EXCEPTION'}
+ROS_TABLE = {'AVAILABLE': 'AVAILABLE', 'ASSIGNED': 'ASSIGNED',
+             'IN_USE': 'IN_USE', 'VACANT_CHECK': 'IN_USE'}
+ROS_VISIT_LINKS = (
+    'SELECT v.visit_id, v.status, v.table_id, w.operation_result '
+    'FROM web_request w JOIN visit v ON v.visit_id = CAST('
+    "JSON_UNQUOTE(JSON_EXTRACT(w.response, '$.visit_id')) AS UNSIGNED) "
+    "WHERE w.operation='visit' AND w.operation_result IS NOT NULL "
+    "AND v.status<>'END_OF_USE'"
+)
+
+
+def sync_ros_visits(cur):
+    """관제 /api/state 로 연결된 웹 방문·테이블 상태를 맞춘다.
+
+    Args:
+        cur: DB 커서.
+
+    Returns:
+        {웹 방문 번호: 안내 진행(dict)}. 관제 주소가 없거나 관제가 답하지
+        않으면 None(화면은 DB 값 그대로). 관제 세션이 바뀐 방문은 안내
+        단계를 EXCEPTION 으로 둔다(매핑이 깨짐, 다시 맞추지 않음).
+    """
+    if not os.environ.get('FRYBOT_ROS_WEB_URL'):
+        return None
+    try:
+        rest = ros_api('/api/state').get('rest') or {}
+        session = ros_api('/api/order-state?order_id=0').get('session')
+    except WebError:
+        return None
+    ros_tables = {t['id']: t for t in rest.get('tables', [])}
+    ros_visits = {v['id']: v for v in rest.get('visits', [])}
+    cur.execute('SELECT table_id FROM dining_table')
+    for row in cur.fetchall():
+        t = ros_tables.get(row['table_id'])
+        if t is not None:
+            status = ROS_TABLE.get(t['state'], 'CLEANING')
+            cur.execute('UPDATE dining_table SET status=%s '
+                        'WHERE table_id=%s AND status<>%s',
+                        (status, row['table_id'], status))
+    cur.execute(ROS_VISIT_LINKS)
+    guides = {}
+    for row in cur.fetchall():
+        link = json.loads(row['operation_result'])
+        guide = {'state': 'EXCEPTION', 'robot_id': None,
+                 'queue_position': None, 'eta_sec': None, 'progress': None}
+        guides[row['visit_id']] = guide
+        rv = ros_visits.get(link['ros_visit_id'])
+        if link.get('session') != session or rv is None:
+            continue
+        guide['state'] = ROS_GUIDE.get(rv['state'], 'ARRIVED')
+        guide['progress'] = 1 if guide['state'] == 'ARRIVED' else None
+        if rv['state'] in ('LEFT', 'CANCELED', 'REJECTED'):
+            cur.execute("UPDATE visit SET status='END_OF_USE', "
+                        'ended_at=NOW(3) WHERE visit_id=%s',
+                        (row['visit_id'],))
+            continue
+        table_id = rv.get('table') or row['table_id']
+        t = ros_tables.get(table_id) or {}
+        status = row['status']
+        if (status == 'ASSIGNED' and t.get('visit') == rv['id']
+                and t.get('state') in ('IN_USE', 'VACANT_CHECK')):
+            status = 'IN_USE'
+        if (status, table_id) != (row['status'], row['table_id']):
+            cur.execute(
+                'UPDATE visit SET status=%s, table_id=%s WHERE visit_id=%s',
+                (status, table_id, row['visit_id']))
+    return guides
+
+
 def ros_order_binding(visit_id):
     try:
         bindings = json.loads(os.environ.get('FRYBOT_ROS_VISIT_BINDINGS') or '{}')
@@ -181,6 +276,10 @@ def web_orders(cur, condition, args=()):
 
 @app.get('/api/tables')
 def web_tables():
+    # [수정 2026-12-10] 작업 지시 44: 관제 연동이면 테이블 상태를 먼저 맞춤
+    if os.environ.get('FRYBOT_ROS_WEB_URL'):
+        with db() as c, c.cursor() as cur:
+            sync_ros_visits(cur)
     return [web_table(row) for row in tables()]
 
 
@@ -198,6 +297,8 @@ def web_menu(table_id: int | None = None):
 @app.get('/api/visits/{visit_id}/status')
 def web_visit_status(visit_id: int, order_id: str | None = None):
     with db() as c, c.cursor() as cur:
+        # [수정 2026-12-10] 작업 지시 44: 관제 방문 상태·안내 단계 동기화
+        guides = sync_ros_visits(cur)
         cur.execute(
             'SELECT visit_id, status, party_size, table_id, queue_no FROM visit WHERE visit_id=%s',
             (visit_id,),
@@ -214,7 +315,11 @@ def web_visit_status(visit_id: int, order_id: str | None = None):
         if order_id is not None:
             orders = [item for item in orders if item['order_id'] == order_id]
         return {
-            **visit, 'visit_id': str(visit_id), 'guide': web_visit_guide(visit), 'can_end': can_end,
+            # [수정 2026-12-10] 작업 지시 44: 관제 연결 방문은 관제 안내 단계
+            **visit, 'visit_id': str(visit_id),
+            'guide': (guides[visit_id] if guides and visit_id in guides
+                      else web_visit_guide(visit)),
+            'can_end': can_end,
             'orders': orders, 'version': time.time_ns() // 1000,
         }
 
@@ -222,6 +327,8 @@ def web_visit_status(visit_id: int, order_id: str | None = None):
 @app.get('/api/admin/overview')
 def web_admin_overview():
     with db() as c, c.cursor() as cur:
+        # [수정 2026-12-10] 작업 지시 44: 관제 연동이면 먼저 동기화
+        ros_connected = sync_ros_visits(cur) is not None
         cur.execute(
             'SELECT t.*, v.created_at FROM v_table_board t '
             'LEFT JOIN visit v USING (visit_id) ORDER BY t.table_id'
@@ -240,7 +347,9 @@ def web_admin_overview():
                  "COALESCE(o.completed_at, o.created_at) >= NOW() - INTERVAL 30 MINUTE",
         )
         return {
-            'server_time': datetime.now(UTC).isoformat(), 'ros_connected': False,
+            'server_time': datetime.now(UTC).isoformat(),
+            # [수정 2026-12-10] 작업 지시 44: 관제 응답 여부
+            'ros_connected': ros_connected,
             'tables': table_rows, 'orders': orders, 'robots': [], 'tasks': [],
             'alarms': [], 'version': time.time_ns() // 1000,
         }
@@ -248,14 +357,19 @@ def web_admin_overview():
 
 
 class WebError(Exception):
-    def __init__(self, status, code):
+    # [수정 2026-12-10] 작업 지시 44: 관제 거절 사유(message)를 함께 돌려줌
+    def __init__(self, status, code, message=None):
         self.status = status
         self.code = code
+        self.message = message
 
 
 @app.exception_handler(WebError)
 def web_error_response(request, error):
-    return JSONResponse(status_code=error.status, content={'error': {'code': error.code}})
+    body = {'code': error.code}
+    if error.message:
+        body['message'] = error.message
+    return JSONResponse(status_code=error.status, content={'error': body})
 
 
 class WebRequest(BaseModel):
@@ -325,6 +439,11 @@ def web_create_visit(request: VisitRequest):
         cached = web_request(cur, 'visit', request)
         if cached is not None:
             return cached
+        # [수정 2026-12-10] 작업 지시 44: 관제 연동이면 관제 접수(CheckIn)가
+        # 테이블을 정하고 GUIDE 임무를 냄. 웹 방문은 그 테이블로 만들고
+        # 관제 방문 번호·세션을 이 요청 기록에 남겨 주문·종료에 씀
+        if os.environ.get('FRYBOT_ROS_WEB_URL'):
+            return web_create_ros_visit(cur, request)
         cur.execute(
             "SELECT table_id FROM dining_table WHERE status='AVAILABLE' AND seats >= %s "
             'ORDER BY seats, table_id LIMIT 1 FOR UPDATE', (request.party_size,),
@@ -347,12 +466,59 @@ def web_create_visit(request: VisitRequest):
         })
 
 
+# [수정 2026-12-10] 작업 지시 44: 관제 접수로 웹 방문 만들기
+def web_create_ros_visit(cur, request):
+    """관제 접수(CheckIn)로 테이블을 받고 웹 방문을 만든다.
+
+    Args:
+        cur: DB 커서.
+        request: 방문 접수 요청.
+
+    Returns:
+        화면에 돌려줄 접수 결과(ASSIGNED).
+
+    Raises:
+        WebError: 관제 거절(409, 사유 포함), 관제 응답 이상·웹 DB 에
+            그 테이블이 없음(503).
+    """
+    session = ros_api('/api/order-state?order_id=0').get('session')
+    result = ros_api('/api/visits', {'party_size': request.party_size})
+    if not result.get('ok'):
+        raise WebError(409, 'VISIT_NOT_ALLOWED', result.get('message'))
+    table_id = result.get('table_id')
+    ros_visit_id = result.get('visit_id')
+    if (not isinstance(session, str) or not session
+            or type(table_id) is not int or type(ros_visit_id) is not int
+            or table_id <= 0 or ros_visit_id <= 0):
+        raise WebError(503, 'RESULT_UNCONFIRMED')
+    cur.execute('SELECT table_id FROM dining_table WHERE table_id=%s '
+                'FOR UPDATE', (table_id,))
+    if cur.fetchone() is None:
+        raise WebError(503, 'RESULT_UNCONFIRMED',
+                       f'웹 DB 에 테이블 {table_id} 이 없습니다')
+    # 관제가 이 테이블을 새로 배정했으므로 웹에 남은 옛 방문은 끝난 것으로 봄
+    cur.execute("UPDATE visit SET status='END_OF_USE', ended_at=NOW(3) "
+                'WHERE active_table_id=%s', (table_id,))
+    cur.execute('INSERT INTO visit (party_size, table_id, status) '
+                "VALUES (%s,%s,'ASSIGNED')", (request.party_size, table_id))
+    visit_id = cur.lastrowid
+    cur.execute("UPDATE dining_table SET status='ASSIGNED' "
+                'WHERE table_id=%s', (table_id,))
+    return web_save_request(cur, 'visit', request, {
+        'visit_id': str(visit_id), 'status': 'ASSIGNED',
+        'table_id': table_id, 'queue_no': None,
+    }, {'ros_visit_id': ros_visit_id, 'session': session,
+        'table_id': table_id})
+
+
 @app.post('/api/orders')
 def web_create_order(request: OrderRequest):
     with db() as c, c.cursor() as cur:
         cached = web_request(cur, 'order', request)
         if cached is not None:
             return cached
+        # [수정 2026-12-10] 작업 지시 44: 착석 확인(관제 IN_USE)을 먼저 반영
+        sync_ros_visits(cur)
         cur.execute('SELECT table_id, status FROM visit WHERE visit_id=%s FOR UPDATE', (int(request.visit_id),))
         visit = cur.fetchone()
         if visit is None or visit['status'] != 'IN_USE' or visit['table_id'] != request.table_id:
@@ -367,7 +533,12 @@ def web_create_order(request: OrderRequest):
             raise WebError(409, 'MENU_UNAVAILABLE')
         link = None
         if os.environ.get('FRYBOT_ROS_WEB_URL'):
-            binding = ros_order_binding(request.visit_id)
+            # [수정 2026-12-10] 작업 지시 44: 관제 접수 방문은 자동 연결,
+            # 없으면 예전처럼 FRYBOT_ROS_VISIT_BINDINGS
+            visit_link = ros_visit_link(cur, request.visit_id)
+            binding = ({'visit_id': visit_link['ros_visit_id'],
+                        'session': visit_link['session']}
+                       if visit_link else ros_order_binding(request.visit_id))
             codes = {'치킨': 'FRIED', '볶음밥': 'FRIED_RICE'}
             menu_codes = {row['menu_id']: codes.get(row['name']) for row in menu_rows}
             if any(code is None for code in menu_codes.values()):
@@ -378,7 +549,8 @@ def web_create_order(request: OrderRequest):
                 'items': [{'menu': menu_codes[i.menu_id], 'qty': i.qty} for i in request.items],
             })
             if not result.get('ok'):
-                raise WebError(409, 'VISIT_NOT_ALLOWED')
+                # [수정 2026-12-10] 작업 지시 44: 관제 거절 사유 전달
+                raise WebError(409, 'VISIT_NOT_ALLOWED', result.get('message'))
             if not isinstance(result.get('order_id'), int) or result['order_id'] <= 0:
                 raise WebError(503, 'RESULT_UNCONFIRMED')
             link = {**binding, 'ros_order_id': result['order_id']}
@@ -399,6 +571,8 @@ def web_end_visit(visit_id: int, request: WebRequest):
         cached = web_request(cur, 'end', request, {'visit_id': visit_id})
         if cached is not None:
             return cached
+        # [수정 2026-12-10] 작업 지시 44: 관제 상태를 먼저 반영
+        sync_ros_visits(cur)
         cur.execute('SELECT table_id, status FROM visit WHERE visit_id=%s FOR UPDATE', (visit_id,))
         visit = cur.fetchone()
         if visit is None:
@@ -411,6 +585,14 @@ def web_end_visit(visit_id: int, request: WebRequest):
             orders = [o for o in web_orders(cur, 'o.visit_id=%s', (visit_id,)) if o['status'] != 'CANCELED']
         if any(order['status'] != 'COMPLETED' for order in orders):
             raise WebError(409, 'VISIT_NOT_ALLOWED')
+        # [수정 2026-12-10] 작업 지시 44: 관제 접수 방문이면 관제 이용
+        # 종료(EndUse, source TABLET)로 회수를 요청하고, 거절이면 사유 전달
+        if (os.environ.get('FRYBOT_ROS_WEB_URL')
+                and ros_visit_link(cur, visit_id)):
+            result = ros_api('/api/end_use', {
+                'table_id': visit['table_id'], 'source': 'TABLET'})
+            if not result.get('ok'):
+                raise WebError(409, 'VISIT_NOT_ALLOWED', result.get('message'))
         cur.execute("UPDATE visit SET status='END_OF_USE', ended_at=NOW(3) WHERE visit_id=%s", (visit_id,))
         cur.execute("UPDATE dining_table SET status='CLEANING' WHERE table_id=%s", (visit['table_id'],))
         return web_save_request(cur, 'end', request, {'result': 'ACCEPTED', 'collect_required': bool(orders)})

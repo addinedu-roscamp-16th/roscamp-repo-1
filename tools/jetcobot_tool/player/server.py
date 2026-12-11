@@ -14,6 +14,8 @@ import json
 import math
 import os
 import re
+import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -28,6 +30,190 @@ import motion_lib as ml  # noqa: E402
 LINK = os.path.join(ROOT, "robot_link")
 TEAM = os.path.join(LINK, "team")
 RSSH = os.path.join(LINK, "launch", "rssh.sh")
+ROS_LINK = os.path.join(HERE, "ros_link.json")                   # 연결 방식 SSH / ROS (2026-12-10)
+
+
+def ros_conf():
+    """ROS 연결 설정. 없거나 깨졌으면 꺼짐."""
+    try:
+        c = json.load(open(ROS_LINK, encoding="utf-8"))
+    except Exception:
+        c = {}
+    c.setdefault("enabled", False)
+    c.setdefault("domain_id", 42)
+    c.setdefault("arms", {})
+    c.setdefault("setup", ["/opt/ros/jazzy/setup.bash"])
+    c.setdefault("env", {})
+    return c
+
+
+def ros_arm(host):
+    """이 로봇을 ROS 로 연결하면 그 ROS 팔 이름, 아니면 None."""
+    c = ros_conf()
+    return c["arms"].get(host) if c["enabled"] else None
+
+
+CELL_MOTIONS = "~/frybot_ws/install/frybot_arm/share/frybot_arm/config/cell_motions.yaml"
+
+
+def ros_env():
+    """ROS 명령 앞에 붙일 'source …; export …'."""
+    c = ros_conf()
+    src = "; ".join(f"source {shlex.quote(os.path.expanduser(f))}" for f in c["setup"])
+    env = " ".join(f"{k}={shlex.quote(str(v))}" for k, v in {"ROS_DOMAIN_ID": c["domain_id"], **c["env"]}.items())
+    return f"{src}; export {env}"
+
+
+def _steps_key(m):
+    """두 동작 파일이 같은 자세들인지 비교할 값 (자세 이름 빼고 각도·그리퍼만)."""
+    out = []
+    for x in m.get("pose_steps") or []:
+        if isinstance(x, dict):
+            out.append((tuple(round(float(v), 3) for v in x.get("angles") or []), x.get("gripper"), x.get("robot")))
+    return out
+
+
+def ros_jobs():
+    """Master 가 아는 작업 목록 (cell_motions.yaml). 도구 동작과 내용이 같은지도 (2026-12-10)."""
+    import yaml
+    path = os.path.realpath(os.path.expanduser(ros_conf().get("cell_motions", CELL_MOTIONS)))
+    try:
+        data = yaml.safe_load(open(path, encoding="utf-8")) or {}
+    except Exception as e:
+        return {"error": f"Master 작업 목록을 못 읽었어요: {path} ({e})", "jobs": []}
+    tool = {}
+    for f in ml._files():
+        try:
+            tool[json.load(open(f, encoding="utf-8")).get("name")] = f
+        except Exception:
+            pass
+    out, cache = [], {}
+    for job, spec in (data.get("jobs") or {}).items():
+        spec = spec or {}
+        f = os.path.join(os.path.dirname(path), spec.get("file", ""))
+        if f not in cache:
+            try:
+                rm = json.load(open(f, encoding="utf-8"))
+                tf = tool.get(rm.get("name"))
+                same = None if not tf else _steps_key(rm) == _steps_key(json.load(open(tf, encoding="utf-8")))
+                cache[f] = (rm.get("name", ""), os.path.basename(tf) if tf else "", same)
+            except Exception:
+                cache[f] = ("", "", None)
+        name, tfile, same = cache[f]
+        g = spec.get("group")
+        out.append({"job": job, "name": name, "file": tfile, "group": g if isinstance(g, list) else ([g] if g else []),
+                    "arms": spec.get("arms") or {}, "same": same, "ros_file": spec.get("file", "")})
+    return {"jobs": out, "path": path}
+
+
+def ros_push(job, who=""):
+    """도구 동작 → Master 동작 파일 (config/motions/…) 덮어쓰기 (2026-12-10). 옛 파일은 backup/ros_motions 에."""
+    rj = ros_jobs()
+    x = next((j for j in rj.get("jobs", []) if j["job"] == job), None)
+    if not x:
+        raise RuntimeError(f"Master 작업 목록에 {job} 이 없어요")
+    if not x["file"]:
+        raise RuntimeError(f"도구에 「{x['name']}」 애니메이션이 없어요")
+    src = os.path.join(os.path.dirname(ml._files()[0]), x["file"])
+    dst = os.path.join(os.path.dirname(rj["path"]), x["ros_file"])
+    if not os.path.isfile(src) or not os.path.isfile(dst):
+        raise RuntimeError(f"파일을 못 찾았어요: {src} → {dst}")
+    m = json.load(open(src, encoding="utf-8"))
+    if not _steps_key(m):
+        raise RuntimeError(f"「{x['name']}」에 자세 단계(pose_steps)가 없어 ROS 자세 단위 실행에 못 써요")
+    old = open(dst, "rb").read()
+    new = open(src, "rb").read()
+    if old == new:
+        return {"same": True, "dst": dst, "jobs": [j["job"] for j in rj["jobs"] if j["ros_file"] == x["ros_file"]]}
+    bdir = os.path.join(ROOT, "backup", "ros_motions")
+    os.makedirs(bdir, exist_ok=True)
+    bk = os.path.join(bdir, f"{os.path.splitext(os.path.basename(dst))[0]}_{time.strftime('%Y%m%d_%H%M%S')}.json")
+    open(bk, "wb").write(old)
+    tmp = dst + ".tmp"
+    open(tmp, "wb").write(new)
+    os.replace(tmp, dst)
+    jobs = [j["job"] for j in rj["jobs"] if j["ros_file"] == x["ros_file"]]
+    log(f"{who}ROS 에 반영: 「{x['name']}」 → {dst} (작업 {', '.join(jobs)}). 옛 파일 {bk}. Master 를 다시 켜야 적용돼요", "ok")
+    return {"same": False, "dst": dst, "backup": bk, "jobs": jobs}
+
+
+class RosJob:
+    """Master 에 작업 하나 보내기 = 터미널의 ros2 action send_goal 과 똑같은 명령 (2026-12-10)."""
+
+    def __init__(self):
+        self.proc, self.job, self.result, self.t0, self.phase = None, "", "", 0.0, ""
+        self.canceled = False
+
+    def running(self):
+        return bool(self.proc and self.proc.poll() is None)
+
+    def state(self):
+        return {"job": self.job, "running": self.running(), "result": self.result, "phase": self.phase,
+                "sec": round(time.time() - self.t0, 1) if self.t0 else 0}
+
+    def command(self, job):
+        goal = "{task_id: tool_%s, arm_id: cook_cell, job: %s, duration: 0.0, params_json: '{}'}" % (time.strftime("%H%M%S"), job)
+        return ("ros2 action send_goal --feedback /frybot_arm/arm_job frybot_interfaces/action/ArmJob " + shlex.quote(goal))
+
+    def run(self, job, who=""):
+        if self.running():
+            return f"이미 ROS 작업 {self.job} 이 실행 중이에요."
+        cmd = self.command(job)
+        self.job, self.result, self.t0, self.phase, self.canceled = job, "", time.time(), "", False
+        log(f"{who}ROS 실행 → Master: {cmd}", "send")
+        self.proc = subprocess.Popen(["bash", "-c", f"{ros_env()}; exec {cmd}"], stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
+        threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+        return None
+
+    def cancel(self, who=""):
+        if not self.running():
+            return
+        log(f"{who}ROS 작업 {self.job} 취소 (Ctrl+C 와 같음)", "send")
+        self.canceled = True
+        try:
+            os.killpg(self.proc.pid, signal.SIGINT)
+        except Exception:
+            pass
+
+    def _read(self, p):
+        fb = False
+        for line in p.stdout:
+            ln = line.rstrip()
+            if not ln or "ROS_LOCALHOST_ONLY" in ln or "localhost_only" in ln or "Executor is already spinning" in ln:
+                continue
+            if ln.startswith("Feedback:"):
+                fb = True
+                continue
+            if fb and ln.strip().startswith("phase:"):
+                self.phase = ln.split(":", 1)[1].strip().strip("'\"")
+                continue
+            if fb and ln.strip().startswith("progress:"):
+                fb = False
+                continue
+            if ln.startswith("Waiting for an action server") or ln.startswith("Sending goal") or ln.startswith("Goal accepted"):
+                log(f"[ROS] {ln}", "info")
+            elif ln.strip().startswith(("success:", "reason:")) or ln.startswith(("Result:", "Goal finished", "Goal was rejected", "Canceling", "Goal canceled")):
+                log(f"[ROS] {ln.strip()}", "ok" if "SUCCEEDED" in ln or "success: true" in ln else "info")
+                if ln.strip().startswith("reason:"):
+                    self.result = ln.split(":", 1)[1].strip().strip("'\"")
+                if "rejected" in ln:
+                    self.result = "거절됨"
+            elif not ln.startswith("  ") and not ln.startswith("Goal ID"):
+                log(f"[ROS] {ln}", "out")
+        code = p.wait()
+        if not self.result:
+            self.result = "취소됨" if self.canceled or code in (-2, 130) else f"끝남 (코드 {code})"
+        sec = time.time() - self.t0
+        log(f"ROS 작업 {self.job}: {self.result} ({sec:.0f}초)", "ok" if self.result == "OK" else "err")
+
+
+ROSJOB = RosJob()
+
+
+def ros_cmd(arm):
+    """ROS 연결 프로그램(robot_link/ros_agent.py)을 띄우는 bash 명령."""
+    return f"{ros_env()}; exec python3 -u {shlex.quote(os.path.join(LINK, 'ros_agent.py'))} --arm {shlex.quote(arm)}"
 PORT = int(os.environ.get("PLAYER_PORT", "8765"))
 CODE_FILE = os.path.join(HERE, "access_code.txt")     # 팀 접속 코드 (저장소에 안 올림). 지우면 새로 만듦
 LOCAL = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
@@ -121,8 +307,18 @@ class Robot:
     def start(self, host):
         if self.linked():
             return f"{self.host} 는 이미 연결되어 있습니다."
-        find_team_key()
         self.want = True
+        arm = ros_arm(host)
+        if arm:                                    # ROS 방식 (2026-12-10): 이 노트북에서 ros_agent.py → Pi 의 ROS 구동부
+            self.host, self.ready, self.connected, self.busy = host, False, False, "접속 중"
+            if not self.retries:
+                self.log(f"ROS 로 접속 중… (/{arm}, 도메인 {ros_conf()['domain_id']})", "send")
+            self.proc = subprocess.Popen(["bash", "-c", ros_cmd(arm)], stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+            threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+            threading.Thread(target=self._err, args=(self.proc,), daemon=True).start()
+            return None
+        find_team_key()
         b64 = base64.b64encode(open(os.path.join(LINK, "agent.py"), "rb").read()).decode()
         remote = f"{REMOTE_PY} -u -c \"import base64;exec(base64.b64decode('{b64}').decode('utf-8'))\""
         self.host, self.ready, self.connected, self.busy = host, False, False, "접속 중"
@@ -159,6 +355,8 @@ class Robot:
             if line.strip():
                 if self.retries and ("connect to host" in line or "timed out" in line or "No route" in line):
                     continue                          # 자동 재연결 중 같은 오류 반복은 안 찍음
+                if "ROS_LOCALHOST_ONLY is deprecated" in line or "'localhost_only' is enabled" in line:
+                    continue                          # ROS 연결 프로그램의 ROS 설정 경고 (2026-12-10)
                 if line.startswith("["):              # rssh.sh 의 '[로봇] 찾는 중…' 안내는 오류 아님 (이미 로봇 이름 붙음)
                     log(line, "info")
                 else:
@@ -175,7 +373,7 @@ class Robot:
             t = m.get("type")
             if t == "ready":
                 self.ready = True
-                self.log("로봇 쪽 프로그램 시작 → 로봇 연결", "ok")
+                self.log("ROS 연결 프로그램 시작 → ROS 구동부 찾기" if ros_arm(self.host) else "로봇 쪽 프로그램 시작 → 로봇 연결", "ok")
                 self.send(cmd="connect")
             elif t in ("out", "err"):                 # print() 가 조각으로 오므로 줄 단위로 모아서
                 buf[t] += m["text"]
@@ -352,6 +550,7 @@ def motions():
                     "created": m.get("created", ""), "notes": m.get("notes", ""), "hint": m.get("play_hint", {}),
                     "dur": pts[-1][0], "n": len(pts), "scene": m.get("scene", ""), "mount": m.get("mount", ""), "points": pts[::step] + ([pts[-1]] if (len(pts) - 1) % step else []),
                     "partner": _partner(m, step), "gripper": m.get("gripper") or [],
+                    "steps": len([x for x in (m.get("pose_steps") or []) if isinstance(x, dict) and ("angles" in x or "gripper" in x)]),
                     "objects": {k: v[::step] + ([v[-1]] if (len(v) - 1) % step else []) for k, v in m.get("objects", {}).items()
                                 if isinstance(v, list) and v}})
     return out
@@ -379,7 +578,8 @@ COORD_MIN = [-350, -350, -100, -180, -180, -180]
 COORD_MAX = [350, 350, 550, 180, 180, 180]
 FRONT_FILE = os.path.join(LINK, "team", "front_pose.json")    # 로봇별 '정면 대기' 자세 (그리퍼가 정면을 보게 J6 만 돌림)
 FRONT_DEFAULT = {"jetcobot_aa1f": [0, 0, 0, 0, 0, 50], "jetcobot_aab4": [0, 0, 0, 0, 0, 45]}
-POSES_FILE = os.path.join(ROOT, "poses.json")                 # 팀 공용 '자세 기록'
+POSES_FILE = os.path.join(ROOT, "poses.json")                 # 팀 공용 '자세 기록' (= 화면의 「새 애니메이션」 목록)
+LISTS_DIR = os.path.join(ROOT, "pose_lists")                  # 애니메이션마다 자기 자세 목록 (2026-12-09): pose_lists/<애니메이션 파일>
 
 
 def _jload(p, default):
@@ -393,6 +593,56 @@ def _jsave(p, obj):
     tmp = p + ".tmp"
     json.dump(obj, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     os.replace(tmp, p)
+
+
+def list_file(name):
+    """자세 목록 파일 (2026-12-09). name 이 비면 「새 애니메이션」(poses.json),
+    애니메이션 파일 이름이면 그 애니메이션의 목록. 처음 열 때 애니메이션의
+    pose_steps 로 만듦 (자세 없이 점만 있는 애니메이션은 빈 목록)."""
+    f = os.path.basename(str(name or ""))
+    if not f:
+        return POSES_FILE
+    mf = os.path.join(ml.MOTION_DIR, f)
+    if not f.endswith(".json") or not os.path.isfile(mf):
+        raise ValueError(f"애니메이션이 없어요: {f}")
+    lf = os.path.join(LISTS_DIR, f)
+    if not os.path.exists(lf):
+        os.makedirs(LISTS_DIR, exist_ok=True)
+        m = _jload(mf, {})
+        mname = m.get("name", "") or f[:-5]
+        out, seen = [], set()
+        for x in m.get("pose_steps") or []:
+            nm = str(x.get("name", "")) or "자세"
+            base, n = nm, 2
+            while nm in seen:
+                nm, n = f"{base} {n}", n + 1
+            seen.add(nm)
+            p = {"name": nm, "from_motion": mname}
+            for k in ("angles", "gripper", "robot", "group"):
+                if k in x:
+                    p[k] = x[k]
+            out.append(p)
+        _jsave(lf, out)
+    return lf
+
+
+def list_stale(f):
+    """애니메이션 파일이 다른 목록에서 새로 저장되면 그 애니메이션 목록은 지움 (다시 열 때 새로 만듦)."""
+    lf = os.path.join(LISTS_DIR, os.path.basename(f))
+    if os.path.exists(lf):
+        os.remove(lf)
+
+
+def list_saved_as(src, dst):
+    """목록 src 를 애니메이션 dst 로 저장한 뒤 (2026-12-09).
+    같은 애니메이션이면 그대로. 다른 이름으로 저장했으면 dst 목록은 새로 만들고(저장된 자세로),
+    src 가 애니메이션 목록이면 그것도 저장된 대로 되돌림 (편집은 새 애니메이션으로 옮겨 간 셈)."""
+    src = os.path.basename(str(src or ""))
+    if src == dst:
+        return
+    list_stale(dst)
+    if src:
+        list_stale(src)
 
 
 def shortname(h):
@@ -478,6 +728,119 @@ def _coop_launch(rs, speed, lead, rate, who):
                 pass
         log("협동 재생 취소: 두 로봇이 함께 준비되지 않았습니다.", "err")
     threading.Thread(target=_go, daemon=True).start()
+
+
+STEPS = {"stop": False, "on": False}       # 자세 단위 재생 (2026-12-09)
+STEP_DWELL, STEP_GRIP = 0.5, 1.0           # 자세 도착 뒤 머무름, 그리퍼 한 번에 걸리는 시간 (애니메이션 저장 때와 같게)
+
+
+def _steps_plan(m, hostmap):
+    """동작 파일의 pose_steps → [(로봇, 단계)]. hostmap = {파일에 적힌 로봇 이름: 실제로 보낼 Robot}"""
+    out = []
+    for i, st in enumerate(m.get("pose_steps") or [], 1):
+        if not isinstance(st, dict) or not ("angles" in st or "gripper" in st):
+            continue
+        r = hostmap.get(st.get("robot"))
+        if r is None:
+            raise RuntimeError(f"자세 단계 {i} ({st.get('name', '')}) 의 로봇 {st.get('robot')} 을 고른 로봇에 맞출 수 없습니다.")
+        if "angles" in st:
+            a = nums(st["angles"], ANGLE_MIN, ANGLE_MAX, "관절 각도")
+            ml._check_limits([[0.0] + a])
+            out.append((r, {"angles": a, "name": st.get("name", "")}))
+        else:
+            out.append((r, {"gripper": max(0, min(100, int(st["gripper"]))), "name": st.get("name", "")}))
+    if not any("angles" in s for _, s in out):
+        raise RuntimeError("자세 단계가 없습니다.")
+    return out
+
+
+def _steps_launch(steps, speed, who, title):
+    """자세 단위 재생 (2026-12-09): 자세마다 send_angles 1번 → 도착 확인 → 0.5초 머무름 → 다음.
+    그리퍼는 set_gripper_value 1번 + 1초. 로봇마다 첫 자세는 속도 20으로 천천히. 정지 버튼이면 바로 그만."""
+    if STEPS["on"]:
+        raise RuntimeError("자세 단위 재생이 이미 진행 중입니다.")
+    bots = list(dict.fromkeys(r for r, _ in steps))
+    if any(r.busy for r in bots):
+        raise RuntimeError("로봇이 아직 다른 일을 하고 있습니다.")
+    STEPS.update(stop=False, on=True)
+    for r in bots:
+        r.busy, r.play_result, r.failed = "자세 재생 준비", "", False
+
+    def _wait(r, limit):                       # 로봇이 이 명령을 끝낼 때까지 (done → busy 비워짐)
+        t0 = time.time()
+        while r.busy and time.time() - t0 < limit:
+            if STEPS["stop"] or not r.linked():
+                return False
+            time.sleep(0.05)
+        return not r.busy
+
+    def _nap(sec):
+        t0 = time.time()
+        while time.time() - t0 < sec:
+            if STEPS["stop"]:
+                return False
+            time.sleep(0.05)
+        return True
+
+    def run():
+        err, first, n = "", set(), len(steps)
+        log(f"{who}▶ 자세 단위 재생 시작: {title} ({n}단계, 속도 {speed})", "send")
+        try:
+            for k, (r, st) in enumerate(steps, 1):
+                if STEPS["stop"]:
+                    err = "정지"
+                    break
+                if not r.connected:
+                    err = f"{r.host} 연결이 끊겼습니다"
+                    break
+                for o in bots:
+                    if o is not r:
+                        o.busy = f"자세 재생 {k}/{n} (다른 로봇 차례)"
+                r.busy = f"자세 재생 {k}/{n} · {st['name']}"
+                if "gripper" in st:
+                    t0 = time.time()
+                    r.send(cmd="gripper", value=st["gripper"], speed=50)
+                    if not _wait(r, 10):
+                        err = err or ("정지" if STEPS["stop"] else f"{r.host} 그리퍼 응답 없음")
+                        break
+                    if not _nap(max(0.0, STEP_GRIP - (time.time() - t0))):
+                        err = "정지"
+                        break
+                    continue
+                sp = speed if r in first else min(speed, 20)
+                first.add(r)
+                r.send(cmd="angles", values=st["angles"], speed=sp)
+                if not _wait(r, 60):
+                    err = err or ("정지" if STEPS["stop"] else f"{r.host} 가 60초 안에 도착하지 않았습니다")
+                    break
+                if r.failed:
+                    err = f"{r.host} 이동 실패 ({st['name']})"
+                    break
+                a = r.angles
+                if isinstance(a, list) and len(a) == 6:
+                    off = max(abs(x - y) for x, y in zip(a, st["angles"]))
+                    if off > 10:                 # 관절 한계 등으로 안 움직였으면 다음으로 넘어가지 않음
+                        err = f"{r.host} 가 '{st['name']}' 에 닿지 못했습니다 (최대 {off:.0f}° 차이)"
+                        break
+                if not _nap(STEP_DWELL):
+                    err = "정지"
+                    break
+        except Exception as e:
+            err = str(e)
+        finally:
+            STEPS["on"] = False
+            for r in bots:
+                r.busy = ""
+                r.play_result = "재생 완료" if not err else "정지됨" if err == "정지" else "재생 실패"
+            if err and err != "정지":
+                for r in bots:
+                    try:
+                        r.send(cmd="stop")
+                    except Exception:
+                        pass
+            log(f"자세 단위 재생 {'완료' if not err else '정지' if err == '정지' else '실패: ' + err} ({title})",
+                "ok" if not err else "info" if err == "정지" else "err")
+    threading.Thread(target=run, daemon=True).start()
 
 
 def _tl_kend(k):
@@ -701,12 +1064,17 @@ class H(BaseHTTPRequestHandler):
             with tarfile.open(fileobj=buf, mode="w:gz") as t:
                 t.add(sd, name)
             return self._send(buf.getvalue(), "application/gzip")
-        elif u.path == "/api/poses":
-            self._json(_jload(POSES_FILE, []))
+        elif u.path == "/api/poses":                     # ?list=<애니메이션 파일> 이면 그 애니메이션의 자세 목록 (2026-12-09)
+            try:
+                self._json(_jload(list_file((parse_qs(u.query).get("list") or [""])[0]), []))
+            except ValueError as e:
+                self._json({"ok": False, "error": str(e)}, 400)
         elif u.path == "/api/timelines":
             self._json(_jload(TIMELINES_FILE, []))
         elif u.path == "/api/motions":
             self._json(motions())
+        elif u.path == "/api/ros/jobs":
+            self._json(ros_jobs())
         elif u.path == "/api/status":
             q = parse_qs(u.query)
             since = int(q.get("since", ["0"])[0] or 0)
@@ -716,7 +1084,9 @@ class H(BaseHTTPRequestHandler):
                         "rviz": RVIZ.running(), "log": lg, "sync": sync_state(), "robots": robots(),
                         "local": self.client_address[0] in LOCAL, "scenes": scenes(), "urls": lan_urls(),
                         "code": access_code() if self.client_address[0] in LOCAL else "",
-                        "key": os.path.exists(os.path.join(TEAM, "id_team"))})
+                        "key": os.path.exists(os.path.join(TEAM, "id_team")),
+                        "ros": {k: v for k, v in ros_conf().items() if k in ("enabled", "domain_id", "arms")},
+                        "rosjob": ROSJOB.state()})
         else:
             self.send_error(404)
 
@@ -815,23 +1185,27 @@ class H(BaseHTTPRequestHandler):
             if c.get("live"):                            # 그 로봇의 지금 각도를 바로 읽어 저장 (로봇마다 버튼, 2026-12-04)
                 c["values"] = _read_now(R)
             v = nums(c.get("values"), ANGLE_MIN, ANGLE_MAX, "관절 각도")
-            ps = _jload(POSES_FILE, [])
+            ps = _jload(list_file(c.get("list")), [])
             if not name:                                 # 이름 안 적으면 '자세 N' 자동 (2026-12-04 사용자 요청)
                 used = {p["name"] for p in ps}
                 n = 1 + max([int(m.group(1)) for p in ps for m in [re.fullmatch(r"자세 (\d+)", p["name"])] if m] or [0])
                 while f"자세 {n}" in used:
                     n += 1
                 name = f"자세 {n}"
+            old_g = next((p.get("group") for p in ps if p["name"] == name), None)
             ps = [p for p in ps if p["name"] != name]
             item = {"name": name, "angles": v, "robot": R.host, "by": self.who().strip("[] ") or "서버 노트북",
                     "created": time.strftime("%Y-%m-%d %H:%M")}
             names = [p["name"] for p in ps]
             after = c.get("after_name")                  # 고른 자세 바로 아래에 넣기 (2026-12-04), 없으면 맨 아래
+            g = old_g or (ps[names.index(after)].get("group") if after in names else None)   # 그룹 이어받기 (2026-12-07)
+            if g:
+                item["group"] = g
             if after in names:
                 ps.insert(names.index(after) + 1, item)
             else:
                 ps.append(item)
-            _jsave(POSES_FILE, ps)
+            _jsave(list_file(c.get("list")), ps)
             log(f"{who}자세 저장: {name} {v}" + (f" ({after} 아래)" if after in names else ""), "ok")
             return {"name": name}
         elif path == "/api/motion/from_poses":          # 자세 기록 여러 개 → 부드럽게 이은 동작 파일
@@ -851,7 +1225,7 @@ class H(BaseHTTPRequestHandler):
                 txt = open(f, encoding="utf-8").read()
                 shutil.rmtree(tmpd, ignore_errors=True)
                 return {"file": ml.slug(name) + ".json", "content": txt}
-            allp = {p["name"]: p for p in _jload(POSES_FILE, [])}
+            allp = {p["name"]: p for p in _jload(list_file(c.get("list")), [])}
             steps = [allp[n] for n in c.get("poses", []) if n in allp]
             seq = [p for p in steps if "angles" in p]       # 각도 자세 (그리퍼 단계 = {"name", "gripper": 값})
             if len(seq) < 2:
@@ -877,7 +1251,7 @@ class H(BaseHTTPRequestHandler):
                         tr[h].append([round(tt, 3)] + cur[h])
                 for p in steps:
                     if "gripper" in p:
-                        h = last or bots[0]
+                        h = p["robot"] if p.get("robot") in bots else (last or bots[0])   # 적힌 로봇, 없으면 바로 앞에 움직인 로봇
                         if hold and not held:
                             t += hold
                             mark(t)
@@ -914,7 +1288,7 @@ class H(BaseHTTPRequestHandler):
                 if gr[oth]:
                     part["gripper"] = gr[oth]
                 extra = {"scene": "kitchen_table_wok_v4", "mount": MOUNT[main], "partner": part,
-                         "pose_steps": [{k: p[k] for k in ("name", "angles", "gripper", "robot") if k in p} for p in steps]}
+                         "pose_steps": [{k: p[k] for k in ("name", "angles", "gripper", "robot", "group") if k in p} for p in steps]}
                 if gr[main]:
                     extra["gripper"] = gr[main]
                 ng = len(gr[main]) + len(gr[oth])
@@ -926,6 +1300,7 @@ class H(BaseHTTPRequestHandler):
                 if dl:
                     return got()
                 log(f"{who}저장했습니다: {name} (두 로봇 {shortname(main)}+{shortname(oth)}, 자세 {len(seq)}개 → 동작 {t + (hold if not held else 0):.1f}초, 협동 재생)", "ok")
+                list_saved_as(c.get("list"), ml.slug(name) + ".json")   # 다른 이름으로 저장 → 원래 애니메이션 목록은 저장된 대로 (2026-12-09)
                 return {"coop": True, "file": ml.slug(name) + ".json"}
             t, pts, grips, cur, held = 0.0, [], [], None, False
             for p in steps:
@@ -958,9 +1333,9 @@ class H(BaseHTTPRequestHandler):
             if hold and not held:
                 pts.append([round(t + hold, 3)] + cur)
             host = seq[0].get("robot", "") or R.host
-            where = {"jetcobot_aab4": ("kitchen_table_wok_v2", "robot2"), "jetcobot_aa1f": ("kitchen_table_wok_v2", "robot1")}.get(host)
-            extra = {"scene": where[0], "mount": where[1]} if where else {}
-            extra["pose_steps"] = [{k: p[k] for k in ("name", "angles", "gripper", "robot") if k in p} for p in steps]   # 자세로 다시 풀 때 그대로
+            mt = TL_MOUNT.get(host)                         # 한 로봇도 두 로봇 동작과 같은 맵·자리 (2026-12-09: 예전 v2·aa85 빠짐 고침)
+            extra = {"scene": "kitchen_table_wok_v4", "mount": mt} if mt else {}
+            extra["pose_steps"] = [{k: p[k] for k in ("name", "angles", "gripper", "robot", "group") if k in p} for p in steps]   # 자세로 다시 풀 때 그대로
             if grips:
                 extra["gripper"] = grips
             ml.save(name, pts, robot=host, made_by="자세 이어 만들기: " + " → ".join(p["name"] for p in steps),
@@ -970,10 +1345,11 @@ class H(BaseHTTPRequestHandler):
             if dl:
                 return got()
             log(f"{who}저장했습니다: {name} (자세 {len(seq)}개" + (f", 그리퍼 {len(grips)}번" if grips else "") + f" → 동작 {pts[-1][0]:.1f}초)", "ok")
+            list_saved_as(c.get("list"), ml.slug(name) + ".json")   # 다른 이름으로 저장 → 원래 애니메이션 목록은 저장된 대로 (2026-12-09)
             return {"file": ml.slug(name) + ".json"}
         elif path == "/api/pose/add_gripper":            # 자세 목록에 그리퍼 단계 넣기 (2026-12-04): {"value": 0~100, "after": 위치(선택)}
             g = max(0, min(100, int(c.get("value", 0))))
-            ps = _jload(POSES_FILE, [])
+            ps = _jload(list_file(c.get("list")), [])
             used = {p["name"] for p in ps}
             base = "그리퍼 닫기" if g <= 10 else "그리퍼 열기" if g >= 90 else f"그리퍼 {g}"
             name, n = base, 2
@@ -985,12 +1361,17 @@ class H(BaseHTTPRequestHandler):
             if c.get("after_name") in names:              # 고른 자세 바로 아래 (2026-12-04)
                 at = names.index(c["after_name"])
             pos = len(ps) if at is None else max(0, min(len(ps), int(at) + 1))
+            if pos > 0 and ps[pos - 1].get("group"):      # 위 자세 그룹 이어받기 (2026-12-07)
+                item["group"] = ps[pos - 1]["group"]
+            rb = next((q["robot"] for q in reversed(ps[:pos]) if q.get("robot")), None) or c.get("host")   # 그리퍼 로봇 = 바로 위 자세 로봇 (2026-12-07)
+            if rb:
+                item["robot"] = rb
             ps.insert(pos, item)
-            _jsave(POSES_FILE, ps)
+            _jsave(list_file(c.get("list")), ps)
             log(f"{who}자세 저장: {name} (그리퍼 단계, {pos + 1}번째)", "ok")
             return {"name": name}
         elif path == "/api/pose/copy":                  # 자세 복사 (2026-12-04): 바로 아래에 '이름 복사'
-            ps = _jload(POSES_FILE, [])
+            ps = _jload(list_file(c.get("list")), [])
             k = next((i for i, p in enumerate(ps) if p["name"] == c.get("name")), None)
             if k is None:
                 raise ValueError(f"'{c.get('name')}' 자세가 없습니다.")
@@ -999,15 +1380,15 @@ class H(BaseHTTPRequestHandler):
             name, n = base, 2
             while name in used:
                 name, n = f"{base} {n}", n + 1
-            item = {kk: v for kk, v in ps[k].items() if kk in ("angles", "gripper", "robot")}
+            item = {kk: v for kk, v in ps[k].items() if kk in ("angles", "gripper", "robot", "group")}
             item.update(name=name, by=self.who().strip("[] ") or "서버 노트북", created=time.strftime("%Y-%m-%d %H:%M"))
             ps.insert(k + 1, item)
-            _jsave(POSES_FILE, ps)
+            _jsave(list_file(c.get("list")), ps)
             log(f"{who}자세 저장: {name} ({ps[k]['name']} 복사)", "ok")
             return {"name": name}
         elif path == "/api/pose/rename":                # 자세 이름 바꾸기 (2026-12-04)
             old, new = str(c.get("name") or "").strip(), str(c.get("new") or "").strip()
-            ps = _jload(POSES_FILE, [])
+            ps = _jload(list_file(c.get("list")), [])
             if not new:
                 raise ValueError("새 이름을 적어 주세요.")
             if not any(p["name"] == old for p in ps):
@@ -1017,22 +1398,70 @@ class H(BaseHTTPRequestHandler):
             for p in ps:
                 if p["name"] == old:
                     p["name"] = new
-            _jsave(POSES_FILE, ps)
+            _jsave(list_file(c.get("list")), ps)
             log(f"{who}자세 이름 바꿈: {old} → {new}", "ok")
         elif path == "/api/pose/order":                 # 자세 목록 순서 바꾸기 (2026-12-04): 이름 순서대로, 빠진 이름은 뒤에 그대로
-            ps = _jload(POSES_FILE, [])
+            ps = _jload(list_file(c.get("list")), [])
             names = [str(n) for n in (c.get("names") or [])]
             by = {p["name"]: p for p in ps}
             new = [by[n] for n in dict.fromkeys(names) if n in by]
             new += [p for p in ps if p["name"] not in names]
             if [p["name"] for p in new] != [p["name"] for p in ps]:
-                _jsave(POSES_FILE, new)
+                _jsave(list_file(c.get("list")), new)
                 log(f"{who}자세 순서 바꿈: {' → '.join(p['name'] for p in new)}", "ok")
+        elif path == "/api/pose/set_robot":             # 그리퍼 단계 로봇 바꾸기 (2026-12-07): {"name", "robot"}
+            ps = _jload(list_file(c.get("list")), [])
+            p = next((q for q in ps if q["name"] == c.get("name")), None)
+            if not p or "gripper" not in p:
+                raise ValueError("그리퍼 단계만 로봇을 바꿀 수 있어요.")
+            p["robot"] = str(c.get("robot") or "")
+            _jsave(list_file(c.get("list")), ps)
+            log(f"{who}그리퍼 단계 로봇: {p['name']} → {shortname(p['robot'])}", "ok")
+        elif path == "/api/pose/group":                 # 자세 그룹 (2026-12-07): {"names": [...], "group": "이름" | "" (풀기), "gather": 한데 모으기}
+            names = [str(n) for n in (c.get("names") or [])]
+            g = str(c.get("group") or "").strip()[:40]
+            ps = _jload(list_file(c.get("list")), [])
+            sel = [p for p in ps if p["name"] in names]
+            if not sel:
+                raise ValueError("고른 자세가 없습니다.")
+            for p in sel:
+                if g:
+                    p["group"] = g
+                else:
+                    p.pop("group", None)
+            if g and c.get("gather"):                      # 같은 그룹을 목록에서 붙여 놓기: 이미 있는 그룹 끝(없으면 첫 자세 자리)에
+                ids = {id(p) for p in sel}
+                old = [i for i, p in enumerate(ps) if p.get("group") == g and id(p) not in ids]
+                at = old[-1] + 1 if old else next(i for i, p in enumerate(ps) if id(p) in ids)
+                rest = [p for p in ps if id(p) not in ids]
+                k = sum(1 for p in ps[:at] if id(p) not in ids)
+                ps = rest[:k] + sel + rest[k:]
+            _jsave(list_file(c.get("list")), ps)
+            log(f"{who}자세 그룹 " + (f"'{g}'에 넣음: " if g else "풀기: ") + (", ".join(p["name"] for p in sel) if len(sel) <= 5 else f"{len(sel)}개"), "ok")
+        elif path == "/api/pose/group_rename":          # 그룹 이름 바꾸기 (2026-12-07)
+            old, new = str(c.get("old") or "").strip(), str(c.get("new") or "").strip()[:40]
+            if not new:
+                raise ValueError("새 그룹 이름을 적어 주세요.")
+            ps = _jload(list_file(c.get("list")), [])
+            n = sum(1 for p in ps if p.get("group") == old)
+            if not n:
+                raise ValueError(f"'{old}' 그룹이 없습니다.")
+            for p in ps:
+                if p.get("group") == old:
+                    p["group"] = new
+            _jsave(list_file(c.get("list")), ps)
+            log(f"{who}자세 그룹 이름 바꿈: {old} → {new}", "ok")
+        elif path == "/api/pose/list_reset":             # 애니메이션 목록을 저장된 대로 되돌리기 (2026-12-09)
+            f = os.path.basename(str(c.get("list") or ""))
+            if not f:
+                raise ValueError("새 애니메이션 목록은 되돌릴 저장본이 없어요.")
+            list_stale(f)
+            return {}
         elif path == "/api/pose/delete":                 # 한 개 {"name"} 또는 여러 개 {"names": [...]} (2026-12-04)
             names = set(c.get("names") or [c.get("name")])
-            ps = _jload(POSES_FILE, [])
+            ps = _jload(list_file(c.get("list")), [])
             gone = [p["name"] for p in ps if p["name"] in names]
-            _jsave(POSES_FILE, [p for p in ps if p["name"] not in names])
+            _jsave(list_file(c.get("list")), [p for p in ps if p["name"] not in names])
             log(f"{who}자세 지움: " + (", ".join(gone) if len(gone) <= 5 else f"{len(gone)}개 ({gone[0]} … {gone[-1]})"), "ok")
             return {"deleted": len(gone)}
         elif path == "/api/robot/term":                  # 명령창: mc.… = 팔(연결된 로봇 프로그램), 그 외 = 로봇 라즈베리파이 셸
@@ -1073,10 +1502,56 @@ class H(BaseHTTPRequestHandler):
                     except Exception as e:
                         log(f"[{host}] 명령 실패: {e}", "term_err")
                 threading.Thread(target=_sh, daemon=True).start()
+        elif path == "/api/ros/run":                     # Master 에 작업 보내기 (터미널 send_goal 과 같음, 2026-12-10)
+            job = str(c.get("job", ""))
+            if not re.fullmatch(r"[A-Z0-9_]+", job):
+                raise RuntimeError("작업 이름이 이상해요")
+            if job not in [j["job"] for j in ros_jobs()["jobs"]]:
+                raise RuntimeError(f"Master 작업 목록에 {job} 이 없어요")
+            busy = [r.host for r in list(ROBOTS.values()) if r.busy and r.host in ros_conf()["arms"]]
+            if busy:
+                raise RuntimeError(f"도구에서 {', '.join(busy)} 가 실행 중이에요. 먼저 정지하세요.")
+            err = ROSJOB.run(job, who)
+            if err:
+                raise RuntimeError(err)
+            return {"cmd": ROSJOB.command(job)}
+        elif path == "/api/ros/push":                    # 도구 동작 → Master 파일 (2026-12-10)
+            job = str(c.get("job", ""))
+            if ROSJOB.running():
+                raise RuntimeError("ROS 작업이 실행 중이에요. 끝난 뒤 반영하세요.")
+            return ros_push(job, who)
+        elif path == "/api/ros/cancel":
+            ROSJOB.cancel(who)
+            return {}
+        elif path == "/api/ros/mode":                    # 연결 방식 SSH / ROS 바꾸기 (2026-12-10): {"enabled": bool}
+            rc = ros_conf()
+            on = bool(c.get("enabled"))
+            if on == rc["enabled"]:
+                return {}
+            raw = _jload(ROS_LINK, {})
+            raw["enabled"] = on
+            _jsave(ROS_LINK, raw)
+            log(f"{who}연결 방식 → {'ROS (구동부, 도메인 ' + str(rc['domain_id']) + ')' if on else 'SSH (Pi 직접)'}", "send")
+            again = [r for r in list(ROBOTS.values()) if r.host in rc["arms"] and (r.linked() or r.want)]
+            for r in again:                         # 그 방식으로 다시 연결
+                r.stop_link()
+
+                def back(r=r):
+                    for _ in range(40):
+                        if not r.linked():
+                            break
+                        time.sleep(0.1)
+                    r.retries = 0
+                    r.start(r.host)
+                threading.Timer(0.5, back).start()
+            return {"again": [r.host for r in again]}
         elif path == "/api/robot/disconnect":
             R.stop_link()
             log(who + "연결 끊는 중…")
         elif path == "/api/robot/stop":                  # 비상 정지: all 이면 연결된 모든 로봇
+            STEPS["stop"] = True                            # 자세 단위 재생도 그만
+            if c.get("all"):
+                ROSJOB.cancel(who)                          # ROS(Master) 작업도 취소 (2026-12-10)
             targets = [r for r in list(ROBOTS.values()) if r.linked()] if c.get("all") else [R]
             for r in targets:
                 try:
@@ -1093,6 +1568,15 @@ class H(BaseHTTPRequestHandler):
             if preset and R.host != "jetcobot_aab4":
                 raise RuntimeError("로봇2를 연결하세요.")
             items = ["2_로봇2_크랭크_웍질_1.2초x5.json"] if preset else c["files"]
+            if not preset and c.get("steps") and len(items) == 1:    # 자세 단위로 보내기 (2026-12-09)
+                m1, _ = ml.load(mfile(items[0]))
+                if m1.get("pose_steps"):
+                    if m1.get("partner"):
+                        raise RuntimeError("두 로봇 동작이에요. '두 로봇 같이 재생'을 쓰세요.")
+                    speed = max(1, min(100, round(int(c.get("speed") or m1.get("play_hint", {}).get("speed", 50)) * max(0.1, min(3.0, float(c.get("rate", 1.0)))))))
+                    hm = {st.get("robot"): R for st in m1["pose_steps"] if isinstance(st, dict)}
+                    _steps_launch(_steps_plan(m1, hm), speed, who, m1.get("name", items[0]))
+                    return {}
             pts_all, grip_all = [], []
             for f in items:                                     # 여러 동작은 시간을 이어 붙여 한 번에
                 m, pts = ml.load(mfile(f))
@@ -1114,6 +1598,21 @@ class H(BaseHTTPRequestHandler):
             log(f"{who}▶ 실제 로봇 재생: {', '.join(items)} (속도 {speed}, ×{rate})", "send")
         elif path == "/api/robot/play_coop":            # 협동 동작: 동작 로봇 + 짝 로봇을 같은 순간에 출발
             m, pts = ml.load(mfile(c["file"]))
+            if c.get("steps") and m.get("pose_steps"):       # 자세 단위로 보내기 (2026-12-09)
+                hosts = c.get("hosts") or {}
+                pf = m.get("partner") or {}
+                hm = {}
+                for mount, rname in ((m.get("mount"), m.get("robot")), (pf.get("mount"), pf.get("robot"))):
+                    h = hosts.get(mount)
+                    if rname:
+                        if not h or h not in ROBOTS or not ROBOTS[h].connected:
+                            raise RuntimeError(f"{'로봇1' if mount == 'robot1' else '로봇2'} 자리 로봇({h or '선택 안 함'})이 연결되어 있지 않습니다.")
+                        hm[rname] = ROBOTS[h]
+                if len(set(map(id, hm.values()))) != len(hm):
+                    raise RuntimeError("로봇1·로봇2 자리에 서로 다른 로봇을 고르세요.")
+                speed = max(1, min(100, round(int(c.get("speed") or m.get("play_hint", {}).get("speed", 50)) * max(0.1, min(3.0, float(c.get("rate", 1.0)))))))
+                _steps_launch(_steps_plan(m, hm), speed, who, m.get("name", c["file"]))
+                return {}
             pa = _partner(m, 1)
             if not pa or m.get("mount") not in ("robot1", "robot2"):
                 raise RuntimeError("두 로봇 궤적이 함께 들어 있는 협동 동작이 아닙니다.")
@@ -1203,6 +1702,7 @@ class H(BaseHTTPRequestHandler):
             if os.path.exists(dst) and not c.get("overwrite"):
                 raise ValueError(f"같은 이름의 동작이 있습니다: {m['name']}")
             json.dump(m, open(dst, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+            list_stale(dst)                                # 덮어썼으면 자세 목록 새로 (2026-12-09)
             from make_index import make_index
             make_index(quiet=True)
             log(f"{who}저장했습니다: {m['name']} (올린 파일)", "ok")
@@ -1213,6 +1713,9 @@ class H(BaseHTTPRequestHandler):
             trash = os.path.join(ROOT, "motions_trash")
             os.makedirs(trash, exist_ok=True)
             shutil.move(src, os.path.join(trash, time.strftime("%Y%m%d_%H%M%S_") + os.path.basename(src)))
+            lf = os.path.join(LISTS_DIR, os.path.basename(src))   # 그 애니메이션의 자세 목록도 휴지통으로 (2026-12-09)
+            if os.path.exists(lf):
+                shutil.move(lf, os.path.join(trash, time.strftime("%Y%m%d_%H%M%S_") + os.path.basename(src)[:-5] + ".poses.json"))
             g = os.path.join(ROOT, "graphs", os.path.splitext(os.path.basename(src))[0] + ".png")
             if os.path.exists(g):
                 os.remove(g)
@@ -1229,6 +1732,7 @@ class H(BaseHTTPRequestHandler):
             if isinstance(m.get("pose_steps"), list) and m["pose_steps"]:   # 새 방식: 저장할 때 적어 둔 단계 그대로 (그리퍼 단계 포함)
                 keys = [(x["name"], x["angles"] if "angles" in x else {"gripper": x["gripper"]}) for x in m["pose_steps"]]
                 step_bot = {x["name"]: x["robot"] for x in m["pose_steps"] if x.get("robot")}
+                step_grp = {x["name"]: x["group"] for x in m["pose_steps"] if x.get("group")}   # 저장 때 그룹 (2026-12-07)
             elif made.startswith("자세 이어 만들기:"):       # 자세를 이어 만든 동작 → 원래 자세 그대로 (시각 = k × (자세 사이 + 머무름))
                 names = [x.strip() for x in made.split(":", 1)[1].split("→")]
                 mm = re.search(r"자세 사이 ([\d.]+)초, 머무름 ([\d.]+)초", str(m.get("notes", "")))
@@ -1277,11 +1781,14 @@ class H(BaseHTTPRequestHandler):
                 keys = [(e[2], e[3]) for e in ev]
                 step_bot = {e[2]: e[4] for e in ev if e[4]}
             step_bot = locals().get("step_bot") or {}
-            ps = _jload(POSES_FILE, [])
+            step_grp = locals().get("step_grp") or {}
+            ps = _jload(list_file(c.get("list")), [])
             have = {p["name"]: p for p in ps}
             added, same = [], []
             pos = len(ps)                                 # 새 자세를 넣을 자리: 바로 앞 단계 뒤 (이미 있는 자세 사이 순서 유지)
             for nm, ang in keys:
+                grp = step_grp.get(nm) or mname
+                gbot = step_bot.get(nm)           # 그룹: 저장할 때 그룹 그대로, 없으면 동작 이름
                 if isinstance(ang, dict):                     # 그리퍼 단계
                     g = int(ang["gripper"])
                     if nm in have and have[nm].get("gripper") == g:
@@ -1293,7 +1800,10 @@ class H(BaseHTTPRequestHandler):
                         nm = f"{base} ({mname})" if n == 2 else f"{base} ({mname} {n})"
                         n += 1
                     p = {"name": nm, "gripper": g, "by": self.who().strip("[] ") or "서버 노트북",
-                         "created": time.strftime("%Y-%m-%d %H:%M"), "from_motion": mname}
+                         "created": time.strftime("%Y-%m-%d %H:%M"), "from_motion": mname, "group": grp}
+                    gb = gbot or next((q.get("robot") for q in reversed(ps[:pos]) if q.get("robot")), None)
+                    if gb:
+                        p["robot"] = gb
                     ps.insert(pos, p)
                     pos += 1
                     have[nm] = p
@@ -1311,12 +1821,12 @@ class H(BaseHTTPRequestHandler):
                 rb = step_bot.get(base if nm not in step_bot else nm) or m.get("robot", "")
                 rb = (re.search(r"jetcobot_\w+", str(rb)) or re.search(r".*", str(rb))).group(0)   # '로봇2 (jetcobot_aab4)' → 'jetcobot_aab4'
                 p = {"name": nm, "angles": ang, "robot": rb, "by": self.who().strip("[] ") or "서버 노트북",
-                     "created": time.strftime("%Y-%m-%d %H:%M"), "from_motion": mname}
+                     "created": time.strftime("%Y-%m-%d %H:%M"), "from_motion": mname, "group": grp}
                 ps.insert(pos, p)
                 pos += 1
                 have[nm] = p
                 added.append(nm)
-            _jsave(POSES_FILE, ps)
+            _jsave(list_file(c.get("list")), ps)
             log(f"{who}자세 불러옴: {mname} → {len(added)}개" + (f" ({', '.join(added)})" if added else "")
                 + (f", 이미 있음 {', '.join(same)}" if same else ""), "ok")
             return {"added": added, "same": same}
@@ -1420,6 +1930,8 @@ class H(BaseHTTPRequestHandler):
                 shutil.rmtree(tmpd, ignore_errors=True)
                 return {"file": ml.slug(name) + ".json", "content": txt}
             log(f"{who}저장했습니다: {name} (타임라인, " + "+".join(shortname(b) for b in bots) + f", {T:.1f}초)", "ok")
+            if os.path.basename(str(c.get("list") or "")) != ml.slug(name) + ".json":   # 다른 목록에서 새로 저장 → 그 애니메이션 목록 새로 (2026-12-09)
+                list_stale(ml.slug(name) + ".json")
             return {"coop": len(bots) == 2, "file": ml.slug(name) + ".json"}
         elif path == "/api/motion/update":                 # 이름·상태·메모 고치기 (파일 이름은 그대로)
             p = mfile(c["file"])

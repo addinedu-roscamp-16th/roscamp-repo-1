@@ -1,12 +1,7 @@
 """Web Service (Main Server): HTTP for browsers, ROS 2 to Central Control.
 
-[수정 2026-11-25] I/F 정의서 v0.2 이름: /frybot/state ->
-/frybot/central/view_state
-[수정 2026-11-26] I/F v0.3 최종 판 이름: /frybot/central/view_state ->
-/frybot/state
-It keeps no business state of its own, only the latest
-/frybot/state, /fms/state
-and /sim/world_state messages to answer /api/state.
+It keeps no business state of its own, only the latest /frybot/state,
+/fms/state and /sim/world_state messages to answer /api/state.
 
   /            index          /reception   입구 접수 태블릿
   /table?id=N  테이블 주문 태블릿   /admin       관리자 화면
@@ -29,15 +24,12 @@ from rclpy.node import Node
 from std_msgs.msg import String
 
 from frybot_control import layout
+# [수정 2026-11-18] P1(D1): 지도 이름 없이 뜨지 않음(require_map_id)
+# [수정 2026-12-09] 작업 지시 38: 같은 모듈 import 두 줄을 합침
 from frybot_control.map_catalog import (
-    PROTO_LABEL, active_map_id, map_display, map_ids, profile)
-# [수정 2026-11-18] P1(D1): 지도 이름 없이 뜨지 않음
-from frybot_control.map_catalog import require_map_id
-# [수정 2026-11-25] I/F 정의서 v0.2 이름: AdminCommand·CheckIn·EndUse·
-# PlaceOrder -> RequestAdminOperation·RegisterVisit·EndVisit·SubmitOrder
-# [수정 2026-11-26] I/F v0.3 최종 판 이름: EndVisit -> EndUse,
-# RegisterVisit -> CheckIn, RequestAdminOperation -> AdminCommand,
-# SubmitOrder -> PlaceOrder
+    PROTO_LABEL, active_map_id, map_display, map_ids, profile,
+    require_map_id)
+# [수정 2026-12-09] 주문 상태 조회(GetOrderState)
 from frybot_interfaces.srv import (AdminCommand, CheckIn, EndUse,
                                    GetOrderState, PlaceOrder)
 
@@ -76,17 +68,13 @@ def event_outcome(row: dict) -> str:
     return ''
 
 
-# [수정 2026-11-26] I/F v0.3 최종 판 이름(docstring):
-# /frybot/central/view_state -> /frybot/state, RegisterVisit -> CheckIn,
-# SubmitOrder -> PlaceOrder, EndVisit -> EndUse,
-# RequestAdminOperation -> AdminCommand
 class WebService(Node):
     """브라우저 요청(HTTP)을 central_control 서비스 호출로 바꾸는 노드.
 
     /frybot/state, /fms/state(sim_world 면 /sim/world_state
-    도)의 마지막 값을 들고 GET /api/state 로 내준다. POST 는 CheckIn·
-    PlaceOrder·EndUse·AdminCommand 서비스로 넘긴다.
-    [수정 2026-11-25] I/F 정의서 v0.2 이름(위 서비스·토픽 이름 변경)
+    도)의 마지막 값을 들고 GET /api/state 로 내준다. GET /api/order-state 는
+    GetOrderState 서비스로 묻는다. POST 는 CheckIn·PlaceOrder·EndUse·
+    AdminCommand 서비스로 넘긴다.
     """
     def __init__(self):
         super().__init__('web_service')
@@ -104,36 +92,23 @@ class WebService(Node):
         self.admin_local_only = self.declare_parameter(
             'admin_local_only', True).value
         # central_control 서비스 클라이언트 (화면 API 이름 → 클라이언트)
-        # [수정 2026-11-25] I/F 정의서 v0.2 이름: 서비스 타입·주소를
-        # /frybot/central/ 아래 새 이름으로(화면 API 이름 키는 그대로)
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름: RegisterVisit -> CheckIn,
-        # /frybot/central/register_visit -> /frybot/check_in,
-        # SubmitOrder -> PlaceOrder,
-        # /frybot/central/submit_order -> /frybot/place_order,
-        # EndVisit -> EndUse, /frybot/central/end_visit -> /frybot/end_use,
-        # RequestAdminOperation -> AdminCommand,
-        # /frybot/central/request_admin_operation -> /frybot/admin
         self.cli = {
             'check_in': self.create_client(
                 CheckIn, '/frybot/check_in'),
             'order': self.create_client(
                 PlaceOrder, '/frybot/place_order'),
-            'order_state': self.create_client(GetOrderState, '/frybot/order_state'),
+            # [수정 2026-12-09] 주문 상태 조회
+            'order_state': self.create_client(
+                GetOrderState, '/frybot/order_state'),
             'end_use': self.create_client(
                 EndUse, '/frybot/end_use'),
             'admin': self.create_client(
                 AdminCommand,
                 '/frybot/admin')}
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름:
-        # /frybot/central/view_state -> /frybot/state
         # 마지막으로 받은 상태 JSON. rest: /frybot/state
         # (식당 상태),
         # fms: /fms/state(관제 상태), world: /sim/world_state(매장 시뮬)
         self.rest, self.fms, self.world = {}, {}, {}
-        # [수정 2026-11-25] I/F 정의서 v0.2 이름: /frybot/state ->
-        # /frybot/central/view_state
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름:
-        # /frybot/central/view_state -> /frybot/state
         self.create_subscription(
             String, '/frybot/state',
             lambda m: self._set('rest', m), 10)
@@ -155,6 +130,7 @@ class WebService(Node):
         static = get_package_share_directory('frybot_web') + '/static'
         serve(port, static,
               get_routes={'/api/state': lambda q: {'rest': self.rest, 'fms': self.fms, 'world': self.world},
+                          # [수정 2026-12-09] 주문 상태 조회
                           '/api/order-state': self._order_state,
                           '/api/layout': lambda q: self.layout,
                           '/api/maps': self._maps,
@@ -211,8 +187,7 @@ class WebService(Node):
         Returns:
             ok, run_id, total(조건에 맞는 전체 행 수), events(최근 것이
             마지막인 행 목록), runs(찾아본 실행 폴더 목록, 관리자 화면이
-            읽음). 기록 파일이 없으면 ok 가 False. ([수정 2026-12-01] 작업 지시
-            24 C: 주석 정정: runs 추가)
+            읽음). 기록 파일이 없으면 ok 가 False.
         """
         run_dir = self.rest.get('run_dir', '')
         path = os.path.join(run_dir, 'events.csv') if run_dir else ''
@@ -309,53 +284,45 @@ class WebService(Node):
             raise RuntimeError('central control did not answer')
         return fut.result()
 
-    # [수정 2026-11-25] I/F 정의서 v0.2 이름: CheckIn -> RegisterVisit
     # [수정 2026-11-25] I/F 정의서 v0.2 경로: /api/checkin -> /api/visits
-    # [수정 2026-11-26] I/F v0.3 최종 판 이름: RegisterVisit -> CheckIn
     # POST /api/visits: 인원수(party_size)로 입장 접수(CheckIn)
     def _checkin(self, b):
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름: RegisterVisit -> CheckIn
         r = self._call('check_in', CheckIn.Request(
             party_size=int(b.get('party_size', 0))))
         return {'ok': r.accepted, 'visit_id': r.visit_id, 'table_id': r.table_id, 'message': r.message}
 
-    # [수정 2026-11-25] I/F 정의서 v0.2 이름: PlaceOrder -> SubmitOrder
     # [수정 2026-11-25] I/F 정의서 v0.2 경로: /api/order -> /api/orders
-    # [수정 2026-11-26] I/F v0.3 최종 판 이름: SubmitOrder -> PlaceOrder
     # POST /api/orders: 수량이 0보다 큰 메뉴만 모아 주문(PlaceOrder)
     def _order(self, b):
         items = [(i['menu'], int(i['qty'])) for i in b.get('items', []) if int(i.get('qty', 0)) > 0]
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름: SubmitOrder -> PlaceOrder
+        # [수정 2026-12-09] 주문 중복 방지: visit_id·request_key·session 전달
         r = self._call('order', PlaceOrder.Request(
             table_id=int(b['table_id']), menu_codes=[m for m, _ in items],
-            quantities=[q for _, q in items], visit_id=int(b.get('visit_id', 0)),
-            request_key=b.get('request_key', ''), session=b.get('session', '')))
+            quantities=[q for _, q in items],
+            visit_id=int(b.get('visit_id', 0)),
+            request_key=b.get('request_key', ''),
+            session=b.get('session', '')))
         return {'ok': r.accepted, 'order_id': r.order_id, 'message': r.message}
 
+    # [수정 2026-12-09] GET /api/order-state?order_id=: 주문 세션과 주문의
+    # 방문 번호·상태(GetOrderState)
     def _order_state(self, q):
-        response = self._call('order_state', GetOrderState.Request(order_id=int(q.get('order_id', '0'))))
-        return {'session': response.session, 'visit_id': response.visit_id, 'status': response.status}
+        response = self._call('order_state', GetOrderState.Request(
+            order_id=int(q.get('order_id', '0'))))
+        return {'session': response.session, 'visit_id': response.visit_id,
+                'status': response.status}
 
-    # [수정 2026-11-25] I/F 정의서 v0.2 이름: EndUse -> EndVisit
-    # [수정 2026-11-26] I/F v0.3 최종 판 이름: EndVisit -> EndUse
     # POST /api/end_use: 테이블 이용 종료(EndUse). source 기본 TABLET
     def _end_use(self, b):
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름: EndVisit -> EndUse
         r = self._call('end_use', EndUse.Request(
             table_id=int(b['table_id']), source=b.get('source', 'TABLET')))
         return {'ok': r.accepted, 'message': r.message}
 
-    # [수정 2026-11-25] I/F 정의서 v0.2 이름: AdminCommand ->
-    # RequestAdminOperation
     # [수정 2026-11-25] I/F 정의서 v0.2 경로: /api/admin ->
     # /api/admin/operations
-    # [수정 2026-11-26] I/F v0.3 최종 판 이름:
-    # RequestAdminOperation -> AdminCommand
     # POST /api/admin/operations: 관리자 명령(AdminCommand).
     # 접근은 _post_guard 가 거름
     def _admin(self, b):
-        # [수정 2026-11-26] I/F v0.3 최종 판 이름:
-        # RequestAdminOperation -> AdminCommand
         r = self._call('admin', AdminCommand.Request(
             command=b['command'], target=str(b.get('target', '')),
             arg=str(b.get('arg', ''))))

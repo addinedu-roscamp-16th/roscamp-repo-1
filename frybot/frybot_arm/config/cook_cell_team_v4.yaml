@@ -45,7 +45,6 @@ wok:                         # wok_round_d32_ringfix.stl, scene.urdf wok_joint
   rim_radius_m: 0.072
   depth_m: 0.032
   bottom_radius_m: 0.019
-  # [수정 2026-12-01] 작업 지시 24 arm A-4 삭제: socket_x_m(읽는 곳 0건)
   tool_radius_m: 0.0192      # 손목 꽂이 공구(robot2_wrist_plug_tool_use)
   tool_z_m: [-0.0075, 0.050] # 플랜지 좌표 z 범위
 
@@ -113,7 +112,6 @@ timing:
   joint_speed_dps: 40.0      # 키프레임 사이 시간 = 가장 큰 관절 변화 / 이 값
   min_move_sec: 0.6
   grip_sec: 0.5              # 그리퍼 닫기·열기에 머무는 시간
-  # [수정 2026-12-01] 작업 지시 24 arm A-4 삭제: stir_step_sec(읽는 곳 0건)
   pour_tilt_sec: 1.5
   pour_hold_sec: 1.5
   max_joint_speed_dps: 90.0  # cell_check 상한(가정, 셀 작업 키프레임 사이)
