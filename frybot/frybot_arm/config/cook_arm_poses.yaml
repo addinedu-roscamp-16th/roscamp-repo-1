@@ -1,5 +1,11 @@
 # 조리 팔 실물 구동부(cook_arm_driver)의 자세 목록 (2026-12-01, 2단계)
 # 기획: docs/2026-12-01_DUAL_ARM_COOKING_PLAN.md, 작업 지시 정정 5
+# [수정 2026-12-11] 작업 지시 48 E(T-115): 예전 5단계 볶음밥(웍질 STIR_FRY →
+# 젓기 STIR_ASSIST → 웍질 → 담기 PLATE → 내놓기) 전용 작업 값(STIR_FRY*,
+# WOK_HOLD*, POUR, STIR_ASSIST*, FETCH_BOWL*)과 젓기 시간표(cell_timelines),
+# 팀 동작 9번(motions.fried_rice_9)을 지움. 볶음밥은 젯코봇 도구 동작
+# (config/cell_motions.yaml 의 COOK_FRIED_RICE)으로만 감. 남은 것: base,
+# 양념치킨 담기(PLATE/SEASONED), 튀김의 PLACE_HANDOFF(자리 표시)
 # [수정 2026-12-04] 팀 조리 동작 JSON 적용(작업 지시 2026-12-04): 볶음밥은
 # 팀 동작 9번(motions/fried_rice_9_wok_stir.json)의 시간 구간을 재생하고,
 # 9번에 없는 담기·내놓기(FETCH_BOWL, PLACE_HANDOFF, POUR)는 자리 표시를
@@ -31,31 +37,12 @@ move_timeout: 15.0   # 자세 하나에 닿기까지의 제한 시간(초). 넘�
 
 # [수정 2026-12-04] 팀 동작 파일(이 파일 기준 경로). 출처: motions/SOURCE.md
 motions:
-  fried_rice_9: motions/fried_rice_9_wok_stir.json   # 볶음밥 조합 9번 68.7 s
+  # [수정 2026-12-11] 작업 지시 48 E(T-115): fried_rice_9(볶음밥 조합 9번,
+  # 5단계 전용) 삭제
   chicken_plate_2: motions/chicken_plate_2.json      # 치킨담기2 17.1 s
 
-# [수정 2026-12-04] 정정 3(사용자·기획 확정): 두 팔이 함께 하는 셀 작업의
-# 팔별 시간표. 관제는 공정 단계마다 작업 하나(I/F v0.3 29번)를 보내고
-# (볶음밥: B STIR_FRY → 셀 STIR_ASSIST → B STIR_FRY → 셀 PLATE → 셀
-# PLACE_HANDOFF), Master 는 이 표에 있는 셀 작업만 셀 작업 시작부터 잰
-# at 초에 그 팔의 하위 작업을 보냄(cell_motion.TimelineRun). arm: wok(웍
-# 팔) | helper(오른팔), job·phase: 위 작업 값을 찾는 이름(job@phase). 한
-# 팔의 앞 하위 작업이 늦게 끝나면 끝난 직후 보내고 밀린 시간을 경고로 남김.
-# 구동부는 이 절을 읽지 않음.
-# 젓기(STIR_ASSIST): 9번 원본의 잡기(0.9~9.5)를 맨 앞에 두고, 잡기 뒤
-# 오른팔이 같은 자세로 기다리는 9.5~23.2(자세 차이 0도)는 빼서 23.2 이후를
-# 두 팔 같은 at 9.0 에서 시작함(잡기 길이 8.6 s + 여유 0.4 s: 대역 구동부에서
-# 잡기가 그리퍼 닫기 시간만큼 8.86 s 에 끝나, 8.6 이면 오른팔만 늦게 출발해
-# 두 팔 상대 시각이 어긋났음). 두 팔의 23.2 이후 상대 시각은 원본과 같음
-# (오른팔 접근 26.3 / 웍 팔 기울임 26.6). 웍 팔은 원본 38.6 s 부터 화구 위
-# 자세(웍질 2 시작 43.6 s 자세와 차이 0도)로 서 있음. 전체 45.4 s.
-# 웍질은 셀 작업으로 묶지 않음(웍질 동안 오른팔을 다른 주문에 씀)
-# (정정 1 의 셀 STIR_FRY = 웍질·젓기·웍질 묶음은 정정 3 에서 폐기)
-cell_timelines:
-  STIR_ASSIST:
-    - {arm: helper, job: STIR_ASSIST, phase: grab, at: 0.0}   # 0.9~9.5
-    - {arm: helper, job: STIR_ASSIST, phase: stir, at: 9.0}   # 23.2~59.6
-    - {arm: wok, job: WOK_HOLD, phase: stir, at: 9.0}         # 23.2~38.4
+# [수정 2026-12-11] 작업 지시 48 E(T-115): 젓기(STIR_ASSIST) 셀 작업의 팔별
+# 시간표 cell_timelines 삭제(Master 의 TimelineRun 과 함께)
 
 arms:
   cook_arm_b:
@@ -66,33 +53,8 @@ arms:
     # 의 시작·끝과 같음). 9번은 0도에서 시작해 이 자세로 끝남
     base: [-4.88, -33.21, -107.44, 50.68, 0.01, 5.1]
     jobs:
-      # [수정 2026-12-04] 웍질은 9번 구간. 첫 번째(toss1): 준비 자세 →
-      # 화구 위 → 웍질 1. 두 번째(toss2, 젓기 뒤): 웍질 2 → 화구에서 쉬는
-      # 10 s 는 빼고 → 준비 자세로 복귀. Master 가 phase 로 고름. 예전 값
-      # (J1 +30 ↔ -30 2번 왕복, 작업 지시 20 추가 1)은 자리 표시라 바꿈
-      STIR_FRY:
-        motion: fried_rice_9
-        windows: [[5.2, 23.2]]
-      STIR_FRY@toss1:
-        motion: fried_rice_9
-        windows: [[5.2, 23.2]]
-      STIR_FRY@toss2:
-        motion: fried_rice_9
-        windows: [[43.6, 48.6], [58.7, 63.9]]
-      # 오른팔이 젓는 동안·접시를 가져오는 동안 정지(시간만 유지)
-      WOK_HOLD:
-        hold: true
-      # [수정 2026-12-04] 젓기 구간(stir): 9번에서 오른팔이 다가오는 동안
-      # 웍 팔이 '자세 10' 으로 갔다가 화구 위로 돌아옴(오른팔과 같은
-      # 시각 23.2 s 에서 함께 시작)
-      WOK_HOLD@stir:
-        motion: fried_rice_9
-        windows: [[23.2, 38.4]]
-      # 붓기: 자리 표시(9번에 없음). [수정 2026-12-04] 준비 자세 기준으로
-      # J1 -30도 갔다 복귀(예전: 0도 기준 J1 -30도)
-      POUR:
-        - [-34.88, -33.21, -107.44, 50.68, 0.01, 5.1]
-        - [-4.88, -33.21, -107.44, 50.68, 0.01, 5.1]
+      # [수정 2026-12-11] 작업 지시 48 E(T-115): 5단계 볶음밥 전용 웍질
+      # STIR_FRY(@toss1·@toss2), 정지 WOK_HOLD(@stir), 붓기 POUR 삭제
       # [수정 2026-12-04] 치킨담기2(웍 팔 단독 17.1 s, 준비 자세에서 시작·
       # 끝). 붙일 자리 미확정: 지금 관제의 양념치킨(SEASONED) 공정이 웍 팔
       # B 에 PLATE 를 menu SEASONED 로 보내므로 그 자리에 둠(관제 수정 없음).
@@ -108,34 +70,9 @@ arms:
     motion_robot: jetcobot_aa85  # [수정 2026-12-04] 9번의 partner
     base: [0, 0, 0, 0, 0, 0]
     jobs:
-      # [수정 2026-12-04] 젓기는 9번 구간. grab: 0도 → 주걱 거치대(6.6 s
-      # 그리퍼 닫기) → 들어 올림. stir: 웍 위로 → 젓기 → 거치대에 주걱
-      # 꽂기(52 s 그리퍼 열기) → 0도 근처(59.6 s, 0도와 0.75도 차이).
-      # phase 없이 오면 둘을 이어서 함. 예전 값(그리퍼 닫기 → J2 30 ↔ 0도
-      # 2번 왕복 → 열기, 작업 지시 20 추가 1)은 자리 표시라 바꿈
-      STIR_ASSIST:
-        motion: fried_rice_9
-        windows: [[0.9, 9.5], [23.2, 59.6]]
-      STIR_ASSIST@grab:
-        motion: fried_rice_9
-        windows: [[0.9, 9.5]]
-      STIR_ASSIST@stir:
-        motion: fried_rice_9
-        windows: [[23.2, 59.6]]
-      # [수정 2026-12-01] 작업 지시 20 추가 1(사용자 지시): 담기(셀 작업
-      # PLATE 의 오른팔 쪽)는 J3 60 ↔ 0도 2번 왕복. 첫 60도에서 그리퍼
-      # 닫기(접시 집음)는 그대로 둠(예전: J1 +30도에서 그리퍼 닫기, 복귀)
-      # [수정 2026-12-04] 그대로 둠(9번에 없음). 9번 젓기 끝(0도 근처)에서
-      # 이어짐
-      FETCH_BOWL:
-        - [0, 0, 60, 0, 0, 0]
-        - {gripper: closed}
-        - [0, 0, 0, 0, 0, 0]
-        - [0, 0, 60, 0, 0, 0]
-        - [0, 0, 0, 0, 0, 0]
-      # 붓는 동안(PLATE 의 pour 구간) 접시를 든 채 정지
-      FETCH_BOWL@pour:
-        hold: true
+      # [수정 2026-12-11] 작업 지시 48 E(T-115): 5단계 볶음밥 전용 젓기
+      # STIR_ASSIST(@grab·@stir)와 담기 FETCH_BOWL(@pour) 삭제. 내놓기는
+      # 튀김 공정(오른팔 PLACE_HANDOFF)이 써서 남김
       # 내놓기: J1 +45도에서 그리퍼 열기, 복귀
       PLACE_HANDOFF:
         - [45, 0, 0, 0, 0, 0]

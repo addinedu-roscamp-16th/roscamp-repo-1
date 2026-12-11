@@ -283,13 +283,23 @@ def web_tables():
     return [web_table(row) for row in tables()]
 
 
+# [수정 2026-12-11] 작업 지시 46(T-106): 메뉴 이름 → 사진 경로. 사진은
+# frontend/public/menu/ 에 있음. DB 에 컬럼을 더하지 않고 이름으로 고름
+MENU_IMAGES = {
+    '치킨': '/menu/chicken.webp',
+    '볶음밥': '/menu/fried-rice.webp',
+}
+
+
 @app.get('/api/menu')
 def web_menu(table_id: int | None = None):
     # The DB shares one menu across all dining tables.
     with db() as c, c.cursor() as cur:
         cur.execute('SELECT menu_id, name, is_available FROM menu ORDER BY menu_id')
+        # [수정 2026-12-11] 작업 지시 46(T-106): image_url(모르는 이름은 None)
         return [
-            {**row, 'is_available': bool(row['is_available']), 'price': None}
+            {**row, 'is_available': bool(row['is_available']),
+             'price': None, 'image_url': MENU_IMAGES.get(row['name'])}
             for row in cur.fetchall()
         ]
 
@@ -466,6 +476,26 @@ def web_create_visit(request: VisitRequest):
         })
 
 
+# [수정 2026-12-11] 작업 지시 45 B-17(T-105): 웹 자체 주문 거절의 이유 문구
+def order_refusal(visit, table_id):
+    """주문을 받을 수 없는 방문의 이유 문구.
+
+    Args:
+        visit: visit 행(table_id, status) 또는 None.
+        table_id: 주문 요청의 테이블 번호.
+
+    Returns:
+        손님 화면에 보일 문구.
+    """
+    if visit is None:
+        return '방문 정보를 찾지 못했습니다. 직원을 불러 주세요.'
+    if visit['table_id'] != table_id:
+        return '이 테이블의 방문이 아닙니다. 직원을 불러 주세요.'
+    if visit['status'] in ('CHECK_IN', 'WAITING', 'ASSIGNED'):
+        return '자리에 앉으신 것이 확인된 뒤 주문할 수 있습니다.'
+    return '이용이 끝난 방문입니다.'
+
+
 # [수정 2026-12-10] 작업 지시 44: 관제 접수로 웹 방문 만들기
 def web_create_ros_visit(cur, request):
     """관제 접수(CheckIn)로 테이블을 받고 웹 방문을 만든다.
@@ -522,7 +552,9 @@ def web_create_order(request: OrderRequest):
         cur.execute('SELECT table_id, status FROM visit WHERE visit_id=%s FOR UPDATE', (int(request.visit_id),))
         visit = cur.fetchone()
         if visit is None or visit['status'] != 'IN_USE' or visit['table_id'] != request.table_id:
-            raise WebError(409, 'VISIT_NOT_ALLOWED')
+            # [수정 2026-12-11] 작업 지시 45 B-17(T-105): 거절 이유를 화면에
+            raise WebError(409, 'VISIT_NOT_ALLOWED',
+                           order_refusal(visit, request.table_id))
         menu_ids = [item.menu_id for item in request.items]
         if len(set(menu_ids)) != len(menu_ids):
             raise WebError(400, 'INVALID_INPUT')

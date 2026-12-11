@@ -50,8 +50,8 @@ pytestmark = pytest.mark.usefixtures('v06b_map_env')
 def _core() -> tuple[FleetCore, _IO]:
     """실측 지도, COOK·셀 공정을 켠 관제."""
     io = _IO()
-    core = FleetCore(io, robot_ids=['pinky1'], pv_base=0, cooking=True,
-                     cook_cell=True)
+    # [수정 2026-12-11] 작업 지시 47 C-10(T-109): cook_cell 인자 삭제
+    core = FleetCore(io, robot_ids=['pinky1'], pv_base=0, cooking=True)
     return core, io
 
 
@@ -60,21 +60,22 @@ def test_cancel_cook_cancels_running_arm_job_and_keeps_arms():
     core, io = _core()
     tid = core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
     core.tick(1.0)
-    # [수정 2026-12-04] 정정 3: 셀 공정의 첫 작업은 웍 팔 STIR_FRY(웍질 1)
-    assert io.jobs == [('cook_arm_b', 'STIR_FRY')]
+    # [수정 2026-12-11] 작업 지시 48 E(T-115): 볶음밥 팔 공정은 셀 작업
+    # COOK_FRIED_RICE 하나(예전 5단계의 첫 작업 웍질 STIR_FRY 삭제)
+    assert io.jobs == [('cook_cell', 'COOK_FRIED_RICE')]
     ok, msg = core.command('CANCEL_TASK', tid)
     assert ok, msg
     core.tick(1.1)
-    assert io.cancels == ['cook_arm_b']
-    # 취소 결과가 오기 전에는 웍 팔을 놓지 않아 다음 COOK 이 못 씀
-    assert core.res_owner['ARM_B'] == tid
+    assert io.cancels == ['cook_cell']
+    # 취소 결과가 오기 전에는 두 팔을 놓지 않아 다음 COOK 이 못 씀
+    assert core.res_owner['ARM_A'] == core.res_owner['ARM_B'] == tid
     t2 = core.submit_task('COOK', menu='FRIED_RICE', table_id=2)
     core.tick(1.2)
     assert len(io.jobs) == 1
-    core.on_arm_result('cook_arm_b', tid, False, 'CANCELED')
+    core.on_arm_result('cook_cell', tid, False, 'CANCELED')
     core.tick(1.3)
     assert core.tasks[tid].state == 'CANCELED'        # SUSPENDED 로 덮지 않음
-    assert io.jobs[-1] == ('cook_arm_b', 'STIR_FRY')
+    assert io.jobs[-1] == ('cook_cell', 'COOK_FRIED_RICE')
     assert core.res_owner['ARM_B'] == t2
 
 
@@ -94,11 +95,10 @@ def test_cook_arm_job_times_out_to_suspended():
     core, io = _core()
     tid = core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
     core.tick(1.1)
-    # [수정 2026-12-04] 정정 3: 웍질 1 뒤 셀 STIR_ASSIST(젓기 45 s, duration 0)
-    # 가 120 s 안에 끝나지 않으면 보류
-    core.on_arm_result('cook_arm_b', tid, True, 'OK')
-    core.tick(1.2)
-    assert io.jobs[-1] == ('cook_cell', 'STIR_ASSIST')     # duration 0
+    # [수정 2026-12-11] 작업 지시 48 E(T-115): 셀 작업 COOK_FRIED_RICE(계획
+    # cell_cook_sec 100 s)가 max(120, 3 × 100) = 300 s 안에 끝나지 않으면
+    # 보류(예전: 웍질 1 뒤 젓기 STIR_ASSIST, 120 s)
+    assert io.jobs[-1] == ('cook_cell', 'COOK_FRIED_RICE')
     core.tick(30.0)
     assert core.tasks[tid].state == 'IN_PROGRESS'
     core.tick(400.0)

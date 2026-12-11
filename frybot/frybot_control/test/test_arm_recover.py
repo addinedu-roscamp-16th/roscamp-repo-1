@@ -7,6 +7,7 @@ COOK 이 진행 중이 아닐 때만 받고, 전체 정지 중에는 거절한�
 """
 import pytest
 
+from frybot_control.fleet_core import COOK_ARM_BASE_DEG
 from frybot_control.fleet_core import RECOVER_WAIT
 from frybot_control.fleet_core import FleetCore
 
@@ -42,7 +43,7 @@ class _Cell:
     def __init__(self) -> None:
         self.io = _IO()
         self.core = FleetCore(self.io, robot_ids=['pinky1'], pv_base=0,
-                              cooking=True, cook_cell=True)
+                              cooking=True)  # 작업 지시 47 C-10
         self.now = 1.0
 
     def tick(self, n: int = 1) -> None:
@@ -108,7 +109,8 @@ def test_first_arm_failure_skips_the_rest():
 def test_rejected_while_cook_in_progress_holds_the_arm():
     """웍 팔을 잡은 COOK 이 진행 중이면 그 팔·ALL 은 거절."""
     c = _Cell()
-    _cook_until(c, 'STIR_FRY')
+    # [수정 2026-12-11] 작업 지시 48 E(T-115): 볶음밥은 셀 작업 하나
+    _cook_until(c, 'COOK_FRIED_RICE')
     for target in ('cook_arm_b', 'ALL'):
         ok, msg = c.recover(target)
         assert not ok and 'cook_arm_b' in msg, msg
@@ -118,7 +120,7 @@ def test_rejected_while_cook_in_progress_holds_the_arm():
 def test_suspended_cook_stays_held_after_recover():
     """보류된 COOK: 복귀는 받고, 복귀 뒤에도 보류 그대로."""
     c = _Cell()
-    tid, arm = _cook_until(c, 'STIR_ASSIST')
+    tid, arm = _cook_until(c, 'COOK_FRIED_RICE')   # 작업 지시 48 E
     c.core.on_arm_result(arm, tid, False, 'FMS_LOST')
     t = c.core.tasks[tid]
     assert t.state == 'SUSPENDED'
@@ -133,6 +135,10 @@ def test_suspended_cook_stays_held_after_recover():
     c.tick(20)
     assert t.state == 'SUSPENDED' and t.reason == 'FMS_LOST'
     assert len(c.io.jobs) == n
+    # [수정 2026-12-11] 작업 지시 48 E(T-115): 도구 동작 재시도는 두 팔
+    # 관절값이 대기 자세일 때만(T-109)
+    for a, base in COOK_ARM_BASE_DEG.items():
+        c.core.on_arm_joints(a, list(base))
     ok, msg = c.core.command('RETRY_TASK', tid)
     assert ok, msg
 
@@ -184,7 +190,8 @@ def test_cook_waits_while_arm_recovers():
     assert [j for _, t, j in c.io.jobs if t == tid] == []
     c.core.on_arm_result('cook_arm_b', 'RECOVER-cook_arm_b', True)
     c.tick(3)
-    assert [j for _, t, j in c.io.jobs if t == tid] == ['STIR_FRY']
+    # [수정 2026-12-11] 작업 지시 48 E(T-115): 볶음밥은 셀 작업 하나
+    assert [j for _, t, j in c.io.jobs if t == tid] == ['COOK_FRIED_RICE']
 
 
 def test_proto_store_accepts_without_cooking_flag(monkeypatch):

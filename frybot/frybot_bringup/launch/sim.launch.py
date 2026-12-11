@@ -1,7 +1,9 @@
 """FryBot full system in the lightweight simulation.
 
   ros2 launch frybot_bringup sim.launch.py                       # RViz + all nodes
-  ros2 launch frybot_bringup sim.launch.py planner:=cooperative_astar scheduler:=fifo_nearest rviz:=false
+  ros2 launch frybot_bringup sim.launch.py planner:=sipp \
+      scheduler:=fifo_nearest rviz:=false
+  ([수정 2026-12-11] 작업 지시 48 F: 예시 planner cooperative_astar 삭제)
 
 UIs:  http://localhost:8080 (reception / table / admin)   http://localhost:8090 (guest simulator)
 
@@ -451,7 +453,9 @@ def store_nodes(store: dict, g) -> list:
     nodes += [Node(package='frybot_sim', executable=name, output='screen')
               for name in ('world', 'customer_ui')]
     nodes += cooking_nodes(tuple(COOK_ARMS),
-                           undercooked_prob=float(g('undercooked_prob')))
+                           undercooked_prob=float(g('undercooked_prob')),
+                           # [수정 2026-12-11] 작업 지시 47 C-10(T-109)
+                           play_time_scale=_cook_play_scale(g))
     arm_full = jetcobot_urdf(1.0)
     for arm_id in COOK_ARMS:
         arm = store['cook_arms'].get(arm_id)
@@ -620,7 +624,9 @@ def setup(context):
     # [수정 2026-11-17] 조리 팔은 frybot_sim 대신 frybot_arm 패키지
     # (Master Controller + Arm Controller A/B)
     nodes += cooking_nodes(tuple(COOK_ARMS),
-                           undercooked_prob=float(g('undercooked_prob')))
+                           undercooked_prob=float(g('undercooked_prob')),
+                           # [수정 2026-12-11] 작업 지시 47 C-10(T-109)
+                           play_time_scale=_cook_play_scale(g))
     # 조리 팔 모델 표시: 도면의 팔 위치(cm -> m)에 map 기준 고정 TF(180도 회전)
     for arm_id, info in COOK_ARMS.items():
         x, y = m(*info['pos_cm'])
@@ -637,6 +643,29 @@ def setup(context):
     return nodes
 
 
+# [수정 2026-12-11] 작업 지시 47 C-10(T-109): sim_cook_time:=fast 일 때 대역
+# 조리 팔의 키프레임 재생 배율(볶음밥 도구 동작 계획 약 87초 → 약 15초)
+SIM_COOK_FAST_SCALE = 6.0
+
+
+def _cook_play_scale(g) -> float:
+    """sim_cook_time 인자 → 대역 팔 재생 배율.
+
+    Args:
+        g: 런치 인자 이름을 받아 값을 돌려주는 함수.
+
+    Returns:
+        real 이면 1.0, fast 면 SIM_COOK_FAST_SCALE.
+
+    Raises:
+        ValueError: real·fast 가 아닌 값.
+    """
+    mode = g('sim_cook_time')
+    if mode not in ('real', 'fast'):
+        raise ValueError(f'sim_cook_time:={mode!r} (real 또는 fast)')
+    return 1.0 if mode == 'real' else SIM_COOK_FAST_SCALE
+
+
 def generate_launch_description():
     """런치 인자를 선언하고 setup 을 OpaqueFunction 으로 붙인다.
 
@@ -651,6 +680,9 @@ def generate_launch_description():
     args = [('scheduler', 'min_cost_eta_rh'), ('planner', 'ccbs'), ('rviz', 'true'), ('drive', 'kinematic'),
             ('speed', '0.08'), ('guide_speed', '0.05'),
             ('cook_time_scale', '20.0'),
+            # [수정 2026-12-11] 작업 지시 47 C-10(T-109): 볶음밥 셀 작업의 대역
+            # 팔 재생 시간 real(계획 시간, 약 90초) / fast(약 15초)
+            ('sim_cook_time', 'real'),
             # [수정 2026-12-05] 작업 지시 28 10.6: qr_vacant_sec -> vacant_sec
             ('vacant_sec', '8.0'),
             ('undercooked_prob', '0.25'), ('run_id', ''), ('standby', 'true'), ('sim_time', 'false'), ('scenario_name', 'interactive'),

@@ -9,6 +9,9 @@
 멈추고 CANCELED. 비상 정지는 mobile_controller 가 넘긴 목표를 취소해 전한다.
 RViz 팔 모델(/<robot>/arm/joint_states)은 mobile_controller 가 이 피드백으로
 그린다.
+[수정 2026-12-11] 작업 지시 47 D(T-110): 실물 구동부와 같이 0.5초마다
+/<robot>/serving_arm/status(ArmStatus, IDLE·ARM_OPERATING)를 낸다.
+mobile_controller 가 이것을 받아 관제에 팔 상태로 넘김(끊기면 OFFLINE).
 
   ros2 run frybot_mobile serving_arm_sim --ros-args -p robot_id:=pinky1
 """
@@ -24,9 +27,11 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 
 from frybot_interfaces.action import ArmJob
+from frybot_interfaces.msg import ArmStatus
 
 MIN_DURATION = 0.2   # 작업 하나의 최소 시간(초), 예전 대역과 같음
 STEP_SEC = 0.05      # 피드백 주기(초)
+STATUS_SEC = 0.5     # [수정 2026-12-11] 작업 지시 47 D: 상태 보고 주기(초)
 
 
 class ServingArmSim(Node):
@@ -43,6 +48,12 @@ class ServingArmSim(Node):
             goal_callback=lambda _g: GoalResponse.ACCEPT,
             cancel_callback=lambda _g: CancelResponse.ACCEPT,
             callback_group=cb)
+        # [수정 2026-12-11] 작업 지시 47 D(T-110): 상태 보고(실물 구동부와
+        # 같은 토픽). job·task_id 는 수행 중인 작업('' = 없음)
+        self.job, self.task_id = '', ''
+        self.pub_status = self.create_publisher(
+            ArmStatus, f'/{self.rid}/serving_arm/status', 10)
+        self.create_timer(STATUS_SEC, self._publish_status)
         self.get_logger().info(
             f'{self.rid}: serving arm stand-in on '
             f'/{self.rid}/serving_arm/arm_job')
@@ -58,6 +69,16 @@ class ServingArmSim(Node):
         """
         g = gh.request
         self.get_logger().info(f'{self.rid}: arm job {g.job} ({g.task_id})')
+        # [수정 2026-12-11] 작업 지시 47 D(T-110): 상태 보고용 작업 표시
+        self.job, self.task_id = g.job, g.task_id
+        try:
+            return self._run(gh)
+        finally:
+            self.job, self.task_id = '', ''
+
+    def _run(self, gh) -> ArmJob.Result:
+        """_execute 의 본체(작업 표시를 지우는 일은 _execute 가 함)."""
+        g = gh.request
         t0, dur = time.time(), max(MIN_DURATION, g.duration)
         while rclpy.ok():
             if gh.is_cancel_requested:
@@ -71,6 +92,15 @@ class ServingArmSim(Node):
             time.sleep(STEP_SEC)
         gh.succeed()
         return ArmJob.Result(success=True, reason='OK')
+
+    # [수정 2026-12-11] 작업 지시 47 D(T-110): 신규
+    def _publish_status(self) -> None:
+        """팔 상태(IDLE·ARM_OPERATING)를 /<robot>/serving_arm/status 로 낸다."""
+        job = self.job
+        self.pub_status.publish(ArmStatus(
+            stamp=self.get_clock().now().to_msg(), arm_id=self.rid,
+            state='ARM_OPERATING' if job else 'IDLE', job=job,
+            task_id=self.task_id if job else '', error=''))
 
 
 def main() -> None:

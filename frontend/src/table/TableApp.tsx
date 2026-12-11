@@ -139,9 +139,13 @@ export function TableApp({ tableId, api: injected }: { tableId: number; api?: Fr
       const code = e instanceof ApiError ? e.code : 'UNKNOWN'
       const retrySame = code === 'RESULT_UNCONFIRMED' || code === 'NETWORK'
       if (!retrySame) orderKey.current = null
+      // [수정 2026-12-11] 작업 지시 45 B-17: 서버가 이유를 보냈으면 그 문구
+      const reason = e instanceof ApiError ? e.serverMessage : null
       setError(
         retrySame
           ? '주문이 들어갔는지 확인하지 못했어요. 한 번 더 눌러 주세요'
+          : reason
+            ? reason
           : code === 'MENU_UNAVAILABLE'
             ? '품절된 메뉴가 있어요. 수정해 주세요'
             : '주문을 보내지 못했어요. 직원을 불러 주세요',
@@ -221,7 +225,9 @@ export function TableApp({ tableId, api: injected }: { tableId: number; api?: Fr
         onRetryMenu={() => setMenuTry((n) => n + 1)}
         cart={cart}
         hasOrders={orders.length > 0}
-        canOrder={visit != null}
+        // [수정 2026-12-11] 작업 지시 45 B-17: 착석 확인(방문 IN_USE) 뒤에만 주문
+        canOrder={visit?.status === 'IN_USE'}
+        seatPending={visit != null && visit.status !== 'IN_USE' && visit.status !== 'END_OF_USE'}
         onChange={setQty}
         onNext={() => setView('confirm')}
         onStatus={() => setView('status')}

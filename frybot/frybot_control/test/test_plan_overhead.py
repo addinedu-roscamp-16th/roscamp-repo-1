@@ -7,6 +7,7 @@
     python3 -m pytest src/frybot/frybot_control/test -q
 """
 # [수정 2026-11-18] W6: 신규
+# [수정 2026-12-11] 작업 지시 48 F(T-117): CooperativeAStarPlanner import 삭제
 import os
 
 import pytest
@@ -16,7 +17,6 @@ os.environ['FRYBOT_MAP_ID'] = ''           # 가상 매장 도면(proto)
 from frybot_control.layout import Graph  # noqa: E402
 from frybot_control.planners.base import PlanRequest  # noqa: E402
 from frybot_control.planners.base import ReservationTable  # noqa: E402
-from frybot_control.planners.cooperative_astar import CooperativeAStarPlanner  # noqa: E402
 from frybot_control.planners.independent_astar import IndependentAStarPlanner  # noqa: E402
 from frybot_control.planners.sipp import SippPlanner  # noqa: E402
 
@@ -69,18 +69,8 @@ def test_sipp_total_includes_overhead(graph):
     assert slow[-1].arrive >= base[-1].arrive + hops * OVERHEAD - 1e-9
 
 
-@pytest.mark.parametrize('overhead', [0.0, OVERHEAD])
-def test_cooperative_astar_segment_times(graph, overhead):
-    """협조 A*: 0.5초 격자로 올림하므로 정확한 값 이상, 한 칸 미만 차이."""
-    planner = CooperativeAStarPlanner()
-    steps = _plan(planner, graph, overhead)
-    moves = [(a, b) for a, b in zip(steps, steps[1:], strict=False)
-             if a.node != b.node]
-    assert moves
-    for a, b in moves:
-        exact = overhead + graph.dist(a.node, b.node) / SPEED
-        took = b.arrive - a.depart
-        assert exact - 1e-9 <= took < exact + planner.dt + 1e-9
+# [수정 2026-12-11] 작업 지시 48 F(T-117): cooperative_astar 플래너를 지워
+# test_cooperative_astar_segment_times 삭제
 
 
 def test_independent_astar_has_no_times(graph):

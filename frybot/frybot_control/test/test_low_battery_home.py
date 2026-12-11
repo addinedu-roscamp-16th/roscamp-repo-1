@@ -17,6 +17,9 @@ def _world(p1_node: str = 'B3') -> tuple[MockFleet, dict]:
     os.environ['FRYBOT_MAP_ID'] = 'test_map_v06'
     w = MockFleet(['pinky1', 'pinky2'], TimeModel('ideal', 0.08), dt=0.1,
                   pv_base=0, scheduler='min_cost_eta_rh', planner='sipp')
+    # [수정 2026-12-11] 작업 지시 47 B(T-108): 판단값 창을 끄고 보고값
+    # 그대로(이 시험은 낮음 상태 기계를 봄, 창은 test_battery_window)
+    w.core.battery_window = 0
     batt = {'pinky1': 100.0, 'pinky2': 100.0}
     orig = w.core.on_robot_status
 

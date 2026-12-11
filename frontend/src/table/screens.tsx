@@ -49,11 +49,13 @@ export function T1Menu(props: {
   hasOrders: boolean
   /** 진행 중 방문이 있어야 주문할 수 있음 */
   canOrder: boolean
+  /** [수정 2026-12-11] 작업 지시 45 B-17: 방문은 있으나 착석 확인 전 → 안내 문구 */
+  seatPending?: boolean
   onChange: (menuId: number, qty: number) => void
   onNext: () => void
   onStatus: () => void
 }) {
-  const { menu, menuFailed, onRetryMenu, cart, hasOrders, canOrder, onChange, onNext, onStatus } = props
+  const { menu, menuFailed, onRetryMenu, cart, hasOrders, canOrder, seatPending, onChange, onNext, onStatus } = props
   const qtyOf = (id: number) => cart.find((l) => l.menu_id === id)?.qty ?? 0
   const count = cart.reduce((n, l) => n + l.qty, 0)
   const total = cartTotal(menu ?? [], cart)
@@ -122,6 +124,12 @@ export function T1Menu(props: {
         <div className={s.cartSummary}>
           <span>담은 메뉴 {count}개</span>
           <b>{total == null ? '' : won(total)}</b>
+          {/* [수정 2026-12-11] 작업 지시 45 B-17: 착석 확인 전 안내 */}
+          {seatPending && (
+            <span role="status" className={s.note15}>
+              자리에 앉으신 것이 확인되면 주문할 수 있어요
+            </span>
+          )}
         </div>
         <div className={s.footerBtns}>
           {hasOrders && (

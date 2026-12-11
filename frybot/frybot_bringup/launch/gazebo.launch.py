@@ -1,8 +1,10 @@
 """FryBot in Gazebo (gz sim): store world + 3 Pinky Pro, each with its own Nav2 stack (costmaps from the map and lidar).
 
   ros2 launch frybot_bringup gazebo.launch.py                 # Nav2 driving (default)
-  ros2 launch frybot_bringup gazebo.launch.py drive:=cmd_vel  # old straight-line driving without costmaps
   ros2 launch frybot_bringup gazebo.launch.py gui:=false      # headless server
+
+[수정 2026-12-11] 작업 지시 48 F(T-118): drive:=cmd_vel(코스트맵 없는 예전
+직선 주행) 삭제. drive 는 nav2 만(다른 값은 로봇 노드가 기동에서 멈춤).
 
 The Task Manager still decides routes and the order at shared nodes; every granted segment is a Nav2 goal.
 Arms, guests and food stay simulated by the lightweight nodes.
@@ -71,44 +73,47 @@ def setup(context):
     apply_sim_network(LC('net').perform(context),
                       LC('sim_domain').perform(context))
     world = os.path.join(tmp, 'frybot_store.sdf')
-    # Humble -> Fortress (ign, ignition.msgs); Jazzy -> Harmonic (gz sim, gz.msgs)
-    fortress = os.environ.get('ROS_DISTRO') == 'humble' and shutil.which('ign') is not None
-    gm = 'ignition.msgs' if fortress else 'gz.msgs'  # 브리지 메시지 접두사
-    gz = ['ign', 'gazebo'] if fortress else ['gz', 'sim']
+    # [수정 2026-12-11] 작업 지시 48 F(T-116): Humble·Fortress(ign,
+    # ignition.msgs) 분기 삭제. Jazzy·Harmonic(gz sim, gz.msgs) 고정(결정 Q4)
+    gm = 'gz.msgs'  # 브리지 메시지 접두사
+    gz = ['gz', 'sim']
     gui = LC('gui').perform(context) == 'true'
     drive = LC('drive').perform(context)
-    nav2 = drive == 'nav2'  # False 면 cmd_vel 직선 주행
+    # [수정 2026-12-11] 작업 지시 48 F(T-118): cmd_vel 직선 주행 삭제. nav2 가
+    # 아니면 런치가 멈춤
+    if drive != 'nav2':
+        raise RuntimeError(f'drive:={drive!r} 는 지원하지 않음(nav2 만)')
+    nav2 = True
     ROBOTS = robot_ids(LC('robots').perform(context))     # robots:=N -> pinky1..pinkyN
     robot_models = []
-    # 공용 브리지: /clock, (Fortress) 모든 모델 자세, (Nav2) Gazebo 의 /tf
-    acts = [Node(package='ros_gz_bridge', executable='parameter_bridge', name='clock_tf_bridge', output='screen',
-                 arguments=[f'/clock@rosgraph_msgs/msg/Clock[{gm}.Clock'] +
-                           ([f'/world/frybot_store/dynamic_pose/info@tf2_msgs/msg/TFMessage[{gm}.Pose_V'] if fortress else []) +
-                           ([f'/tf@tf2_msgs/msg/TFMessage[{gm}.Pose_V'] if nav2 else []),
-                 remappings=[('/world/frybot_store/dynamic_pose/info', '/gz/model_poses')])]
+    # 공용 브리지: /clock, (Nav2) Gazebo 의 /tf
+    # [수정 2026-12-11] 작업 지시 48 F(T-116): Fortress 의 모든 모델 자세
+    # 브리지(/world/frybot_store/dynamic_pose/info → /gz/model_poses) 삭제
+    acts = [Node(package='ros_gz_bridge', executable='parameter_bridge',
+                 name='clock_tf_bridge', output='screen',
+                 arguments=[f'/clock@rosgraph_msgs/msg/Clock[{gm}.Clock']
+                 + ([f'/tf@tf2_msgs/msg/TFMessage[{gm}.Pose_V']
+                     if nav2 else []))]
     g = Graph()  # FRYBOT_MAP_ID 지도, 없으면 proto
     # 로봇마다: URDF 를 만들어 홈 노드에 놓고, cmd_vel·odom·scan
     # (Harmonic 은 자기 자세도) 브리지
     for i, rid in enumerate(ROBOTS):
         path = os.path.join(tmp, rid + '.urdf')
-        open(path, 'w').write(pinky_gz_urdf(rid, fortress))
+        open(path, 'w').write(pinky_gz_urdf(rid))
         x, y = g.nodes[g.home_of(rid)]  # 출발 노드 좌표
-        if fortress:
-            acts.append(Node(package='ros_gz_sim', executable='create', output='screen',
-                             arguments=['-world', 'frybot_store', '-name', rid, '-file', path,
-                                        '-x', str(x), '-y', str(y), '-z', '0.03']))
-        else:
-            robot_models.append(urdf_to_model(path, rid, x, y))
+        # [수정 2026-12-11] 작업 지시 48 F(T-116): Fortress 의 create 서비스
+        # 생성 분기 삭제. 로봇은 월드 파일에 넣음
+        robot_models.append(urdf_to_model(path, rid, x, y))
         acts += [
             Node(package='ros_gz_bridge', executable='parameter_bridge', name=rid + '_bridge', output='screen',
                  arguments=[f'/{rid}/cmd_vel@geometry_msgs/msg/Twist]{gm}.Twist',
                             f'/{rid}/odom@nav_msgs/msg/Odometry[{gm}.Odometry',
-                            f'/{rid}/scan@sensor_msgs/msg/LaserScan[{gm}.LaserScan'] +
-                           ([] if fortress else [f'/model/{rid}/pose@tf2_msgs/msg/TFMessage[{gm}.Pose_V']),
-                 remappings=[] if fortress else [(f'/model/{rid}/pose', '/gz/model_poses')]),
+                            f'/{rid}/scan@sensor_msgs/msg/LaserScan[{gm}.LaserScan',
+                            f'/model/{rid}/pose@tf2_msgs/msg/TFMessage[{gm}.Pose_V'],
+                 remappings=[(f'/model/{rid}/pose', '/gz/model_poses')]),
         ]
-        if not nav2:  # 직선 주행이면 카메라·Nav2 없음
-            continue
+        # [수정 2026-12-11] 작업 지시 48 F(T-118): 직선 주행(drive:=cmd_vel)이면
+        # 카메라·Nav2 를 건너뛰던 분기 삭제
         # Front camera for ArUco docking. lazy: Gazebo renders the camera only while the dock detector listens.
         acts.append(Node(package='ros_gz_bridge', executable='parameter_bridge', name=rid + '_camera_bridge',
                          output='screen', parameters=[{'lazy': True}],
@@ -124,7 +129,7 @@ def setup(context):
                          parameters=[{'robot_ids': ROBOTS}]))
     # Harmonic: the robots are part of the world file. Spawned later through the create service, the GUI
     # (software rendering, sim well below real time) sometimes misses them and draws only one Pinky.
-    sdf = world_sdf(fortress).replace('</world>', ''.join(robot_models) + '\n</world>')
+    sdf = world_sdf().replace('</world>', ''.join(robot_models) + '\n</world>')
     open(world, 'w').write(sdf)
     # gz sim 을 맨 앞에: -r 바로 재생, gui:=false 면 -s(서버만)
     acts.insert(0, ExecuteProcess(cmd=gz + ['-r'] + ([] if gui else ['-s']) + [world], output='screen'))

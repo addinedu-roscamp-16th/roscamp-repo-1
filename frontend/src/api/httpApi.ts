@@ -32,13 +32,16 @@ export function createHttpApi(base = '/api'): FrybotApi {
     }
     if (!res.ok) {
       let code: ApiErrorCode = 'UNKNOWN'
+      // [수정 2026-12-11] 작업 지시 45 B-17: 서버의 이유 문구(error.message)도 받음
+      let message: string | null = null
       try {
-        const j = (await res.json()) as { error?: { code?: string } }
+        const j = (await res.json()) as { error?: { code?: string; message?: string } }
         if (j.error?.code) code = j.error.code as ApiErrorCode
+        if (typeof j.error?.message === 'string' && j.error.message) message = j.error.message
       } catch {
         /* 본문 없음 */
       }
-      throw new ApiError(code, res.status)
+      throw new ApiError(code, res.status, message)
     }
     return res.status === 204 ? (undefined as T) : ((await res.json()) as T)
   }

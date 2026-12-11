@@ -129,7 +129,8 @@ def test_stop_publish_error_only_hidden_while_shutting_down(monkeypatch, ok,
                                                              raises):
     """_stop() 의 0 속도 발행 RCLError: 종료 중이면 삼키고 아니면 올림."""
     monkeypatch.setattr(mc.rclpy, 'ok', lambda *a, **k: ok)
-    n = types.SimpleNamespace(drive='cmd_vel',
+    # [수정 2026-12-11] 작업 지시 48 F(T-118): drive:=cmd_vel 삭제로 nav2
+    n = types.SimpleNamespace(drive='nav2',
                               pub_cmd=_Pub(RCLError('context is invalid')),
                               _dock_cancel=lambda: None,
                               _nav2_cancel=lambda: None)

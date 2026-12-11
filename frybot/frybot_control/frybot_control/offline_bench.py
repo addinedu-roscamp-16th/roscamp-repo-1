@@ -11,6 +11,8 @@
                                  measured: 2.27초 + 거리 / 0.135 m/s
     --overhead, --exec-speed     시간 모델 값 직접 지정
     --jitter 0.2                 구간 시간에 곱하는 흔들림(0.8~1.2배)
+    --cook-time real|fast        [수정 2026-12-11] 작업 지시 47: 볶음밥 셀
+                                 작업 시간 real 100초(기본) / fast 15초
     --plan-speed 0.135           관제의 일반 속도(m/s, FleetCore speed).
                                  기본 0.08
                                  [수정 2026-11-18] W10: 실기기 런치의 speed:=
@@ -216,11 +218,9 @@ class OfflineWorld(MockFleet, RestaurantIO):
         Returns:
             FleetCore.command 의 반환값((성공 여부, 메시지)).
         """
-        ok, msg = self.core.command(cmd, target, arg)
-        # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 거절을 업무 모델에 돌려줌
-        if not ok:
-            self.rest.on_command_refused(cmd, str(target), str(arg), msg)
-        return ok, msg
+        # [수정 2026-12-11] 작업 지시 48 D(T-114): 거절을 업무 모델에 돌려주던
+        # on_command_refused 호출 삭제(SET_GUIDE_TABLE 거절 정리용이었음)
+        return self.core.command(cmd, target, arg)
 
     def persist(self, table, row):
         """DB 저장(모의에서는 하지 않음)."""
@@ -327,7 +327,17 @@ def _plan_args(
         core_args['plan_overhead'] = plan_overhead
     if plan_speed_factor is not None:
         core_args['plan_speed_factor'] = plan_speed_factor
+    # [수정 2026-12-11] 작업 지시 47 C-10(T-109): 볶음밥 셀 작업 시간(모의
+    # 팔은 이 시간 뒤 성공). --cook-time 이 환경 변수로 넘김(병렬 작업도 받음)
+    core_args['cell_cook_sec'] = COOK_TIME_SEC[
+        os.environ.get(COOK_TIME_ENV, 'real')]
     return core_args
+
+
+# [수정 2026-12-11] 작업 지시 47 C-10(T-109): --cook-time real|fast 의 볶음밥
+# 셀 작업 시간(초). real = 관제 계획 시간(도구 동작 약 100초), fast = 약 15초
+COOK_TIME_SEC = {'real': 100.0, 'fast': 15.0}
+COOK_TIME_ENV = 'FRYBOT_BENCH_COOK_TIME'
 
 
 def _mock_metrics(w: MockFleet) -> dict:
@@ -925,7 +935,15 @@ def main():
         help='max simulated time (s), default 1500 (3000 measured)',
     )
     ap.add_argument('--jobs', type=int, default=1, help='parallel processes')
+    # [수정 2026-12-11] 작업 지시 47 C-10(T-109)
+    ap.add_argument(
+        '--cook-time',
+        choices=sorted(COOK_TIME_SEC),
+        default='real',
+        help='fried-rice cell job time: real (100 s, default) or fast (15 s)',
+    )
     a = ap.parse_args()
+    os.environ[COOK_TIME_ENV] = a.cook_time
     # 이동 명령 대본은 실측 지도가 필요함. 지도는 환경 변수로 고름
     if a.scenario == MOVES:
         if not a.map_id:

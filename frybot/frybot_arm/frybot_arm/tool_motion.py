@@ -225,10 +225,11 @@ def plan(job: str, motion: dict) -> list:
     Returns:
         Phase 두 개.
     """
-    # 팔 Pi 의 구동부는 sample() 만 쓰고 numpy 가 없으므로 여기서만 import
-    from frybot_arm.choreography import Keyframe
-    from frybot_arm.choreography import Phase
-    from frybot_arm.choreography import SubJob
+    # 팔 Pi 의 구동부는 sample() 만 쓰므로 여기서만 import
+    # [수정 2026-12-11] 작업 지시 48 E(T-115): choreography 삭제로 cell_types
+    from frybot_arm.cell_types import Keyframe
+    from frybot_arm.cell_types import Phase
+    from frybot_arm.cell_types import SubJob
     approach, play = {}, {}
     for arm, track in motion['arms'].items():
         q0 = tuple(track[0][1])
@@ -257,9 +258,10 @@ def plan_steps(job: str, motion: dict) -> list:
     Raises:
         ValueError: 자세가 하나도 없는 팔에 그리퍼 단계만 있을 때.
     """
-    from frybot_arm.choreography import Keyframe
-    from frybot_arm.choreography import Phase
-    from frybot_arm.choreography import SubJob
+    # [수정 2026-12-11] 작업 지시 48 E(T-115): choreography 삭제로 cell_types
+    from frybot_arm.cell_types import Keyframe
+    from frybot_arm.cell_types import Phase
+    from frybot_arm.cell_types import SubJob
 
     steps = motion['steps']
     last = {}

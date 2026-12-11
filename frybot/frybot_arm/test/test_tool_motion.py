@@ -4,8 +4,8 @@
 """
 import os
 import sys
-import time
 
+# [수정 2026-12-11] 작업 지시 47 C-3(T-109): 쓰지 않는 import time 삭제
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))

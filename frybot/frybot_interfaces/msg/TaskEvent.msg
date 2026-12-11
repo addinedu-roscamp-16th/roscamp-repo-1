@@ -8,9 +8,11 @@ string task_type      # GUIDE SERVE COLLECT COOK MOVE
 #   any AMR task : ASSIGNED ... DONE | SUSPENDED (reason = cause) RESUMED REASSIGNED CANCELED
 #                  [수정 2026-11-18] SUSPENDED 의 reason: OFFLINE, E_STOP, PAUSED, NAV2_FAILED 등과
 #                  PLAN_FAIL(같은 목적지 계획 실패가 20초 넘게 이어짐, RETRY_TASK 로 재개)
+#                  [수정 2026-12-11] 작업 지시 48 A(T-111): ESTOP_STUCK(정지가 풀린 뒤에도
+#                  같은 목적지 경로가 E_STOP 으로 20초 넘게 이어짐, RETRY_TASK 로 재개)
 #   GUIDE        : AT_START ARRIVED
-#                  [수정 2026-12-05] 작업 지시 28 10.3: RETABLED (reason = 'T<옛>->T<새>', table_id = 새 테이블).
-#                  SET_GUIDE_TABLE 로 AT_START 전에 목적 테이블을 바꿨을 때
+#                  [수정 2026-12-11] 작업 지시 48 D(T-114): RETABLED(2026-12-05 작업 지시 28 10.3,
+#                  SET_GUIDE_TABLE 로 목적 테이블을 바꿈) 삭제
 #   SERVE        : LOADED SERVING DELIVERED
 #                  [수정 2026-11-18] SERVING = 적재 뒤 테이블행 구간을 처음 나아갔을 때 한 번 (State Diagram v4)
 #   COLLECT      : COLLECTED RETURNED

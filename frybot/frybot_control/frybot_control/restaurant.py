@@ -42,8 +42,8 @@ class RestaurantIO:
     # Restaurant.on_task_rejected(kw, message, cb) 를 부름(응답이 오지 않은
     # 것은 거절로 보지 않음: 늦게 받아들여지면 임무가 둘이 됨)
     # fleet_command: 관제 명령(/fms/command) 보내기
-    # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 관제가 ok=false 로 답하면
-    # 구현이 Restaurant.on_command_refused(cmd, target, arg, message) 를 부름
+    # [수정 2026-12-11] 작업 지시 48 D(T-114): 거절 응답을 돌려주던
+    # Restaurant.on_command_refused 삭제(SET_GUIDE_TABLE 거절 정리용이었음)
     def fleet_command(self, cmd, target, arg=''): ...
     # log: 실행 로그(events.csv) 한 줄
     def log(self, event, **f): ...
@@ -417,109 +417,29 @@ class Restaurant:
                     self._guide_table_occupied(v, t)
 
     # [수정 2026-12-05] 작업 지시 28 10.3: 신규
+    # [수정 2026-12-11] 작업 지시 48 D(R05-13·14, T-114): 자동 테이블
+    # 바꾸기 삭제. 손님은 키오스크 접수 + 로봇 안내로만 앉으므로 배정 뒤 그
+    # 테이블에 다른 사람이 있는 것은 예외 상황이라 관리자가 처리(알람만).
+    # 지운 것: 관제 SET_GUIDE_TABLE 요청, 방문의 retable 상태,
+    # _retable_event·_retable_failed·on_command_refused, 기록 GUIDE_RETABLE.
+    # 전에는 거절 뒤 매 tick 재요청(R05-13), 이벤트 순서가 바뀌면 관제와
+    # 매장의 테이블이 어긋났음(R05-14)
     def _guide_table_occupied(self, v: dict, t: dict) -> None:
-        """안내 방문 v 의 배정 테이블 t 에 다른 사람이 앉았을 때.
+        """안내 방문 v 의 배정 테이블 t 에 다른 사람이 있을 때 알람만 낸다.
 
-        로봇이 손님을 만나기 전(방문 ASSIGNED)이면 다른 후보로 바꾸도록
-        관제에 SET_GUIDE_TABLE 을 보낸다(확인은 RETABLED 이벤트). 후보가
-        없거나 이미 안내 중(GUIDING)이면 바꾸지 않고 관리자 알람만 낸다.
+        안내 목적지는 바꾸지 않는다(방문·테이블 한 쌍에 알람 한 번).
 
         Args:
-            v: 방문.
+            v: 방문(ASSIGNED·GUIDING·GUIDE_FAILED).
             t: 그 방문에 배정된 테이블.
         """
-        if v['state'] == 'ASSIGNED':
-            if v.get('retable') or not v['guide_task']:
-                return               # 확인 대기 중이거나 임무 번호 전
-            new, note, _ = self._pick_table(v['party'], exclude=(t['id'],))
-            if new is not None:
-                new.update(state='ASSIGNED', visit=v['id'], vacant_since=None)
-                self._save_table(new)
-                v['retable'] = (t['id'], new['id'])
-                self.io.log('GUIDE_RETABLE', visit_id=v['id'],
-                            task_id=v['guide_task'], zone_id=f"T{t['id']}",
-                            result='REQUESTED',
-                            reason=f"to=T{new['id']} {note} "
-                                   f"{self._occupancy_note(t['id'])}")
-                # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 기록을 명령 앞으로
-                # (모의 관제는 거절을 바로 돌려줘 FAIL 이 REQUESTED 앞에 찍힘)
-                self.io.fleet_command('SET_GUIDE_TABLE', v['guide_task'],
-                                      new['id'])
-                return
-            self._occ_alarm('GUIDE_TABLE_OCCUPIED', 'no other table',
-                            visit=v['id'], table=t['id'],
-                            task=v['guide_task'],
-                            once=('noalt', v['id'], t['id']))
-        elif v['state'] in ('GUIDING', 'GUIDE_FAILED'):
-            self._occ_alarm('GUIDE_TABLE_OCCUPIED',
-                            'guiding (destination not changed)',
-                            visit=v['id'], table=t['id'],
-                            task=v['guide_task'],
-                            once=('guiding', v['id'], t['id']))
-
-    # [수정 2026-12-05] 작업 지시 28 10.3: 신규
-    def _retable_event(self, v: dict, e: dict, st: str) -> bool:
-        """GUIDE 이벤트 중 테이블 바꾸기와 관련된 것을 처리한다.
-
-        RETABLED(관제가 바꿈)이면 새 테이블로 확정하고 옛 테이블을 비운다.
-        바꾸기를 기다리는데 옛 테이블 번호로 AT_START 등이 오면 관제가
-        바꾸지 못한 것으로 보고 새로 잡은 테이블을 놓고 알람을 낸다.
-        CANCELED 면 새로 잡은 테이블도 놓는다.
-
-        Args:
-            v: 방문.
-            e: TaskEvent dict.
-            st: e 의 state.
-
-        Returns:
-            이 함수에서 처리를 끝냈으면(RETABLED) True.
-        """
-        rt = v.get('retable')
-        if st == 'RETABLED':
-            if rt and e['table_id'] == rt[1]:
-                old = self.tables.get(rt[0])
-                v.update(table=rt[1], retable=None)
-                if old and old['visit'] == v['id'] \
-                        and old['state'] == 'ASSIGNED':
-                    self._free_table(old)
-                self.io.log('GUIDE_RETABLE', visit_id=v['id'],
-                            task_id=e['task_id'], zone_id=f'T{rt[1]}',
-                            result='CONFIRMED', reason=f'from=T{rt[0]}')
-                self._save_visit(v)
-            return True
-        if not rt:
-            return False
-        if st == 'CANCELED' or e['table_id'] == rt[0]:
-            # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 정리를 _retable_failed
-            # 로 옮김(관제가 명령을 거절할 때도 같은 처리)
-            self._retable_failed(
-                v, e['task_id'],
-                None if st == 'CANCELED' else f'fleet kept T{rt[0]} ({st})')
-        return False
-
-    # [수정 2026-12-05] 작업 지시 28 10.5 A-6: _retable_event 에서 옮김
-    def _retable_failed(self, v: dict, task: str, why: str | None) -> None:
-        """테이블 바꾸기를 접고 새로 잡은 테이블을 놓는다.
-
-        Args:
-            v: 바꾸기를 기다리던 방문(v['retable'] = (옛, 새)).
-            task: GUIDE 임무 번호.
-            why: 실패 사유. None 이면(임무 취소) 기록·알람 없이 정리만.
-        """
-        rt = v.get('retable')
-        if not rt:
+        if v['state'] not in ('ASSIGNED', 'GUIDING', 'GUIDE_FAILED'):
             return
-        new = self.tables.get(rt[1])
-        v['retable'] = None
-        if new and new['visit'] == v['id'] and new['state'] == 'ASSIGNED':
-            self._free_table(new)
-        if why is None:
-            return
-        self.io.log('GUIDE_RETABLE', visit_id=v['id'], task_id=task,
-                    zone_id=f'T{rt[0]}', result='FAIL', reason=why)
-        self._occ_alarm('GUIDE_TABLE_OCCUPIED', 'retable refused',
-                        visit=v['id'], table=rt[0], task=task,
-                        once=('refused', v['id'], rt[0]))
+        self._occ_alarm('GUIDE_TABLE_OCCUPIED',
+                        f"배정한 {t['id']}번 테이블에 사람 있음 "
+                        f"({self._occupancy_note(t['id'])})",
+                        visit=v['id'], table=t['id'], task=v['guide_task'],
+                        once=('occupied', v['id'], t['id']))
 
     # [수정 2026-12-05] 작업 지시 28 10.3: 신규
     def _occ_alarm(self, code: str, note: str, visit: int = 0,
@@ -650,10 +570,8 @@ class Restaurant:
             v = self.visits.get(e['visit_id'])
             if not v:
                 return
-            # [수정 2026-12-05] 작업 지시 28 10.3: 테이블 바꾸기 확인
-            # (RETABLED)·실패(옛 테이블로 AT_START 등)·취소 정리
-            if self._retable_event(v, e, st):
-                return
+            # [수정 2026-12-11] 작업 지시 48 D(T-114): 테이블 바꾸기 확인
+            # (RETABLED, _retable_event) 삭제. 관제가 테이블을 바꾸지 않음
             t = self.tables[v['table']]
             if st == 'ASSIGNED':
                 v['robot'] = e['robot_id']
@@ -785,7 +703,8 @@ class Restaurant:
                 t = self.tables.get(v['table'])
                 if t and t['visit'] == vid and t['state'] == 'ASSIGNED':
                     self._free_table(t)
-                self._retable_failed(v, '', None)
+                # [수정 2026-12-11] 작업 지시 48 D(T-114): 바꾸기 중 새로 잡은
+                # 테이블 정리(_retable_failed) 삭제. 바꾸기가 없음
                 self._save_visit(v)
         elif ty == 'COOK':
             it = self.items.get(iid)
@@ -805,23 +724,8 @@ class Restaurant:
                         result='ADMIN_NOTIFIED',
                         reason=f'TASK_REJECTED {ty} {message}')
 
-    def on_command_refused(self, cmd: str, target: str, arg: str,
-                           message: str) -> None:
-        """관제가 Central Control 의 명령을 거절했을 때 정리한다.
-
-        지금은 SET_GUIDE_TABLE 만 처리한다(새로 잡은 테이블을 놓고 알람).
-
-        Args:
-            cmd: 명령 이름.
-            target: 명령 대상(SET_GUIDE_TABLE 은 GUIDE 임무 번호).
-            arg: 명령 값.
-            message: 관제의 거절 사유.
-        """
-        if cmd != 'SET_GUIDE_TABLE':
-            return
-        for v in self.visits.values():
-            if v.get('guide_task') == str(target) and v.get('retable'):
-                self._retable_failed(v, str(target), f'refused: {message}')
+    # [수정 2026-12-11] 작업 지시 48 D(T-114): on_command_refused 삭제.
+    # SET_GUIDE_TABLE 거절 정리만 했는데 그 명령을 더 보내지 않음
 
     # 거절된 SERVE·COLLECT 를 때가 되면 다시 요청. 그 사이 상태가 바뀌었으면
     # (취소, 관리자 테이블 해제 등) 버림

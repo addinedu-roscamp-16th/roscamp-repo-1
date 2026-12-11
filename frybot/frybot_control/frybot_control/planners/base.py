@@ -222,8 +222,8 @@ def start_interval_end(table, node, t0, grace=3.0):
 
     출발 노드에서 쓸 수 있는 첫 안전 구간의 끝 시각. 출발 노드가 t0 에
     이미 남의 예약과 겹치면 최소 grace 초를 주어 물러날 수 있게 하고,
-    비어 있으면 다음 예약 시작까지(최소 1 ms)로 본다. 호출처: sipp,
-    cooperative_astar.
+    비어 있으면 다음 예약 시작까지(최소 1 ms)로 본다. 호출처: sipp
+    ([수정 2026-12-11] 작업 지시 48 F: cooperative_astar 삭제).
 
     Args:
         table: 다른 로봇의 예약표.

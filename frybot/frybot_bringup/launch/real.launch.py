@@ -82,12 +82,12 @@ Ctrl-C stops both sides.
       않음). false 면 원격 기동한 로봇에 guest_track_required:=false 를 넘김
       (손님 추적 입력 없이 안내 시험)
   cooking:=true  [수정 2026-12-01] 작업 지시 20: 기본 false(예전과 같음).
-      true 면 관제의 조리(COOK) 접수를 켜고(task_manager cooking·cook_cell,
-      볶음밥은 양팔 조리 셀 공정), 관제 PC 에 Master Controller 를
-      cook_cell:=true 로 띄움. 팔 구동부(cook_arm_driver)는 팔 Pi 에서
-      사용자가 기동. 등록부의 켜진 조리 팔(role cooking) 주소를 관제 PC 의
-      탐색 상대에 더함. 접수·주문(매장 기능)은 켜지 않음(COOK 은
-      /fms/submit_task 로 직접 접수)
+      true 면 관제의 조리(COOK) 접수를 켜고(task_manager cooking, 볶음밥은
+      양팔 조리 셀 공정), 관제 PC 에 Master Controller 를 띄움([수정
+      2026-12-11] 작업 지시 47 C-10: cook_cell 파라미터는 지움). 팔
+      구동부(cook_arm_driver)는 팔 Pi 에서 사용자가 기동. 등록부의 켜진
+      조리 팔(role cooking) 주소를 관제 PC 의 탐색 상대에 더함. 접수·주문
+      (매장 기능)은 켜지 않음(COOK 은 /fms/submit_task 로 직접 접수)
   admin_token:=<값>  [수정 2026-11-17] D6: 관제 PC 가 아닌 기기에서 관리자 명령을 보낼 때 쓰는 토큰.
                    비워 두면(기본) 관리자 명령은 관제 PC(localhost)에서만 받음
 """
@@ -181,7 +181,9 @@ def setup(context):
                           'serving_robots': serving,
                           # [수정 2026-12-01] 작업 지시 20: COOK 접수와
                           # 볶음밥 양팔 셀 공정(cooking:=true 일 때만)
-                          'cooking': cooking, 'cook_cell': cooking}]),
+                          # [수정 2026-12-11] 작업 지시 47 C-10(T-109):
+                          # task_manager cook_cell 파라미터 삭제(늘 셀 공정)
+                          'cooking': cooking}]),
         # [수정 2026-11-17] D6: 실기기에서는 관리자 명령을 관제 PC 에서만,
         # 다른 기기는 admin_token 이 맞을 때만 받음
         Node(package='frybot_web', executable='web_service', output='screen',
@@ -224,9 +226,10 @@ def setup(context):
         nodes += [
             Node(package='frybot_arm', executable='master_controller',
                  name='master_controller', output='screen',
-                 parameters=[{'arm_ids': ['cook_arm_a', 'cook_arm_b'],
-                              'cook_cell': True}]),
-            LogInfo(msg='cooking: Master Controller(cook_cell) 를 띄움. '
+                 # [수정 2026-12-11] 작업 지시 47 C-10(T-109): Master 의
+                 # cook_cell 파라미터 삭제(늘 셀 준비)
+                 parameters=[{'arm_ids': ['cook_arm_a', 'cook_arm_b']}]),
+            LogInfo(msg='cooking: Master Controller 를 띄움. '
                         '조리 팔 구동부는 팔 Pi 에서 기동하세요. 탐색할 '
                         f'조리 팔: {cook_hosts or "(등록부에 없음)"}')]
     # [수정 2026-11-18] T-30: remote 인데 등록부가 없으면 안내 로그

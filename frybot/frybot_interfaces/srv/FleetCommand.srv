@@ -14,9 +14,8 @@
 #   SUSPENDED(E_STOP)·잡은 팔·웍·받는 곳 칸을 그대로 두고 message 에 "조리 보류 유지 N건(확인 뒤 RETRY_TASK: ...)".
 #   사람이 팔 자세·주걱·접시를 확인한 뒤 RETRY_TASK(멈춘 공정부터, 정지 중 성공한 공정은 건너뜀) 또는 CANCEL_TASK.
 #   그 팔 작업의 정지 결과가 아직 없으면 RETRY_TASK 는 ok = false "팔 정지 결과 대기 중: ..."(최대 10초 뒤 받음)
-# [수정 2026-12-05] 작업 지시 28 10.3: 안내 테이블 바꾸기(Central Control 이 자리 점유 재확인에서 보냄)
-#   SET_GUIDE_TABLE (GUIDE 임무 id / 새 테이블 번호): 손님을 만나기 전(AT_START 전)에만.
-#     지금 가는 입구 경로는 그대로, 테이블로 안내하는 단계의 목적지만 바꾸고 TaskEvent RETABLED 를 냄
+# [수정 2026-12-11] 작업 지시 48 D(T-114): 안내 테이블 바꾸기 SET_GUIDE_TABLE(2026-12-05 작업 지시 28 10.3)
+#   삭제(unknown command). 배정 테이블에 사람이 있으면 Central Control 이 관리자 알람 GUIDE_TABLE_OCCUPIED 만 냄
 # [수정 2026-12-05] 작업 지시 35 C: 조리 팔 대기 자세 복귀
 #   ARM_RECOVER (cook_arm_a | cook_arm_b | ALL / note): 그 팔에 ArmJob RECOVER(지금 자세에서 기본 자세로 속도 20 곧게,
 #     오른팔은 그리퍼를 먼저 엶)를 보냄. ALL 은 오른팔(cook_arm_a) 먼저, 성공 결과 뒤 웍 팔(cook_arm_b), 실패하면 나머지 건너뜀.

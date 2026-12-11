@@ -41,11 +41,11 @@ class _IO:
 pytestmark = pytest.mark.usefixtures('v06b_map_env')
 
 
-def _core(cook_cell: bool) -> tuple[FleetCore, _IO]:
-    """실측 지도, COOK 접수를 켠 관제."""
+# [수정 2026-12-11] 작업 지시 47 C-10(T-109): cook_cell 인자 삭제(늘 셀 공정)
+def _core() -> tuple[FleetCore, _IO]:
+    """실측 지도, COOK 접수를 켠 관제(볶음밥은 늘 셀 공정)."""
     io = _IO()
-    core = FleetCore(io, robot_ids=['pinky1'], pv_base=0, cooking=True,
-                     cook_cell=cook_cell)
+    core = FleetCore(io, robot_ids=['pinky1'], pv_base=0, cooking=True)
     return core, io
 
 
@@ -61,69 +61,51 @@ def _finish_last(core: FleetCore, io: _IO, tid: str, ok=True,
     core.on_arm_result(arm_id, tid, ok, reason if not ok else 'OK')
 
 
-def test_default_recipe_unchanged():
-    """cook_cell 을 켜지 않으면 볶음밥 공정은 예전 그대로."""
-    core, _ = _core(False)
-    ops = core._recipe('FRIED_RICE')
-    assert ('arm', 'A', 'ADD_INGREDIENTS', 3.0) in ops
-    assert not [o for o in ops if o[0] == 'arm' and o[1] == 'CELL']
+# [수정 2026-12-11] 작업 지시 47 C-10(T-109): test_default_recipe_unchanged
+# 삭제(cook_cell 을 끈 경우의 예전 한 팔 공정만 보던 시험, 공정을 지움)
 
 
-# [수정 2026-12-04] 정정 3: 5단계, A 는 젓기·담기·내놓기 때만
+# [수정 2026-12-11] 작업 지시 48 E(T-115): 예전 5단계(웍질1 → 젓기 → 웍질2
+# → 담기 → 내놓기) 순서 시험을 도구 동작 COOK_FRIED_RICE 하나로 바꿈
 def test_cell_recipe_order_and_ready():
-    """셀 공정: 웍질1(B) -> 젓기(셀) -> 웍질2(B) -> 담기 -> 내놓기 -> 완료."""
-    core, io = _core(True)
+    """셀 공정: COOK_FRIED_RICE(셀) 하나, 두 팔을 끝까지 잡고 완료."""
+    core, io = _core()
     ops = core._recipe('FRIED_RICE')
     assert [(o[1], o[2]) for o in ops if o[0] == 'arm'] == [
-        ('B', 'STIR_FRY'), ('CELL', 'STIR_ASSIST'), ('B', 'STIR_FRY'),
-        ('CELL', 'PLATE'), ('CELL', 'PLACE_HANDOFF')]
+        ('CELL', 'COOK_FRIED_RICE')]
     tid = core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
-    t = 1.0
-    seen_a = []
-    for _ in range(5):
-        _step(core, t)
-        t += 0.1
-        assert io.jobs, 'no arm job sent'
-        seen_a.append(core.res_owner['ARM_A'])
-        _finish_last(core, io, tid)
-        _step(core, t)
-        t += 0.1
-    assert io.jobs == [('cook_arm_b', 'STIR_FRY'), ('cook_cell', 'STIR_ASSIST'),
-                       ('cook_arm_b', 'STIR_FRY'), ('cook_cell', 'PLATE'),
-                       ('cook_cell', 'PLACE_HANDOFF')]
-    # 오른팔 A 는 웍질 1·2 동안 비고, 젓기·담기·내놓기 때만 잡힘
-    assert seen_a == [None, tid, None, tid, tid]
+    _step(core, 1.0)
+    assert io.jobs == [('cook_cell', 'COOK_FRIED_RICE')]
+    assert core.res_owner['ARM_A'] == core.res_owner['ARM_B'] == tid
+    _finish_last(core, io, tid)
+    _step(core, 1.1)
     assert core.tasks[tid].state == 'DONE'
     assert [lg for lg in io.logs if lg['event'] == 'COOK_READY']
     steps = [lg['robot_id'] for lg in io.logs if lg['event'] == 'COOK_STEP']
-    assert steps.count('cook_cell') == 3
-    assert steps.count('cook_arm_b') == 2
+    assert steps == ['cook_cell']
     assert all(v is None for v in core.res_owner.values())
 
 
 def test_cell_job_offline_suspends_cook():
     """셀 작업이 ARM_OFFLINE 이면 COOK 보류, 완료(READY)로 넘어가지 않음."""
-    core, io = _core(True)
+    core, io = _core()
     tid = core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
     _step(core, 1.0)
-    # [수정 2026-12-04] 정정 3: 웍질 1 뒤 셀 STIR_ASSIST(젓기)
-    assert io.jobs[-1] == ('cook_arm_b', 'STIR_FRY')
-    _finish_last(core, io, tid)
-    _step(core, 1.1)
-    assert io.jobs[-1] == ('cook_cell', 'STIR_ASSIST')
+    # [수정 2026-12-11] 작업 지시 48 E(T-115): 첫(유일한) 팔 작업이 셀 작업
+    assert io.jobs[-1] == ('cook_cell', 'COOK_FRIED_RICE')
     _finish_last(core, io, tid, ok=False, reason='ARM_OFFLINE')
     for k in range(10):
         _step(core, 1.2 + k * 0.1)
     assert core.tasks[tid].state == 'SUSPENDED'
     assert core.tasks[tid].reason == 'ARM_OFFLINE'
-    assert len(io.jobs) == 2
+    assert len(io.jobs) == 1
     assert not [lg for lg in io.logs if lg['event'] == 'COOK_READY']
     assert [e for e in io.events if e['state'] == 'SUSPENDED']
 
 
 def test_cook_arm_error_does_not_block_amr():
     """조리 팔의 오류 보고는 AMR 배정 가능 여부·오류 판단에 들어가지 않음."""
-    core, _ = _core(True)
+    core, _ = _core()
     core.on_robot_status('pinky1', 1.681, -0.036, 3.14, 90.0, False, 'IDLE')
     core.on_arm_status('cook_arm_a', 'ERROR', error='ARM_OFFLINE')
     core.on_arm_status('cook_arm_b', 'ERROR', error='ARM_OFFLINE')
@@ -133,16 +115,20 @@ def test_cook_arm_error_does_not_block_amr():
     assert core._available(r)
 
 
-# [수정 2026-12-04] 정정 3: 웍질 동안 오른팔 A 가 비어 튀김이 씀
-def test_wok_toss_frees_arm_a_for_fried():
-    """볶음밥 웍질 1 동안 튀김 COOK 이 오른팔 A 를 잡아 작업을 보냄."""
-    core, io = _core(True)
+# [수정 2026-12-11] 작업 지시 48 E(T-115): test_wok_toss_frees_arm_a_for_fried
+# (5단계의 웍질 동안 오른팔 A 가 비는지)를 도구 동작에 맞춰 바꿈: 볶음밥이
+# 두 팔을 끝까지 잡아 튀김은 끝난 뒤 오른팔을 씀
+def test_fried_waits_until_fried_rice_frees_arm_a():
+    """볶음밥(도구 동작) 동안 튀김 COOK 은 기다리고, 끝나면 오른팔을 잡음."""
+    core, io = _core()
     t1 = core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
     _step(core, 1.0)
-    assert io.jobs == [('cook_arm_b', 'STIR_FRY')]
-    assert core.res_owner['ARM_A'] is None
+    assert io.jobs == [('cook_cell', 'COOK_FRIED_RICE')]
     t2 = core.submit_task('COOK', menu='FRIED', table_id=2)
     _step(core, 1.1)
+    assert core.res_owner['ARM_A'] == t1 and len(io.jobs) == 1
+    core.on_arm_result('cook_cell', t1, True, 'OK')
+    _step(core, 1.2)
+    _step(core, 1.3)
     assert core.res_owner['ARM_A'] == t2
     assert ('cook_arm_a', 'LOAD_BASKET') in io.jobs
-    assert core.res_owner['ARM_B'] == t1

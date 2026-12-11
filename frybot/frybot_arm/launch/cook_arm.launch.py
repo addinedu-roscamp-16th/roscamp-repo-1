@@ -12,7 +12,8 @@
 
 액션 /<arm_id>/arm_job 과 /fleet/arm_status 는 arm_controller(대역)와
 같아서, 관제 PC 쪽은 cook_cell.launch.py arm_driver:=none 으로 대역 팔
-없이 Master(와 표시용 팔 모델·고정 TF·cell_scene·RViz)를 띄우면 됩니다.
+없이 Master(와 표시용 팔 모델·고정 TF·RViz)를 띄우면 됩니다.
+[수정 2026-12-11] 작업 지시 48 E(T-115): cell_scene(장면 표시) 삭제.
 실물을 움직이는 것은 사용자 확인 뒤에 합니다.
 """
 # [수정 2026-12-01] 새 파일: 양팔 조리 셀 2단계(실물 구동부, 정정 5).

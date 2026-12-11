@@ -227,6 +227,7 @@ class CentralControl(Node, RestaurantIO):
             command=cmd, target=str(target), arg=str(arg)))
         # [수정 2026-12-05] 작업 지시 28 10.5 A-6: 거절(ok=false)이면 업무
         # 모델에 돌려줌(SET_GUIDE_TABLE 거절 때 새로 잡은 테이블을 놓음)
+        # [수정 2026-12-11] 작업 지시 48 D(T-114): 이제 거절은 로그만 남김
         fut.add_done_callback(
             lambda f, c=cmd, t=target, a=arg: self._commanded(f, c, t, a))
 
@@ -236,10 +237,8 @@ class CentralControl(Node, RestaurantIO):
         if r is None or r.ok:
             return
         self.get_logger().warning(f'fleet refused {cmd} {target}: {r.message}')
-        with self.lock:
-            self.rest.now = time.time()
-            self.rest.on_command_refused(cmd, str(target), str(arg),
-                                         r.message)
+        # [수정 2026-12-11] 작업 지시 48 D(T-114): 업무 모델에 돌려주던
+        # on_command_refused 호출 삭제(SET_GUIDE_TABLE 거절 정리만 했음)
 
     def log(self, event, **f):
         """실행 로그 한 줄을 events.csv 에 쓰고 DB event_log 에도 남긴다.
@@ -378,6 +377,12 @@ class CentralControl(Node, RestaurantIO):
         try:
             d = json.loads(m.data)
         except ValueError:
+            return
+        # [수정 2026-12-11] 작업 지시 47 B(R10-06, T-108): 배터리 기록은
+        # events.csv 가 아닌 battery.csv 로
+        if d.get('event') == 'BATTERY_SAMPLE':
+            d.pop('event')
+            self.runlog.battery(timestamp=d.pop('timestamp', None), **d)
             return
         self.runlog.log(d.pop('event'), timestamp=d.pop('timestamp', None), **d)
 

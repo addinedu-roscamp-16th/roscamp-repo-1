@@ -15,10 +15,15 @@ choreography 추가. 양팔 조리 셀: params_json 에 keyframes 가 있는 하
 재생하고 취소를 받습니다(취소되면 그 자리에 멈춤). keyframes 가 없는
 기존 작업은 예전과 같습니다(애니메이션, 취소 거절).
 """
-import json
+# [수정 2026-12-11] 작업 지시 48 C(T-113): params_json 은 job_params 로 읽어
+# json 을 직접 쓰지 않음(import json 삭제)
 import math
+import os
 import random
 import time
+
+from ament_index_python.packages import PackageNotFoundError
+from ament_index_python.packages import get_package_share_directory
 
 import rclpy
 from rclpy.action import ActionServer
@@ -29,21 +34,49 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
+import yaml
 
 from frybot_interfaces.action import ArmJob
 from frybot_interfaces.msg import ArmStatus
 
+from frybot_arm import job_params
 from frybot_arm.arm_motion import JOINTS, REST, arm_pose
 from frybot_arm.arm_motion import cook_status_state
 from frybot_arm.camera_streamer import CameraStreamer
-from frybot_arm.choreography import first_segment_sec
-from frybot_arm.choreography import interpolate
+# [수정 2026-12-11] 작업 지시 48 E(T-115): choreography 삭제로 cell_types
+from frybot_arm.cell_types import first_segment_sec
+from frybot_arm.cell_types import interpolate
 
 # [수정 2026-12-01] 키프레임 재생 주기(초)와 관절값 발행 최소 간격(초)
 _PLAY_SEC = 0.02
 _PLAY_PUB_SEC = 1.0 / 30.0
 # 첫 키프레임까지 지금 자세에서 움직일 때 쓰는 관절 속도(도/초)
 _FIRST_SPEED_DPS = 40.0
+
+
+# [수정 2026-12-11] 작업 지시 47 C-10(T-109): 신규
+def _load_base(path: str, arm_id: str) -> list:
+    """자세 파일에서 그 팔의 대기 자세(base, 라디안)를 읽는다.
+
+    Args:
+        path: cook_arm_poses.yaml 경로. 비우면 설치된 frybot_arm 의 파일.
+        arm_id: 팔 이름.
+
+    Returns:
+        관절 6개(라디안). 파일·항목이 없으면 휴식 자세 REST.
+    """
+    try:
+        if not path:
+            path = os.path.join(get_package_share_directory('frybot_arm'),
+                                'config', 'cook_arm_poses.yaml')
+        with open(path, encoding='utf-8') as fh:
+            data = yaml.safe_load(fh) or {}
+        base = ((data.get('arms') or {}).get(arm_id) or {}).get('base')
+    except (PackageNotFoundError, OSError, yaml.YAMLError):
+        base = None
+    if not base or len(base) != 6:
+        return list(REST)
+    return [math.radians(float(v)) for v in base]
 
 
 class ArmController(Node):
@@ -65,6 +98,13 @@ class ArmController(Node):
             self.q = [math.radians(v) for v in start]
         self.task_id = ''
         self.basket = None                 # dict(task, t0, need)
+        # [수정 2026-12-11] 작업 지시 47 C-10(T-109): play_time_scale = 키프레임
+        # 재생 속도 배율(1 = 계획 시간 그대로 real, sim_cook_time:=fast 는 더
+        # 크게). 대기 자세(base) = 자세 파일(poses_file, 비우면 설치된
+        # config/cook_arm_poses.yaml)의 그 팔 base(도). RECOVER 가 여기로 감
+        # (실물 구동부와 같은 자세라 관제의 재시도 전 대기 자세 확인과 맞음)
+        self.play_scale = max(0.1, float(p('play_time_scale', 1.0).value))
+        self.base = _load_base(p('poses_file', '').value, self.arm_id)
         cb = ReentrantCallbackGroup()
         # 관절값(RViz 모델용)
         self.pub_js = self.create_publisher(
@@ -94,9 +134,11 @@ class ArmController(Node):
     def _on_cancel(gh: ServerGoalHandle) -> CancelResponse:
         if gh.request.job == 'RECOVER':
             return CancelResponse.ACCEPT
+        # [수정 2026-12-11] 작업 지시 48 C(R09-22, T-113): JSON 객체가 아니면
+        # 거절(전에는 숫자면 아래 in 에서 예외)
         try:
-            params = json.loads(gh.request.params_json or '{}')
-        except json.JSONDecodeError:
+            params = job_params.load(gh.request.params_json)
+        except ValueError:
             return CancelResponse.REJECT
         return (CancelResponse.ACCEPT if 'keyframes' in params
                 else CancelResponse.REJECT)
@@ -106,9 +148,11 @@ class ArmController(Node):
         g = gh.request
         # [수정 2026-12-01] 작업 지시 24 리뷰 D: 깨진 params_json 이면 예외로
         # 액션이 끝나지 않게 실패(BAD_PARAMS)로 돌려줌
+        # [수정 2026-12-11] 작업 지시 48 C(R09-22, T-113): JSON 객체가 아닌
+        # 값(목록·숫자)도 BAD_PARAMS(전에는 뒤의 .get 에서 예외)
         try:
-            params = json.loads(g.params_json or '{}')
-        except json.JSONDecodeError:
+            params = job_params.load(g.params_json)
+        except ValueError:
             gh.abort()
             return ArmJob.Result(success=False, reason='BAD_PARAMS')
         # [수정 2026-12-01] 양팔 조리 셀의 하위 작업은 키프레임 재생
@@ -166,14 +210,15 @@ class ArmController(Node):
                 self.job = 'IDLE'
                 return ArmJob.Result(success=False, reason='CANCELED')
             pr = min(1.0, (time.time() - t0) / dur)
-            self.q = [a + (b - a) * pr for a, b in zip(start, REST,
+            # [수정 2026-12-11] 작업 지시 47 C-10(T-109): 휴식 자세 → base
+            self.q = [a + (b - a) * pr for a, b in zip(start, self.base,
                                                         strict=True)]
             gh.publish_feedback(ArmJob.Feedback(phase='RECOVER:to_base',
                                                 progress=float(pr)))
             if pr >= 1.0:
                 break
             time.sleep(0.05)
-        self.q, self.job = list(REST), 'IDLE'
+        self.q, self.job = list(self.base), 'IDLE'
         gh.succeed()
         return ArmJob.Result(success=True, reason='OK')
 
@@ -203,9 +248,11 @@ class ArmController(Node):
         frames = [dict(k, t=k['t'] + shift) for k in kfs]
         total = frames[-1]['t'] if frames else 0.0
         t0 = time.time()
+        # [수정 2026-12-11] 작업 지시 47 C-10(T-109): 재생 시각 배율
+        scale = self.play_scale
         last_pub = 0.0
         while rclpy.ok():
-            t = time.time() - t0
+            t = (time.time() - t0) * scale
             if gh.is_cancel_requested:
                 gh.canceled()
                 self.job = 'IDLE'

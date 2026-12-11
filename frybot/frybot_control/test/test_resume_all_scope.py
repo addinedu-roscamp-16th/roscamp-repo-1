@@ -128,8 +128,8 @@ def test_resume_and_retry_are_refused_during_all_stop():
 def test_cook_retry_is_refused_during_all_stop():
     """전체 정지 중 COOK RETRY_TASK 도 거절(RESUMED 이벤트 없음)."""
     io = _IO()
-    core = FleetCore(io, robot_ids=['pinky1'], pv_base=0, cooking=True,
-                     cook_cell=True)
+    # [수정 2026-12-11] 작업 지시 47 C-10(T-109): cook_cell 인자 삭제
+    core = FleetCore(io, robot_ids=['pinky1'], pv_base=0, cooking=True)
     tid = core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
     core.tick(1.0)
     ok, msg = core.command('ESTOP', 'ALL', 'test')

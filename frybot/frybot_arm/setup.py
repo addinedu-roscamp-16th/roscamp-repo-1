@@ -10,6 +10,8 @@ setup(
     packages=[package_name],
     # 설치할 파일: ament 패키지 표시, package.xml, launch/*.py
     # [수정 2026-12-01] 양팔 조리 셀: config(배치·웍 동작), rviz, meshes
+    # [수정 2026-12-11] 작업 지시 48 E(T-115): meshes(cell_scene 장면용
+    # STL)는 cell_scene 과 함께 삭제
     data_files=[
         ('share/ament_index/resource_index/packages',
          ['resource/' + package_name]),
@@ -19,7 +21,6 @@ setup(
         ('share/' + package_name + '/config/motions',
          glob('config/motions/*')),
         ('share/' + package_name + '/rviz', glob('rviz/*.rviz')),
-        ('share/' + package_name + '/meshes', glob('meshes/*.stl')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -31,10 +32,8 @@ setup(
     entry_points={'console_scripts': [
         'master_controller = frybot_arm.master_controller:main',
         'arm_controller = frybot_arm.arm_controller:main',
-        # [수정 2026-12-01] 양팔 조리 셀 1단계
-        'cell_check = frybot_arm.cell_check:main',
-        'cell_demo = frybot_arm.cell_demo:main',
-        'cell_scene = frybot_arm.cell_scene:main',
+        # [수정 2026-12-11] 작업 지시 48 E(T-115): 양팔 조리 셀 1단계 시뮬
+        # 도구(cell_check, cell_demo, cell_scene) 삭제
         # [수정 2026-12-01] 2단계: 조리 팔 실물 구동부
         'cook_arm_driver = frybot_arm.cook_arm_driver:main',
     ]},
