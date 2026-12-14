@@ -1,0 +1,68 @@
+{
+  "lbp": {
+    "resolution": "128",
+    "anchors": true,
+    "brightness_weight": 0.2,
+    "common": {
+      "cell_threshold": 0.35,
+      "empty_max": 5.0,
+      "occupied_min": 15.0
+    },
+    "seats": {}
+  },
+  "hog": {
+    "resolution": "128",
+    "anchors": true,
+    "brightness_weight": 0.2,
+    "common": {
+      "cell_threshold": 0.3,
+      "empty_max": 5.0,
+      "occupied_min": 15.0
+    },
+    "seats": {}
+  },
+  "zncc": {
+    "resolution": "128",
+    "anchors": true,
+    "brightness_weight": 0.2,
+    "common": {
+      "cell_threshold": 0.4,
+      "empty_max": 5.0,
+      "occupied_min": 15.0
+    },
+    "seats": {}
+  },
+  "ssim": {
+    "resolution": "128",
+    "anchors": true,
+    "brightness_weight": 0.2,
+    "common": {
+      "cell_threshold": 0.5,
+      "empty_max": 5.0,
+      "occupied_min": 15.0
+    },
+    "seats": {}
+  },
+  "lab": {
+    "resolution": "128",
+    "anchors": true,
+    "brightness_weight": 0.2,
+    "common": {
+      "cell_threshold": 0.05,
+      "empty_max": 20.0,
+      "occupied_min": 25.0
+    },
+    "seats": {}
+  },
+  "hsv": {
+    "resolution": "128",
+    "anchors": true,
+    "brightness_weight": 0.2,
+    "common": {
+      "cell_threshold": 0.15,
+      "empty_max": 5.0,
+      "occupied_min": 15.0
+    },
+    "seats": {}
+  }
+}

@@ -3,6 +3,8 @@ import json
 import math
 import os
 import re
+import shutil
+import tempfile
 import threading
 import time
 from contextlib import asynccontextmanager, ExitStack
@@ -359,13 +361,45 @@ def usb_dashboard(report, session, path, report_name, build, *, seat_voting=Fals
                            default_id=report["selected"]["id"], discover=discover, seat_voting=seat_voting)
 
 
+C920_PRESET = Path(__file__).resolve().parents[1] / "presets" / "c920_1920x1080"
+
+
+def initialize_c920(camera, directory):
+    """Install the team's layout only in an unused C920 Full HD directory."""
+    if not re.search(r"\bC920\b", camera["name"], re.IGNORECASE):
+        return
+    if tuple(camera["mode"]["actual"][1:3]) != (1920, 1080):
+        print(f'{camera["id"]} 기본 좌석 설정은 C920 1920x1080에서만 적용됩니다.')
+        return
+    if directory.exists() and any(directory.iterdir()):
+        if not (directory / "tables.json").exists() or not any(directory.glob("*.npz")):
+            print(f"기존 설정을 유지합니다. Table Setup에서 좌석을 확인하세요. {directory}")
+        return
+
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    # Publish a complete copy at once. On Linux rename also accepts an empty target
+    # directory, and refuses to overwrite a directory populated by another process.
+    with tempfile.TemporaryDirectory(dir=directory.parent) as staging:
+        ready = Path(staging) / "layout"
+        shutil.copytree(C920_PRESET, ready)
+        required = ["tables.json", "compare/settings.json"]
+        for number in range(1, 17):
+            required.extend([f"{number}.npz", f"compare/reference/{number}.npz"])
+        if not all((ready / name).is_file() for name in required):
+            raise ValueError("C920 기본 좌석 설정 또는 Lab 기준 사진이 누락되었습니다.")
+        ready.rename(directory)
+    print(f"C920 기본 좌석 16개를 적용했습니다. 좌석 위치와 빈 기준을 확인하세요. {directory}")
+
+
 def make_project_dashboard(report, directory, session):
     from functools import partial
     from project_mode import SeatMonitor, camera_source, capture_frames, create_app
 
     def build(cam):
         _, w, h, _ = cam["mode"]["actual"]
-        monitor = SeatMonitor(directory / cam["id"] / f"{w}x{h}", (w,h),
+        camera_dir = directory / cam["id"] / f"{w}x{h}"
+        initialize_c920(cam, camera_dir)
+        monitor = SeatMonitor(camera_dir, (w,h),
                               float(os.environ.get("LAB_LEAVE_SECONDS", "12")),
                               enter_seconds=float(os.environ.get("LAB_ENTER_SECONDS", "4")),
                               recording_dir=session/"seat-recordings"/cam["id"], camera_id=cam["id"])
