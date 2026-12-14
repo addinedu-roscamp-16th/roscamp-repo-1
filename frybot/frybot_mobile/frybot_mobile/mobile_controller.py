@@ -364,6 +364,8 @@ class MobileController(Node):
         self.md_from = set(os.environ.get('MARKER_DOCK_FROM', 'A1,B1').split(','))
         self.md_timeout = float(os.environ.get('MARKER_DOCK_TIMEOUT', '120'))
         self.md_state, self.md_skip_gh = '', None
+        self.md_moved_m = float(os.environ.get('MARKER_DOCK_MOVED_CM', '15')) / 100.0   # 이보다 움직였으면 '움직인 뒤 실패'
+        self.md_moved_rad = math.radians(float(os.environ.get('MARKER_DOCK_MOVED_DEG', '15')))
         if self.md_on:
             self.md_pub = self.create_publisher(String, '/dock/cmd', 10)
             self.create_subscription(String, '/dock/state', self._md_cb, 10, callback_group=cb)
@@ -941,6 +943,7 @@ class MobileController(Node):
             if (self.md_on and not guide and not yielding and tgt >= 1 and tgt == len(route) - 2
                     and route[-1].node_id == self.md_last and route[tgt - 1].node_id in self.md_from
                     and self._md_ready(gh)):
+                p0 = (self.x, self.y, self.yaw)                   # 도킹 전 자세(실패 때 움직였는지 판단)
                 why = self._marker_dock(gh, dt)
                 if why == 'OK':
                     reached = self.reached = len(route) - 1
@@ -949,11 +952,21 @@ class MobileController(Node):
                     continue                                      # 다음 반복에서 마지막 노드 도착으로 끝남
                 if why == 'STOPPED':
                     continue                                      # 비상정지·취소·선점은 반복 처음의 확인이 처리
-                self._stop()
-                self.nav_state, self.drive_error = 'IDLE', True
-                res.reached_index, res.reason = reached, why
-                gh.abort()
-                return res
+                # 마커 도킹이 실패·시간 초과: 로봇이 거의 움직이지 않았으면(제자리) 팀 원래 이동으로 이어감.
+                # 이미 움직였으면(들어가는 중·회전 중 실패) 자세가 어긋나 있어 넘기지 않고 멈춤(오류 보고)
+                moved = math.hypot(self.x - p0[0], self.y - p0[1]) > self.md_moved_m or \
+                    abs(wrap(self.yaw - p0[2])) > self.md_moved_rad
+                if not moved:
+                    self.md_skip_gh = gh                          # 이 임무에서는 다시 시도하지 않음
+                    self.nav_state = 'MOVING'
+                    self.get_logger().warn(f'{self.rid}: marker dock did not work ({why}) before moving: '
+                                           f'continuing with the normal route to {self.md_last}')
+                else:
+                    self._stop()
+                    self.nav_state, self.drive_error = 'IDLE', True
+                    res.reached_index, res.reason = reached, why
+                    gh.abort()
+                    return res
             # [수정 2026-11-17] UR-03: 동행 확인을 추적 토픽 기준으로 바꿈
             # (_guest_away). 멈춤·재출발 거리와 시간 초과는 그대로
             if guide and tgt > 0:
@@ -1431,6 +1444,8 @@ class MobileController(Node):
 
     def _md_ready(self, gh) -> bool:
         """도킹 프로그램(/dock/cmd 를 듣는 쪽)이 켜져 있는가. 없으면 도킹을 건너뛰고 원래 이동으로 간다."""
+        if self.md_skip_gh is gh:           # 이 임무에서는 이미 건너뛰기로 정함(없음 또는 도킹 실패)
+            return False
         if self.md_pub.get_subscription_count() > 0:
             return True
         if self.md_skip_gh is not gh:       # 이 임무에서 경고는 한 번만
