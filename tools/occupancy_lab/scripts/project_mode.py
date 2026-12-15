@@ -848,8 +848,8 @@ class Truth(BaseModel, extra="forbid"):
 
 
 def add_compare_routes(app, monitor):
-    """Trial pages for the alternative methods; they never change the RGB baseline."""
-    from compare_mode import CompareSession, RecordingStart, VariantSettings
+    """Share Lab settings and reference images between calibration and live monitoring."""
+    from compare_mode import CompareSession, RecordingStart, LabSettings
     # <lab-data>/project/<camera>/<size> keeps its recordings in <lab-data>/trials.
     session = CompareSession(monitor, monitor.directory.parents[2] / "trials")
     # Live Monitor and the central sender judge with Lab unless LAB_LIVE_METHOD=rgb.
@@ -880,13 +880,13 @@ def add_compare_routes(app, monitor):
     def compare_record_stop():
         session.recorder.stop()
 
-    @app.get("/api/compare/{variant}")
-    def compare_view(variant: str):
-        return JSONResponse(session.view(variant), headers={"Cache-Control": "no-store"})
+    @app.get("/api/compare/lab")
+    def compare_view():
+        return JSONResponse(session.view(), headers={"Cache-Control": "no-store"})
 
-    @app.put("/api/compare/{variant}/settings", status_code=204)
-    def compare_settings(variant: str, body: VariantSettings):
-        session.save_settings(variant, body)
+    @app.put("/api/compare/lab/settings", status_code=204)
+    def compare_settings(body: LabSettings):
+        session.save_settings(body)
 
 
 def create_app(monitor, open_source, status_path=None):

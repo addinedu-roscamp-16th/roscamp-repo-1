@@ -56,7 +56,7 @@ fi
 [[ -x "$py" ]] || /usr/bin/python3 -m venv "$root/.venv"
 if [[ "$mode" == 1 ]]; then
     "$py" -m pip install --disable-pip-version-check -r upstream/backend/requirements.txt
-elif ! "$py" -c 'import cv2, numpy, fastapi, loguru, uvicorn, skimage, psutil' 2>/dev/null; then
+elif ! "$py" -c 'import cv2, numpy, fastapi, loguru, uvicorn, psutil' 2>/dev/null; then
     "$py" -m pip install --disable-pip-version-check -r scripts/project-requirements.txt
 fi
 if [[ ! -f "$session/hardware.json" ]]; then
