@@ -10,7 +10,10 @@ COLUMNS = ['run_id', 'timestamp', 'event', 'visit_id', 'order_id', 'task_id', 'r
            'plan_version', 'result', 'reason']
 # [수정 2026-12-11] 작업 지시 47 B(R10-06, T-108): battery.csv 의 열(관제의
 # BATTERY_SAMPLE, 로봇별 1초마다). raw = 로봇 보고값, judged = 판단값(%)
-BATTERY_COLUMNS = ['timestamp', 'robot_id', 'raw', 'judged', 'charging', 'low']
+# [수정 2026-12-14] 작업 지시 52(T-120): accepted = 원값을 받아들임(0 = 뜀으로
+# 보류), charge_judged = 관제 판단 충전, frozen = 판단값 고정 중
+BATTERY_COLUMNS = ['timestamp', 'robot_id', 'raw', 'judged', 'charging', 'low',
+                   'accepted', 'charge_judged', 'frozen']
 
 
 class RunLogger:

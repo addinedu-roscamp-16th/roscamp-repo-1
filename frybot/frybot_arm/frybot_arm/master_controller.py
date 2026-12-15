@@ -42,7 +42,10 @@ I/F 목록에 없음). 피드백 진행률은 그대로.
 import json
 
 # [수정 2026-12-04] os, get_package_share_directory: 자세 파일 기본 경로
+# [수정 2026-12-14] 작업 지시 54(T-122): signal·sys 추가(종료 신호를 직접 받음)
 import os
+import signal
+import sys
 import threading
 import time
 
@@ -57,6 +60,7 @@ from rclpy.action.server import ServerGoalHandle
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
 # [수정 2026-12-11] 작업 지시 49: 장면 상태 발행과 함께 DurabilityPolicy·
 # QoSProfile·String import 삭제
 
@@ -79,6 +83,12 @@ _POLL_SEC = 0.02
 # [수정 2026-12-01] 셀 작업 중 팔 액션 서버가 이 시간(초) 넘게 보이지
 # 않으면 그 팔이 끊긴 것으로 봄(ARM_OFFLINE)
 _OFFLINE_SEC = 1.0
+# [수정 2026-12-14] 작업 지시 54(T-122): 노드 종료(SIGINT·SIGTERM)로 멈춘
+# 작업의 사유, 종료 신호 뒤 하위 작업 취소·결과를 기다리는 최대 시간(s,
+# _wait_results 2 s 포함), 이 시간(s) 안에 끝나지 않으면 프로세스를 바로 끝냄
+SHUTDOWN_REASON = 'SHUTDOWN'
+SHUTDOWN_GRACE_SEC = 3.0
+EXIT_LIMIT_SEC = 4.5
 # [수정 2026-12-11] 작업 지시 49: 장면 상태의 처음 값(cell_types.SCENE0)
 # 안내 주석 삭제(장면 상태 발행 삭제)
 
@@ -129,6 +139,12 @@ class ArmMasterController(Node):
         # 여기를 거치지 않음. 결과를 돌려주기 전에 지움
         self._busy = {}
         self._busy_lock = threading.Lock()
+        # [수정 2026-12-14] 작업 지시 54(T-122)(R09-19): 노드 종료 표시. 켜지면
+        # _stop_reason 이 SHUTDOWN 을 돌려 하위 작업을 취소하고, 새 작업은
+        # 거절. 전에는 Ctrl+C 에 실행기만 빠져나가 하위 목표를 취소하지 않았고
+        # 작업 스레드에서 RCLError(context invalid) traceback 이 났음
+        self.stopping = threading.Event()
+        self._stop_t = None
         # [수정 2026-12-02] 셀 동작(두 팔 협동 동작 파일)
         self._motions = self._load_motions(p('cell_motions', '').value)
         self.get_logger().info(
@@ -206,6 +222,10 @@ class ArmMasterController(Node):
 
     def _on_goal(self, goal: ArmJob.Goal) -> GoalResponse:
         """모르는 팔로 가는 작업과 관제가 세운 동안의 작업은 받지 않는다."""
+        # [수정 2026-12-14] 작업 지시 54(T-122): 종료 중이면 받지 않음
+        if self.stopping.is_set():
+            self.get_logger().warning(f'{goal.job} rejected: shutting down')
+            return GoalResponse.REJECT
         # [수정 2026-12-05] 작업 지시 28 10.2 2번
         why = self._fms.reason()
         if why:
@@ -511,6 +531,42 @@ class ArmMasterController(Node):
         # 장면 상태에 적용하던 부분 삭제
         return 'OK'
 
+    # [수정 2026-12-14] 작업 지시 54(T-122)(R09-19): 신규. 신호를 받은 그 자리
+    # (main 의 신호 처리기)에서 부름
+    def begin_shutdown(self, why: str) -> bool:
+        """종료 표시를 켠다(실행 중인 셀·팔 작업은 하위 작업을 취소하고 끝냄).
+
+        Args:
+            why: 신호 이름(로그용).
+
+        Returns:
+            처음 받은 신호면 True.
+        """
+        first = not self.stopping.is_set()
+        if first:
+            self._stop_t = time.monotonic()
+            self.get_logger().warning(
+                f'{why}: shutting down, canceling arm sub-jobs '
+                f'({SHUTDOWN_REASON})')
+        self.stopping.set()
+        return first
+
+    # [수정 2026-12-14] 작업 지시 54(T-122)(R09-19): 신규
+    def shutdown_ready(self) -> bool:
+        """종료 신호 뒤 바깥 작업이 모두 끝났거나 유예 시간이 지났는지.
+
+        Returns:
+            종료 신호 뒤 바깥 작업(_busy)이 없거나 SHUTDOWN_GRACE_SEC 가
+            지났으면 True. 종료 신호 전이면 False.
+        """
+        if not self.stopping.is_set():
+            return False
+        if self._stop_t is None:
+            self._stop_t = time.monotonic()
+        with self._busy_lock:
+            idle = not self._busy
+        return idle or time.monotonic() - self._stop_t >= SHUTDOWN_GRACE_SEC
+
     # [수정 2026-12-05] 작업 지시 28 10.2 2번: 신규
     def _stop_reason(self, gh: ServerGoalHandle) -> str:
         """지금 멈춰야 하는 사유.
@@ -524,6 +580,9 @@ class ArmMasterController(Node):
         """
         if gh.is_cancel_requested:
             return 'CANCELED'
+        # [수정 2026-12-14] 작업 지시 54(T-122): 노드 종료
+        if self.stopping.is_set():
+            return SHUTDOWN_REASON
         return self._fms.reason()
 
     def _cancel_all(self, handles: dict, results: dict | None = None):
@@ -586,17 +645,49 @@ def _phase_len(ph: Phase) -> float:
     return max(s.duration for s in ph.subjobs.values())
 
 
+# [수정 2026-12-14] 작업 지시 54(T-122): 신규. 종료 신호 뒤 EXIT_LIMIT_SEC
+# 가 지나도 프로세스가 남으면 바로 끝냄
+def _exit_after(sec: float) -> None:
+    """정한 시간 뒤 프로세스를 바로 끝낸다(데몬 스레드에서 부름).
+
+    Args:
+        sec: 기다릴 시간(s).
+    """
+    time.sleep(sec)
+    sys.stderr.write(f'master_controller: not exited {sec:g} s after the '
+                     'shutdown signal, exiting now\n')
+    sys.stderr.flush()
+    os._exit(1)
+
+
 def main() -> None:
-    """Master Controller 노드를 8 스레드 실행기로 돌린다."""
-    rclpy.init()
+    """Master Controller 노드를 8 스레드 실행기로 돌린다.
+
+    [수정 2026-12-14] 작업 지시 54(T-122, R09-19): 종료 신호(SIGINT·
+    SIGTERM)는 rclpy 기본 처리기 대신 여기서 받아 종료 표시를 켬. 실행
+    중인 작업이 하위 작업을 취소하고 SHUTDOWN 으로 끝날 때까지(최대
+    SHUTDOWN_GRACE_SEC) 실행기를 더 돌린 뒤 끝냄.
+    """
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = ArmMasterController()
     # 팔마다 실행 중인 작업이 스레드 하나를 잡고 있음
     executor = MultiThreadedExecutor(num_threads=8)
     executor.add_node(node)
+
+    def on_signal(signum, _frame) -> None:
+        if node.begin_shutdown(signal.Signals(signum).name):
+            threading.Thread(target=_exit_after, args=(EXIT_LIMIT_SEC,),
+                             daemon=True).start()
+
+    signal.signal(signal.SIGINT, on_signal)
+    signal.signal(signal.SIGTERM, on_signal)
     try:
-        executor.spin()
-    except KeyboardInterrupt:
-        pass
+        while rclpy.ok() and not node.shutdown_ready():
+            executor.spin_once(timeout_sec=0.1)
+    finally:
+        executor.shutdown(timeout_sec=0, wait_for_threads=False)
+        node.destroy_node()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

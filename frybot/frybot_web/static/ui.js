@@ -52,7 +52,9 @@ const ARM_KO = {IDLE: '대기', COOKING: '조리 중', ARM_OPERATING: '작업 �
 const UNAVAILABLE_KO = {OFFLINE: '연결 두절', PAUSED: '일시 중단', E_STOP: '비상 정지', ON_TASK: '임무 수행 중',
                         ARM_BUSY: '팔 작업 중', LOW_BATTERY: '배터리 부족',
                         // [수정 2026-11-17] G2: 오류 보고 중인 로봇은 배정 불가
-                        ERROR: '오류 보고 중'};
+                        ERROR: '오류 보고 중',
+                        // [수정 2026-12-14] 작업 지시 52(T-120): 충전 중 배정 제외
+                        CHARGING: '충전 중'};
 // 날짜가 오늘이 아니면 월-일을 함께 적는다 (기간 조회용)
 const stamp = sec => {
   const d = new Date(sec * 1000), two = n => String(n).padStart(2, '0');
@@ -71,12 +73,16 @@ const CAT = {
   late: {ko: '수신 지연', fg: '#F5B942', bg: '#3A2E12', map: '#6B7280'},
   // [수정 2026-12-11] 작업 지시 47 B(R10-07, T-108): 홈 복귀 중(목록 배지·
   // 머리줄 집계가 '대기'로 세던 것)
-  ret: {ko: '복귀 중', fg: '#C4B5FD', bg: '#2A2346', map: '#A78BFA'}};
+  ret: {ko: '복귀 중', fg: '#C4B5FD', bg: '#2A2346', map: '#A78BFA'},
+  // [수정 2026-12-14] 작업 지시 53(T-121): 우회 한도 뒤 길 막힘(임무는 진행 중)
+  blocked: {ko: '길 막힘', fg: '#FF8A78', bg: '#3B1512', map: '#FF7A66'}};
 // 로봇 하나의 분류(CAT 의 키). 연결·정지·오류를 임무보다 먼저 본다
 function robotCat(r) {
   if (!r.online) return 'late';
   if (r.state === 'PAUSED') return 'hold';
   if (r.state === 'E_STOP' || r.state === 'SUSPENDED' || r.error) return 'error';
+  // [수정 2026-12-14] 작업 지시 53(T-121): 길 막힘은 임무보다 먼저
+  if (r.path_blocked != null) return 'blocked';
   if (r.task_type === 'GUIDE') return 'guide';
   if (r.task_type === 'SERVE') return 'serve';
   if (r.task_type) return 'work';

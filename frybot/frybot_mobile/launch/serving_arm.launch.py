@@ -15,13 +15,44 @@ serving_arm:=real 을 줄 때만 이 런치의 구동부가 받음.
 """
 import os
 
+# [수정 2026-12-14] 작업 지시 54(T-122): 종료 때 구동부에 SIGINT 넘김
+import signal
+
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.actions import ExecuteProcess
 from launch.actions import OpaqueFunction
+from launch.actions import RegisterEventHandler
+from launch.event_handlers import OnShutdown
 from launch.launch_context import LaunchContext
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+
+
+# [수정 2026-12-14] 작업 지시 54(T-122): 신규. 터미널이 있는 launch(ssh -tt
+# 포함)는 Ctrl+C 로 꺼질 때 SIGINT 가 자식에게도 갔다고 보고 넘기지 않음
+# (launch 의 send_sigint = not due_to_sigint or noninteractive). launch 에만
+# SIGINT 를 보내면 구동부는 5 s 뒤 SIGTERM 까지 작업을 계속했음. 그 경우에만
+# 여기서 넘김(frybot_arm cook_arm.launch.py 와 같음)
+def forward_sigint(proc) -> RegisterEventHandler:
+    """Ctrl+C 로 launch 가 꺼질 때 proc 에 SIGINT 를 보낸다.
+
+    Args:
+        proc: ExecuteProcess 또는 Node 액션.
+
+    Returns:
+        OnShutdown 처리기를 등록하는 액션.
+    """
+    def send(event, context) -> None:
+        details = proc.process_details
+        if (getattr(event, 'due_to_sigint', False)
+                and not context.noninteractive and details):
+            try:
+                os.kill(details['pid'], signal.SIGINT)
+            except ProcessLookupError:
+                pass
+
+    return RegisterEventHandler(OnShutdown(on_shutdown=send))
 
 
 def setup(context: LaunchContext) -> list:
@@ -33,16 +64,19 @@ def setup(context: LaunchContext) -> list:
               'speed': int(g('speed'))}
     python = os.path.expanduser(g('python'))
     # python:= 를 비우면 보통의 ROS 노드로(ros2 의 기본 Python)
+    # [수정 2026-12-14] 작업 지시 54(T-122): 두 경우 모두 forward_sigint
     if not python:
-        return [Node(package='frybot_mobile', executable='serving_arm_driver',
-                     output='screen', parameters=[params])]
+        proc = Node(package='frybot_mobile', executable='serving_arm_driver',
+                    output='screen', parameters=[params])
+        return [proc, forward_sigint(proc)]
     # 가상 환경 Python 으로 모듈을 직접 실행. 파라미터는 --ros-args -p 로
     args = []
     for key, value in params.items():
         args += ['-p', f'{key}:={value}']
-    return [ExecuteProcess(
+    proc = ExecuteProcess(
         cmd=[python, '-m', 'frybot_mobile.serving_arm_driver', '--ros-args']
-        + args, output='screen')]
+        + args, output='screen')
+    return [proc, forward_sigint(proc)]
 
 
 def generate_launch_description() -> LaunchDescription:

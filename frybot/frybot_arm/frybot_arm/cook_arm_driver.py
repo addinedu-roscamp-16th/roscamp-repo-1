@@ -41,6 +41,9 @@ Master 가 config/cell_motions.yaml 의 셀 작업(예: COOK_FRIED_RICE)을 자�
 # import json 삭제
 import math
 import os
+# [수정 2026-12-14] 작업 지시 54(T-122): 종료 신호를 직접 받음
+import signal
+import sys
 import threading
 import time
 
@@ -53,6 +56,7 @@ from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import JointState
 import yaml
 
@@ -92,6 +96,14 @@ STEP_TOL_DEG = 10.0    # 멈췄을 때 이보다 많이 어긋나면 실패
 # 이 시간(초) 안에 시작되지 않으면 작업 잠금을 풂
 EXEC_START_SEC = 5.0
 STILL_DEG, STILL_N = 0.3, 6   # 관절이 이만큼 안 변하는 읽기가 N 번이면 멈춤
+# [수정 2026-12-14] 작업 지시 54(T-122): 노드 종료(SIGINT·SIGTERM)로 멈춘 작업의
+# 결과 사유. 취소 요청이 없던 목표라 canceled 가 아닌 abort 로 돌려줌
+SHUTDOWN_REASON = 'SHUTDOWN'
+# 종료 신호 뒤 실행 중인 작업이 멈추고 결과를 보낼 때까지 기다리는 최대 시간(s)
+SHUTDOWN_GRACE_SEC = 2.0
+# 종료 신호 뒤 이 시간(s) 안에 프로세스가 끝나지 않으면 바로 끝냄(launch 는
+# SIGINT 5 s 뒤 SIGTERM, 그 10 s 뒤 SIGKILL)
+EXIT_LIMIT_SEC = 4.0
 
 
 # [수정 2026-12-04] 신규: 구동부와 Master 가 같은 순서로 작업을 찾음
@@ -420,9 +432,12 @@ class JobRunner:
                     self._halt()
                     return 'CANCELED'
                 if kind == 'gripper':
-                    if self.cfg['gripper']:
-                        with self.lock:
-                            self.b.set_gripper_value(val, self.cfg['speed'])
+                    # [수정 2026-12-14] 작업 지시 54(T-122)
+                    if self.cfg['gripper'] and not self._cmd(
+                            canceled, self.b.set_gripper_value, val,
+                            self.cfg['speed']):
+                        self._halt()
+                        return 'CANCELED'
                 else:
                     reason = self._move(val, canceled)
                     if reason != 'OK':
@@ -440,8 +455,11 @@ class JobRunner:
     # [수정 2026-12-04] speed 인자 추가(궤적 시작 자세로 갈 때 천천히)
     def _move(self, target, canceled, speed: int | None = None) -> str:
         """자세 하나로 이동하고 닿기·취소·시간 초과를 기다린다."""
-        with self.lock:
-            self.b.send_angles(target, speed or self.cfg['speed'])
+        # [수정 2026-12-14] 작업 지시 54(T-122): 확인과 명령을 한 잠금 안에서
+        if not self._cmd(canceled, self.b.send_angles, target,
+                         speed or self.cfg['speed']):
+            self._halt()
+            return 'CANCELED'
         return self._wait(target, canceled)
 
     # [수정 2026-12-05] 작업 지시 35 C: timeout 인자(RECOVER 가 더 길게 씀)
@@ -489,8 +507,11 @@ class JobRunner:
                 self.b.set_gripper_value(self.cfg['gripper_open'],
                                          self.cfg['speed'])
         fb('to_base', 0.2)
-        with self.lock:
-            self.b.send_angles(self.cfg['base'], RECOVER_SPEED)
+        # [수정 2026-12-14] 작업 지시 54(T-122)
+        if not self._cmd(canceled, self.b.send_angles, self.cfg['base'],
+                         RECOVER_SPEED):
+            self._halt()
+            return 'CANCELED'
         reason = self._wait(self.cfg['base'], canceled,
                             max(self.cfg['move_timeout'], RECOVER_TIMEOUT))
         if reason == 'OK':
@@ -523,9 +544,12 @@ class JobRunner:
                 return 'NO_POSE'
             if not GRIPPER_MIN <= v <= GRIPPER_MAX:
                 return 'NO_POSE'
-            if self.cfg['gripper']:
-                with self.lock:
-                    self.b.set_gripper_value(v, self.cfg['speed'])
+            # [수정 2026-12-14] 작업 지시 54(T-122)
+            if self.cfg['gripper'] and not self._cmd(
+                    canceled, self.b.set_gripper_value, v,
+                    self.cfg['speed']):
+                self._halt()
+                return 'CANCELED'
             if self._pause(STEP_GRIP, canceled):
                 return 'CANCELED'
             fb('gripper', 1.0)
@@ -571,8 +595,10 @@ class JobRunner:
         (STILL_N 번 읽는 동안 STILL_DEG 미만 변화) 오차가 STEP_TOL_DEG
         미만이면 OK, 넘으면 팔을 세우고 ARM_TIMEOUT.
         """
-        with self.lock:
-            self.b.send_angles(target, speed)
+        # [수정 2026-12-14] 작업 지시 54(T-122): 확인과 명령을 한 잠금 안에서
+        if not self._cmd(canceled, self.b.send_angles, target, speed):
+            self._halt()
+            return 'CANCELED'
         t0 = time.time()
         tol = self.cfg['tolerance_deg']
         prev, still = None, 0
@@ -606,6 +632,27 @@ class JobRunner:
         """팔을 그 자리에 세운다."""
         with self.lock:
             self.b.stop()
+
+    # [수정 2026-12-14] 작업 지시 54(T-122): 신규. 종료 신호 처리
+    # (CookArmDriver.begin_shutdown)는 멈춤 표시를 켠 뒤 같은 잠금을 잡고
+    # 팔을 세우므로, 표시가 켜진 뒤에는 자세·그리퍼 명령이 나가지 않음.
+    # 전에는 확인과 전송 사이에 표시가 켜지면 명령 하나가 더 나갈 수 있었음
+    def _cmd(self, canceled, fn, *args) -> bool:
+        """멈춤 요청이 없을 때만 백엔드 명령 하나를 보낸다.
+
+        Args:
+            canceled: 멈춤 요청 여부를 돌려주는 함수.
+            fn: 백엔드 명령(send_angles, set_gripper_value 등).
+            *args: fn 의 인자.
+
+        Returns:
+            보냈으면 True, 멈춤 요청이 있어 보내지 않았으면 False.
+        """
+        with self.lock:
+            if canceled():
+                return False
+            fn(*args)
+            return True
 
     # [수정 2026-12-04] 신규: 팀 동작 구간 재생(팀 재생기 lead 방식)
     def _play(self, seg, canceled, fb) -> str:
@@ -660,9 +707,11 @@ class JobRunner:
                 t = time.time() - t0
                 target = team_motion.angle_at(seg.times, seg.angles,
                                               t + lead)
-                with self.lock:
-                    self.b.stream_angles([round(v, 2) for v in target],
-                                         speed)
+                # [수정 2026-12-14] 작업 지시 54(T-122)
+                if not self._cmd(canceled, self.b.stream_angles,
+                                 [round(v, 2) for v in target], speed):
+                    self._halt()
+                    return 'CANCELED'
                 while pend and pend[0][0] <= t:
                     _, gv = pend.pop(0)
                     if grip:
@@ -779,6 +828,11 @@ class CookArmDriver(Node):
         Returns:
             ACCEPT 면 작업 잠금(busy)을 잡은 상태.
         """
+        # [수정 2026-12-14] 작업 지시 54(T-122): 종료 중이면 받지 않음.
+        # 전에는 종료 신호 뒤에도 Master 가 보낸 다음 자세 목표를 받아 실행함
+        if self.stopping.is_set():
+            self.get_logger().warning(f'{goal.job} 거절: 구동부 종료 중')
+            return GoalResponse.REJECT
         why = self.fms.reason()
         if why:
             self.get_logger().warning(f'{goal.job} 거절: {why}')
@@ -892,6 +946,12 @@ class CookArmDriver(Node):
         # [수정 2026-12-05] 작업 지시 28 10.2 2번: 관제 정지로 멈췄으면 그 사유
         if reason == 'CANCELED' and why and not gh.is_cancel_requested:
             reason = why[0]
+        # [수정 2026-12-14] 작업 지시 54(T-122): 취소 요청 없이 멈춘 것은
+        # 노드 종료(stopping·rclpy 종료). 취소 요청이 없는 목표는
+        # canceled 로 끝낼 수 없어(RCLError: EXECUTING → CANCELED 전이
+        # 불가, traceback) abort 와 SHUTDOWN 으로 돌려줌
+        if reason == 'CANCELED' and not gh.is_cancel_requested:
+            reason = SHUTDOWN_REASON
         self.error = 'ARM_OFFLINE' if reason == 'ARM_OFFLINE' else ''
         if reason == 'OK':
             gh.succeed()
@@ -908,6 +968,74 @@ class CookArmDriver(Node):
         else:
             self.get_logger().warning(msg)
         return ArmJob.Result(success=reason == 'OK', reason=reason)
+
+    # [수정 2026-12-14] 작업 지시 54(T-122): 신규. 신호를 받은 그 자리(main 의
+    # 신호 처리기)에서 부름. 전에는 rclpy 기본 처리기에 맡겨, SIGINT 가 이
+    # 프로세스에 오지 않으면(launch 에만 보냄, 아래 main 설명) SIGTERM 까지
+    # 자세를 계속 보냈음
+    def begin_shutdown(self, why: str) -> bool:
+        """멈춤 표시를 켜고 팔을 그 자리에 세운다(종료 신호).
+
+        표시가 켜지면 실행 중인 작업은 다음 명령을 보내지 않고 SHUTDOWN 으로
+        끝나며, 새 목표는 거절된다.
+
+        Args:
+            why: 신호 이름(로그용).
+
+        Returns:
+            처음 받은 신호면 True. 두 번째부터는 팔만 다시 세운다.
+        """
+        first = not self.stopping.is_set()
+        if first:
+            self._stop_t = time.monotonic()
+        self.stopping.set()
+        if first:
+            self.get_logger().warning(
+                f'{why}: 구동부 종료 시작, 팔 정지(작업 중이면 '
+                f'{SHUTDOWN_REASON} 로 끝냄, 새 작업 거절)')
+        self._halt_bounded()
+        return first
+
+    # [수정 2026-12-14] 작업 지시 54(T-122): 신규
+    def _halt_bounded(self, wait: float = 1.0) -> bool:
+        """백엔드 잠금을 wait 초까지만 기다려 팔을 세운다.
+
+        Args:
+            wait: 잠금을 기다릴 최대 시간(s). 작업 스레드의 직렬 호출이
+                길어져도 종료가 멈추지 않게 함.
+
+        Returns:
+            정지 명령을 보냈으면 True.
+        """
+        if not self.lock.acquire(timeout=wait):
+            return False
+        try:
+            self.backend.stop()
+        finally:
+            self.lock.release()
+        return True
+
+    # [수정 2026-12-14] 작업 지시 54(T-122): 신규
+    def shutdown_ready(self) -> bool:
+        """종료 신호 뒤 실행 중인 작업이 끝나 결과를 보냈을 만한지.
+
+        Returns:
+            작업 잠금이 0.3 s 넘게 비었거나 신호 뒤 SHUTDOWN_GRACE_SEC 가
+            지났으면 True. 종료 신호 전이면 False.
+        """
+        if not self.stopping.is_set():
+            return False
+        now = time.monotonic()
+        t_stop = getattr(self, '_stop_t', None)
+        if t_stop is None:
+            t_stop = self._stop_t = now
+        if self.busy.locked():
+            self._idle_t = None
+        elif getattr(self, '_idle_t', None) is None:
+            self._idle_t = now
+        idle = getattr(self, '_idle_t', None)
+        return (idle is not None and now - idle >= 0.3) \
+            or now - t_stop >= SHUTDOWN_GRACE_SEC
 
     # [수정 2026-12-01] 작업 지시 24 F2: 신규
     # [수정 2026-12-05] 작업 지시 28 10.2 2번: 관제 정지(why 에 사유 기록)
@@ -981,29 +1109,63 @@ class CookArmDriver(Node):
             task_id=self.task_id if busy else '', error=self.error))
 
 
+# [수정 2026-12-14] 작업 지시 54(T-122): 신규. 종료 신호 뒤 EXIT_LIMIT_SEC 가
+# 지나도 프로세스가 남으면 바로 끝냄(직렬 호출에 걸린 작업 스레드를 인터프리터
+# 종료가 기다리면 launch 가 SIGKILL 할 때까지 남았음, 12-14 실기기 10 s)
+def _exit_after(sec: float) -> None:
+    """정한 시간 뒤 프로세스를 바로 끝낸다(데몬 스레드에서 부름).
+
+    Args:
+        sec: 기다릴 시간(s).
+    """
+    time.sleep(sec)
+    sys.stderr.write(f'cook_arm_driver: 종료 신호 뒤 {sec:g} s 안에 끝나지 '
+                     '않아 바로 끝냄\n')
+    sys.stderr.flush()
+    os._exit(1)
+
+
 def main() -> None:
-    """cook_arm_driver 노드를 띄운다."""
-    rclpy.init()
+    """cook_arm_driver 노드를 띄운다.
+
+    [수정 2026-12-14] 작업 지시 54(T-122): 종료 신호(SIGINT·SIGTERM)는
+    rclpy 기본 처리기 대신 여기서 받아 그 자리에서 멈춤 표시를 켜고 팔을
+    세움(begin_shutdown). 실행 중인 작업이 SHUTDOWN 결과를 보낼 때까지(최대
+    SHUTDOWN_GRACE_SEC) 실행기를 더 돌린 뒤 끝냄.
+    원인(12-14 실기기, PC 재현): ssh -tt 로 띄운 launch 에만
+    `pkill -INT -f "ros2 launch ..."` 를 보내면, 터미널이 있는 launch 는
+    Ctrl+C 가 자식에게도 갔다고 보고 SIGINT 를 넘기지 않음(launch 의
+    send_sigint = not due_to_sigint or noninteractive). 구동부는 5 s 뒤
+    SIGTERM 까지 신호를 받지 못해 자세를 계속 보냈고, SIGTERM 에서 rclpy 가
+    컨텍스트를 닫자 작업이 취소 요청 없는 목표에 canceled() 를 불러
+    traceback 이 났음. launch 쪽은 cook_arm.launch.py 가 SIGINT 를 넘김
+    """
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = CookArmDriver()
     executor = MultiThreadedExecutor(num_threads=4)
     executor.add_node(node)
+
+    def on_signal(signum, _frame) -> None:
+        if node.begin_shutdown(signal.Signals(signum).name):
+            threading.Thread(target=_exit_after, args=(EXIT_LIMIT_SEC,),
+                             daemon=True).start()
+
+    signal.signal(signal.SIGINT, on_signal)
+    signal.signal(signal.SIGTERM, on_signal)
     try:
-        executor.spin()
-    except KeyboardInterrupt:
-        pass
+        while rclpy.ok() and not node.shutdown_ready():
+            executor.spin_once(timeout_sec=0.1)
     finally:
-        # 노드를 끄면(Ctrl+C) 움직이던 팔을 그 자리에 세움
-        # [수정 2026-12-01] 작업 지시 24 F2: 실행 중인 작업 스레드에 멈춤을
-        # 알리고(다음 자세를 보내지 않게) 끝날 때까지 최대 2 s 기다린 뒤 한
-        # 번 더 세움
+        # 노드를 끄면 움직이던 팔을 그 자리에 세움
+        # [수정 2026-12-01] 작업 지시 24 F2: 멈춤 표시 뒤 정지
+        # [수정 2026-12-14] 작업 지시 54(T-122): 작업이 끝나기를 기다리는 것은
+        # 위 반복(shutdown_ready)으로 옮김. 잠금은 1 s 까지만 기다리고, 남은
+        # 작업 스레드는 기다리지 않음
         node.stopping.set()
-        with node.lock:
-            node.backend.stop()
-        t0 = time.time()
-        while node.busy.locked() and time.time() - t0 < 2.0:
-            time.sleep(0.05)
-        with node.lock:
-            node.backend.stop()
+        node._halt_bounded()
+        executor.shutdown(timeout_sec=0, wait_for_threads=False)
+        node.destroy_node()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

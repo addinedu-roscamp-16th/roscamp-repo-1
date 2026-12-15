@@ -358,14 +358,22 @@ class MobileController(Node):
         # [프로토A+ 2026-12-10] 조리대 마커 도킹 연결(환경변수 MARKER_DOCK=1 일 때만). 경로가 [.., A1|B1, D1_IN, D1_STOP]
         # 로 끝나고 A1|B1 에 도착하면, 나머지 구간(D1_IN, D1_STOP, 후진 도킹) 대신 사용자의 마커 도킹 프로그램
         # (aruco_dock_counter.py, /dock/cmd 에 'dock 29', /dock/state 로 결과)을 실행한다. 아니면 원래 동작.
-        self.md_on = os.environ.get('MARKER_DOCK', '1') == '1'      # 기본 켜짐. MARKER_DOCK=0 으로 끈다
+        # [수정 2026-12-15] 팀 저장소 반영(Hyunwoo0908, PR #27):
+        #   마커 도킹 기본 켜짐(MARKER_DOCK 기본 0 → 1)
+        # 기본 켜짐. MARKER_DOCK=0 으로 끈다
+        self.md_on = os.environ.get('MARKER_DOCK', '1') == '1'
         self.md_id = int(os.environ.get('MARKER_DOCK_ID', '29'))
         self.md_last = os.environ.get('MARKER_DOCK_NODE', 'D1_STOP')
         self.md_from = set(os.environ.get('MARKER_DOCK_FROM', 'A1,B1').split(','))
         self.md_timeout = float(os.environ.get('MARKER_DOCK_TIMEOUT', '120'))
+        # [수정 2026-12-15] 팀 저장소 반영(Hyunwoo0908, PR #27):
+        #   건너뛸 임무(md_skip_gh), "움직인 뒤 실패" 기준 추가
         self.md_state, self.md_skip_gh = '', None
-        self.md_moved_m = float(os.environ.get('MARKER_DOCK_MOVED_CM', '15')) / 100.0   # 이보다 움직였으면 '움직인 뒤 실패'
-        self.md_moved_rad = math.radians(float(os.environ.get('MARKER_DOCK_MOVED_DEG', '15')))
+        # 이보다 움직였으면 '움직인 뒤 실패'
+        self.md_moved_m = float(
+            os.environ.get('MARKER_DOCK_MOVED_CM', '15')) / 100.0
+        self.md_moved_rad = math.radians(
+            float(os.environ.get('MARKER_DOCK_MOVED_DEG', '15')))
         if self.md_on:
             self.md_pub = self.create_publisher(String, '/dock/cmd', 10)
             self.create_subscription(String, '/dock/state', self._md_cb, 10, callback_group=cb)
@@ -941,9 +949,14 @@ class MobileController(Node):
             # [프로토A+ 2026-12-10] 조리대 마커 도킹: A1|B1 에 도착했고 남은 경로가 [D1_IN, D1_STOP] 이면
             # 우리 도킹 프로그램으로 대신한다 (벽 정면 자세로 도착해 있어야 함)
             if (self.md_on and not guide and not yielding and tgt >= 1 and tgt == len(route) - 2
-                    and route[-1].node_id == self.md_last and route[tgt - 1].node_id in self.md_from
+                    and route[-1].node_id == self.md_last
+                    and route[tgt - 1].node_id in self.md_from
                     and self._md_ready(gh)):
-                p0 = (self.x, self.y, self.yaw)                   # 도킹 전 자세(실패 때 움직였는지 판단)
+                # [수정 2026-12-15] 팀 저장소 반영(Hyunwoo0908,
+                #   PR #27): 도킹 프로그램 없으면 건너뜀
+                #   (_md_ready), 도킹 전 자세 저장
+                # 도킹 전 자세(실패 때 움직였는지 판단)
+                p0 = (self.x, self.y, self.yaw)
                 why = self._marker_dock(gh, dt)
                 if why == 'OK':
                     reached = self.reached = len(route) - 1
@@ -952,15 +965,25 @@ class MobileController(Node):
                     continue                                      # 다음 반복에서 마지막 노드 도착으로 끝남
                 if why == 'STOPPED':
                     continue                                      # 비상정지·취소·선점은 반복 처음의 확인이 처리
-                # 마커 도킹이 실패·시간 초과: 로봇이 거의 움직이지 않았으면(제자리) 팀 원래 이동으로 이어감.
-                # 이미 움직였으면(들어가는 중·회전 중 실패) 자세가 어긋나 있어 넘기지 않고 멈춤(오류 보고)
-                moved = math.hypot(self.x - p0[0], self.y - p0[1]) > self.md_moved_m or \
-                    abs(wrap(self.yaw - p0[2])) > self.md_moved_rad
+                # [수정 2026-12-15] 팀 저장소 반영(Hyunwoo0908,
+                #   PR #27): 거의 안 움직였으면 원래 이동,
+                #   움직였으면 멈춤(전에는 항상 멈춤)
+                # 마커 도킹이 실패·시간 초과: 로봇이 거의
+                # 움직이지 않았으면(제자리) 팀 원래 이동으로 이어감.
+                # 이미 움직였으면(들어가는 중·회전 중 실패) 자세가
+                # 어긋나 있어 넘기지 않고 멈춤(오류 보고)
+                moved = (math.hypot(self.x - p0[0], self.y - p0[1])
+                         > self.md_moved_m
+                         or abs(wrap(self.yaw - p0[2]))
+                         > self.md_moved_rad)
                 if not moved:
-                    self.md_skip_gh = gh                          # 이 임무에서는 다시 시도하지 않음
+                    # 이 임무에서는 다시 시도하지 않음
+                    self.md_skip_gh = gh
                     self.nav_state = 'MOVING'
-                    self.get_logger().warn(f'{self.rid}: marker dock did not work ({why}) before moving: '
-                                           f'continuing with the normal route to {self.md_last}')
+                    self.get_logger().warn(
+                        f'{self.rid}: marker dock did not work ({why}) '
+                        f'before moving: continuing with the normal '
+                        f'route to {self.md_last}')
                 else:
                     self._stop()
                     self.nav_state, self.drive_error = 'IDLE', True
@@ -1442,16 +1465,24 @@ class MobileController(Node):
     def _md_cb(self, m):
         self.md_state = m.data
 
+    # [수정 2026-12-15] 팀 저장소 반영(Hyunwoo0908, PR #27):
+    #   신규. /dock/cmd 를 듣는 도킹 프로그램이 있는지 확인
     def _md_ready(self, gh) -> bool:
-        """도킹 프로그램(/dock/cmd 를 듣는 쪽)이 켜져 있는가. 없으면 도킹을 건너뛰고 원래 이동으로 간다."""
-        if self.md_skip_gh is gh:           # 이 임무에서는 이미 건너뛰기로 정함(없음 또는 도킹 실패)
+        """도킹 프로그램(/dock/cmd 를 듣는 쪽)이 켜져 있는가.
+
+        없으면 도킹을 건너뛰고 원래 이동으로 간다.
+        """
+        # 이 임무에서는 이미 건너뛰기로 정함(없음 또는 도킹 실패)
+        if self.md_skip_gh is gh:
             return False
         if self.md_pub.get_subscription_count() > 0:
             return True
         if self.md_skip_gh is not gh:       # 이 임무에서 경고는 한 번만
             self.md_skip_gh = gh
-            self.get_logger().warn(f'{self.rid}: marker dock program is not running (no /dock/cmd listener): '
-                                   f'skipping marker dock, using the normal route to {self.md_last}')
+            self.get_logger().warn(
+                f'{self.rid}: marker dock program is not running '
+                f'(no /dock/cmd listener): skipping marker dock, '
+                f'using the normal route to {self.md_last}')
         return False
 
     def _marker_dock(self, gh, dt) -> str:

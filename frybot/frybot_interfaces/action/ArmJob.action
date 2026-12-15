@@ -76,6 +76,12 @@ bool success
 #   ARM_TIMEOUT  제시간에 자세에 닿지 못함(serving_arm_driver,
 #                cook_arm_driver)
 #   ARM_FAIL     [수정 2026-12-01] 셀 작업의 하위 작업이 사유 없이 실패
+# [수정 2026-12-14] 작업 지시 54(T-122): SHUTDOWN 추가(주석만)
+#   SHUTDOWN     팔 구동부(serving_arm_driver, cook_arm_driver)나 Master
+#                Controller 가 종료 신호(SIGINT·SIGTERM)를 받아 팔을 세우고
+#                끝냄(abort). 관제 취소가 아니므로 CANCELED 가 아님. 관제는
+#                조리 임무를 이 사유로 보류하고 알림(ARM_RECOVER 뒤
+#                RETRY_TASK)
 #   셀 작업(cook_cell)은 한 팔이 없거나 끊기면 ARM_OFFLINE, 하위 작업이
 #   실패·취소되면 그 사유로 끝나고 다른 팔의 하위 작업은 취소됨
 string reason

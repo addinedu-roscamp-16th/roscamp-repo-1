@@ -96,6 +96,8 @@ def _driver(path: str) -> 'sad.ServingArmDriver':
     # 막지 않음)
     from frybot_mobile.fms_watch import FmsWatch
     d.fms = FmsWatch(3.0, ['pinky1'])
+    # [수정 2026-12-14] 작업 지시 54(T-122): 노드 종료 표시
+    d.stopping = threading.Event()
     return d
 
 
@@ -297,3 +299,81 @@ def test_other_robot_estop_ignored(tmp_path):
     d.move_timeout = 0.5
     d.fms.beat(['pinky2'])
     assert d._run(FakeGoal(), 'LOAD') == 'ARM_TIMEOUT'
+
+
+# [수정 2026-12-14] 작업 지시 54(T-122): 종료 신호 처리
+class _JobGoal(FakeGoal):
+    """_job 용 목표 핸들 대역(요청·끝낸 방식). 취소 요청 없이 canceled()
+    를 부르면 rclpy 처럼 예외."""
+
+    def __init__(self, job: str = 'LOAD') -> None:
+        super().__init__()
+        self.request = type('Goal', (), {'job': job, 'task_id': 'S1'})()
+        self.ended = ''
+
+    def succeed(self) -> None:
+        self.ended = 'succeed'
+
+    def canceled(self) -> None:
+        if not self.is_cancel_requested:
+            raise RuntimeError('EXECUTING -> CANCELED 전이 불가')
+        self.ended = 'canceled'
+
+    def abort(self) -> None:
+        self.ended = 'abort'
+
+
+def test_stopping_sends_no_pose_and_shutdown_result(tmp_path):
+    """종료 표시 뒤에는 자세·그리퍼 명령 없이 멈추고 결과는 abort SHUTDOWN."""
+    d = _guarded(tmp_path, timeout=10.0)
+    d.cur = None
+    d.stopping.set()
+    gh = _JobGoal()
+    assert d.busy.acquire(blocking=False)
+    res = d._job(gh)
+    assert res.reason == sad.SHUTDOWN_REASON and not res.success
+    assert gh.ended == 'abort'
+    assert _moves(d) == []
+    assert not d.busy.locked()
+
+
+def test_shutdown_mid_move_stops(tmp_path):
+    """이동 중 종료 신호(begin_shutdown) → 정지 명령, 이후 자세 명령 0건."""
+    d = _guarded(tmp_path, timeout=10.0)
+    d.cur = None
+    d.move_timeout = 5.0
+    gh = _JobGoal()
+    assert d.busy.acquire(blocking=False)
+    out = []
+    th = threading.Thread(target=lambda: out.append(d._job(gh)))
+    th.start()
+    import time
+    time.sleep(0.3)
+    mark = len(_moves(d))
+    assert d.begin_shutdown('SIGINT') is True
+    th.join(timeout=2.0)
+    assert not th.is_alive()
+    assert ('stop',) in d.mc.calls
+    assert len(_moves(d)) == mark
+    assert out[0].reason == sad.SHUTDOWN_REASON and gh.ended == 'abort'
+
+
+def test_goal_rejected_while_shutting_down(tmp_path):
+    """종료 중에는 새 목표를 받지 않고 작업 잠금도 잡지 않는다."""
+    from rclpy.action import GoalResponse
+    d = _guarded(tmp_path)
+    d.stopping.set()
+    g = type('Goal', (), {'job': 'LOAD', 'task_id': 'S1'})()
+    assert d._goal(g) == GoalResponse.REJECT
+    assert not d.busy.locked()
+
+
+def test_cancel_request_still_canceled(tmp_path):
+    """관제 취소(취소 요청 있음)는 예전처럼 CANCELED, canceled()."""
+    d = _guarded(tmp_path, timeout=10.0)
+    d.cur = None
+    gh = _JobGoal()
+    gh.is_cancel_requested = True
+    assert d.busy.acquire(blocking=False)
+    res = d._job(gh)
+    assert res.reason == 'CANCELED' and gh.ended == 'canceled'
