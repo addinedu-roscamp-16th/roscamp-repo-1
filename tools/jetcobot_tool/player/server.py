@@ -555,6 +555,93 @@ class Robot:
             self.start(self.host)
 
 
+class Cam:
+    """로봇 USB 카메라 실시간 영상 (2026-12-15). 보는 사람이 있을 때만 로봇에서 ffmpeg 를 켜고, 모두 닫으면 10초 뒤 끔.
+       USB 가 빠지거나 ssh 가 끊겨 3초 동안 화면이 안 오면 다시 접속, 로봇 쪽은 카메라가 다시 꽂힐 때까지 기다림
+       (/dev/v4l/by-id 로 찾아서 video 번호가 바뀌어도 됨)."""
+    REMOTE = ('for i in 1 2 3 4 5 6; do D=$(ls /dev/v4l/by-id/*video-index0 2>/dev/null | head -1); [ -n "$D" ] && break; sleep 1; done; '
+              '[ -z "$D" ] && exit 3; '      # 카메라 없음 → 끝내고 노트북 쪽에서 다시 시도 (로봇에 기다리는 프로그램이 쌓이지 않게)
+              'exec ffmpeg -loglevel error -f v4l2 -video_size 640x480 -framerate 15 -i "$D" -c:v mjpeg -q:v 6 -f mjpeg -')
+    ALL = {}
+    LOCK = threading.Lock()
+
+    @classmethod
+    def get(cls, host):
+        with cls.LOCK:
+            c = cls.ALL.get(host)
+            if c is None:
+                c = cls.ALL[host] = Cam(host)
+            return c
+
+    def __init__(self, host):
+        self.host, self.frame, self.t, self.seq = host, None, 0.0, 0
+        self.viewers, self.last_view, self.state = 0, time.time(), "접속 중"
+        self.cond = threading.Condition()
+        self.running = False
+
+    def open(self):
+        with self.cond:
+            self.viewers += 1
+            self.last_view = time.time()
+            if not self.running:
+                self.running = True
+                threading.Thread(target=self._loop, daemon=True).start()
+
+    def close(self):
+        with self.cond:
+            self.viewers -= 1
+            self.last_view = time.time()
+
+    def _idle(self):
+        return self.viewers <= 0 and time.time() - self.last_view > 10
+
+    def _read(self, p):
+        buf = b""
+        while True:
+            chunk = p.stdout.read1(65536)
+            if not chunk:
+                return
+            buf += chunk
+            while True:
+                s = buf.find(b"\xff\xd8")
+                e = buf.find(b"\xff\xd9", s + 2) if s >= 0 else -1
+                if s < 0 or e < 0:
+                    buf = buf[s:] if s >= 0 else b""
+                    break
+                with self.cond:
+                    self.frame, self.t, self.state = buf[s:e + 2], time.time(), "ok"
+                    self.seq += 1
+                    self.cond.notify_all()
+                buf = buf[e + 2:]
+
+    def _loop(self):
+        tries = 0
+        while not self._idle():
+            tries += 1
+            p = subprocess.Popen(["bash", RSSH, self.host, self.REMOTE], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            threading.Thread(target=self._read, args=(p,), daemon=True).start()
+            start = time.time()
+            while True:
+                time.sleep(0.5)
+                fresh = time.time() - self.t < 3
+                if self._idle() or p.poll() is not None or (not fresh and time.time() - start > 10):
+                    break
+                if not fresh and not self.state.startswith("카메라가"):
+                    self.state = f"다시 연결하는 중 ({tries})" if tries > 1 else "접속 중"
+            p.kill()
+            nocam = p.wait() == 3
+            if not self._idle():
+                self.state = "카메라가 안 꽂혀 있어요 · 꽂히면 바로 나와요" if nocam else f"다시 연결하는 중 ({tries})"
+                if tries == 1:
+                    log(f"{shortname(self.host)} 카메라가 안 꽂혀 있어요 (꽂히면 바로 나와요)" if nocam
+                        else f"{shortname(self.host)} 카메라 끊김 → 다시 연결 시도")
+                time.sleep(1)
+        with self.cond:
+            self.running = False
+            self.frame, self.state = None, "꺼짐"
+
+
 ROBOTS = {}                # 별칭 → Robot (여러 대 동시에 연결)
 SYNC = {"id": 0, "t": 0.0, "rate": 1.0, "hosts": []}   # 실제 로봇 재생이 출발한 순간 → 웹 3D 미리보기가 같이 재생
 
@@ -1153,6 +1240,36 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(b)))
             self.end_headers()
             self.wfile.write(b)
+        elif u.path == "/api/cam/state":                 # 카메라 상태 (화면 위 글씨)
+            h = parse_qs(u.query).get("host", [""])[0]
+            c = Cam.ALL.get(h)
+            return self._json({"ok": True, "state": c.state if c else "꺼짐", "age": round(time.time() - c.t, 1) if c and c.t else None})
+        elif u.path == "/api/cam":                       # 카메라 실시간 영상 (MJPEG). 창을 닫으면 연결이 끊겨 로봇 쪽도 꺼짐
+            h = parse_qs(u.query).get("host", [""])[0]
+            if h not in [x["alias"] for x in robots()]:
+                return self._json({"ok": False, "error": "모르는 로봇"}, 404)
+            c = Cam.get(h)
+            c.open()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=camframe")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                seq = -1
+                while True:
+                    with c.cond:
+                        c.cond.wait_for(lambda: c.seq != seq, timeout=5)
+                        f, seq = c.frame, c.seq
+                    if f is None:
+                        continue
+                    c.last_view = time.time()
+                    self.wfile.write(b"--camframe\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(f) + f + b"\r\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                c.close()
+            return
         elif u.path == "/api/scenes":
             self._json(scenes())
         elif u.path.startswith("/scenes/") and u.path.endswith(".tar.gz"):     # 장면 묶음 (팀원 RViz 재생기용)

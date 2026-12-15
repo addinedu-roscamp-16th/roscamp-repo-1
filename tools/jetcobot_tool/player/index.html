@@ -24,6 +24,15 @@
   .themesw button.on { background: var(--accent); color: #fff; font-weight: 600; }
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.5 system-ui, "Noto Sans KR", "NanumGothic", sans-serif; background: var(--bg); color: var(--text); }
+  #camBox { position: fixed; right: 16px; bottom: 16px; z-index: 50; width: 480px; background: var(--panel); border: 1px solid var(--line);
+            border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.35); overflow: hidden; resize: both; }   /* 로봇 카메라 (2026-12-15) */
+  #camBox[hidden] { display: none; }
+  #camBar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: move; border-bottom: 1px solid var(--line); font-size: 13px; }
+  #camBar select, #camBar button { font-size: 12px; padding: 2px 8px; }
+  #camWrap { position: relative; background: #000; }
+  #camImg { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; }
+  #camMsg { position: absolute; left: 0; right: 0; top: 0; padding: 4px 10px; background: rgba(0,0,0,.6); color: #ffb84d; font-size: 12px; }
+  #bCam.on { background: var(--accent); color: #fff; }
   header { display: flex; align-items: center; gap: 12px; padding: 10px 18px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   header h1 { font-size: 16px; margin: 0 12px 0 0; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; margin-right: 6px; }
@@ -294,6 +303,7 @@
   <button id="bconn">연결</button>
   <button id="bconnAll" title="등록된 로봇(젯코봇)을 한꺼번에 연결">모두 연결</button>
   <button id="bregOpen" title="처음 쓰는 로봇을 목록에 추가">＋ 로봇 등록</button>
+  <button id="bCam" title="로봇 카메라 화면을 켜고 끄기. 끄면 로봇 쪽 카메라도 꺼져요">📷 카메라</button>
   <span class="grow"></span>
   <span class="themesw" title="화면 테마"><button data-theme-set="light">Light</button><button data-theme-set="dark">Dark</button></span>
   <span class="hint" id="share"></span>
@@ -314,6 +324,11 @@
   <div class="hint">로봇 이름은 보통 핫스팟 이름 끝 4자리로 (jetcobot_xxxx). IP 는 로봇 화면이나 공유기에서 확인. 로봇이 켜져 있고 같은 와이파이여야 해요.</div>
 </div>
 
+<div id="camBox" hidden>   <!-- 로봇 카메라 (2026-12-15): 📷 버튼으로 켜고 끔 -->
+  <div id="camBar"><b>📷</b><select id="camHost" title="볼 로봇"></select><span class="hint" id="camState"></span><span class="grow" style="flex:1"></span>
+    <button id="camClose" title="카메라 끄기">끄기</button></div>
+  <div id="camWrap"><img id="camImg" alt=""><div id="camMsg" hidden></div></div>
+</div>
 <nav class="tabs"><button id="tabBtnCtl" class="on">조작</button><button id="tabBtnPose">동작 녹화</button><button id="tabBtnTL">타임라인</button></nav>
 <div id="pmenu"></div>
 
@@ -1702,6 +1717,46 @@ loadMotions().then(() => openList(curList)); poll(); setInterval(poll, 500);
 if (location.hash === '#anim') showTab('m');
 if (location.hash === '#pose') showTab('p');
 if (location.hash === '#timeline') showTab('t');
+
+// ── 로봇 카메라 (2026-12-15): 📷 로 켜고 끔. 끄면 영상 연결을 끊어서 로봇 쪽 ffmpeg 도 10초 뒤 꺼짐 ──
+const CAM = {on: false, host: '', timer: 0};
+function camStart(h) {
+  CAM.host = h; $('camImg').src = '/api/cam?host=' + encodeURIComponent(h) + '&t=' + Date.now();
+}
+function camStop() { $('camImg').removeAttribute('src'); $('camImg').src = ''; }
+function camOpen() {
+  const sel = $('camHost');
+  sel.innerHTML = [...$('host').options].filter(o => o.value && o.value !== '__other').map(o => `<option value="${o.value}">${o.value.replace('jetcobot_', '')}</option>`).join('');
+  sel.value = curHost() || CAM.host || sel.value;
+  CAM.on = true; $('camBox').hidden = false; $('bCam').classList.add('on');
+  camStart(sel.value);
+  clearInterval(CAM.timer);
+  CAM.timer = setInterval(async () => {
+    try {
+      const r = await (await fetch('/api/cam/state?host=' + encodeURIComponent(CAM.host))).json();
+      const bad = r.state !== 'ok' || (r.age != null && r.age > 3);
+      $('camMsg').hidden = !bad; $('camMsg').textContent = r.state === 'ok' ? '화면이 멈췄어요 · 다시 연결하는 중' : r.state + '…';
+      $('camState').textContent = bad ? '' : '실시간';
+    } catch (e) {}
+  }, 1000);
+}
+function camClose() {
+  CAM.on = false; camStop(); clearInterval(CAM.timer);
+  $('camBox').hidden = true; $('bCam').classList.remove('on');
+}
+$('bCam').onclick = () => CAM.on ? camClose() : camOpen();
+$('camClose').onclick = camClose;
+$('camHost').onchange = () => { camStop(); camStart($('camHost').value); };
+$('camImg').onerror = () => { if (CAM.on) setTimeout(() => CAM.on && camStart(CAM.host), 2000); };   // 서버가 다시 켜졌을 때 등
+(() => {   // 제목 막대를 끌어서 옮기기
+  const box = $('camBox'); let d = null;
+  $('camBar').addEventListener('mousedown', e => { if (e.target.closest('select,button')) return;
+    const r = box.getBoundingClientRect(); d = {x: e.clientX - r.left, y: e.clientY - r.top}; e.preventDefault(); });
+  addEventListener('mousemove', e => { if (!d) return;
+    box.style.left = Math.max(0, e.clientX - d.x) + 'px'; box.style.top = Math.max(0, e.clientY - d.y) + 'px';
+    box.style.right = 'auto'; box.style.bottom = 'auto'; });
+  addEventListener('mouseup', () => d = null);
+})();
 </script>
 </body>
 </html>
