@@ -106,6 +106,20 @@ def ros_jobs():
     return {"jobs": out, "path": path}
 
 
+def ros_strip(m):
+    """[2026-12-14] Master 동작 파일용: 0.05초 점(points)·시간 그리퍼 목록을 빼고 자세 목록(pose_steps)만 남김.
+    로봇은 pose_steps 만 씀. 점이 있으면 팀원이 좌표가 1000개 넘는다고 헷갈려서 뺌 (도구 쪽 원본은 그대로)."""
+    m = json.loads(json.dumps(m))
+    m["format"] = "jetcobot_tool pose_steps (+ meta)"
+    for k in ("points", "gripper", "joint_names"):
+        m.pop(k, None)
+    if isinstance(m.get("partner"), dict):
+        for k in ("points", "gripper"):
+            m["partner"].pop(k, None)
+    m["points_removed"] = "[수정 2026-12-14] 0.05초 간격 점(points)·시간 그리퍼 목록은 뺌. 로봇은 pose_steps 만 씀. 원본(점 포함)은 젯코봇 도구 motions 폴더에 있음"
+    return json.dumps(m, ensure_ascii=False, indent=1).encode("utf-8")
+
+
 def ros_push(job, who=""):
     """도구 동작 → Master 동작 파일 (config/motions/…) 덮어쓰기 (2026-12-10). 옛 파일은 backup/ros_motions 에."""
     rj = ros_jobs()
@@ -122,7 +136,7 @@ def ros_push(job, who=""):
     if not _steps_key(m):
         raise RuntimeError(f"「{x['name']}」에 자세 단계(pose_steps)가 없어 ROS 자세 단위 실행에 못 써요")
     old = open(dst, "rb").read()
-    new = open(src, "rb").read()
+    new = ros_strip(m)                              # [2026-12-14] 점(points)은 빼고 자세 목록만
     if old == new:
         return {"same": True, "dst": dst, "jobs": [j["job"] for j in rj["jobs"] if j["ros_file"] == x["ros_file"]]}
     bdir = os.path.join(ROOT, "backup", "ros_motions")
@@ -135,6 +149,90 @@ def ros_push(job, who=""):
     jobs = [j["job"] for j in rj["jobs"] if j["ros_file"] == x["ros_file"]]
     log(f"{who}ROS 에 반영: 「{x['name']}」 → {dst} (작업 {', '.join(jobs)}). 옛 파일 {bk}. Master 를 다시 켜야 적용돼요", "ok")
     return {"same": False, "dst": dst, "backup": bk, "jobs": jobs}
+
+
+TEST_WS = "frybot_test_ws"                  # Pi 의 시험 폴더 (팀 공용 ~/frybot_robot_ws 는 건드리지 않음)
+TEST_PKGS = ("frybot_interfaces", "frybot_arm")
+
+
+class TestDeploy:
+    """노트북 팀 저장소의 frybot 코드 → Pi 시험 폴더(~/frybot_test_ws) 복사·빌드 (2026-12-10)."""
+
+    def __init__(self):
+        self.st = {}                               # host → {running, step, result, t0}
+        self.lock = threading.Lock()
+
+    def state(self):
+        now = time.time()
+        return {h: dict(v, sec=round(now - v["t0"]) if v.get("running") else v.get("sec", 0)) for h, v in self.st.items()}
+
+    def running(self):
+        return any(v.get("running") for v in self.st.values())
+
+    def start(self, hosts, who=""):
+        repo = os.path.expanduser(ros_conf().get("repo", "~/addinedu/roscamp-repo-1"))
+        src = os.path.join(repo, "frybot")
+        if not all(os.path.isdir(os.path.join(src, p)) for p in TEST_PKGS):
+            raise RuntimeError(f"팀 저장소를 못 찾았어요: {src} (ros_link.json 의 repo)")
+        with self.lock:
+            busy = [h for h in hosts if self.st.get(h, {}).get("running")]
+            if busy:
+                raise RuntimeError(f"{', '.join(busy)} 는 이미 배포 중이에요")
+            for h in hosts:
+                self.st[h] = {"running": True, "step": "준비", "result": "", "t0": time.time()}
+        try:
+            ver = subprocess.run(["git", "-C", repo, "log", "-1", "--format=%h %s"], capture_output=True, text=True).stdout.strip()
+            dirty = subprocess.run(["git", "-C", repo, "status", "--porcelain", "--", "frybot/frybot_interfaces", "frybot/frybot_arm"],
+                                   capture_output=True, text=True).stdout.strip()
+            br = subprocess.run(["git", "-C", repo, "branch", "--show-current"], capture_output=True, text=True).stdout.strip()
+        except Exception:
+            ver, dirty, br = "?", "", "?"
+        note = f"{br} {ver}" + (" + 커밋 안 한 변경" if dirty else "")
+        log(f"{who}시험 폴더 배포 시작 → {', '.join(hosts)} : ~/{TEST_WS} ← {src} ({note})", "send")
+        for h in hosts:
+            threading.Thread(target=self._one, args=(h, src, note), daemon=True).start()
+        return note
+
+    def _ssh(self, h, cmd, timeout):
+        return subprocess.run(["bash", RSSH, h, cmd], capture_output=True, text=True, timeout=timeout)
+
+    def _one(self, h, src, note):
+        st = self.st[h]
+        ok, why = False, ""
+        try:
+            st["step"] = "구동부 확인"
+            r = self._ssh(h, "pgrep -af 'frybot_arm[./][c]ook_arm_driver' | grep -v pgrep; mkdir -p ~/%s/src/frybot" % TEST_WS, 30)
+            if r.returncode not in (0, 1):
+                raise RuntimeError("접속 실패: " + (r.stderr.strip().splitlines() or ["?"])[-1])
+            if r.stdout.strip():
+                raise RuntimeError("ROS 구동부가 켜져 있어요. 그 창에서 Ctrl+C 로 끈 뒤 다시 누르세요")
+            st["step"] = "복사"
+            r = subprocess.run(["rsync", "-az", "--delete", "--exclude", "__pycache__", "-e", f"bash {RSSH}"]
+                               + [os.path.join(src, p) for p in TEST_PKGS] + [f"{h}:{TEST_WS}/src/frybot/"],
+                               capture_output=True, text=True, timeout=180)
+            if r.returncode != 0:
+                raise RuntimeError("복사 실패: " + (r.stderr.strip().splitlines() or ["?"])[-1])
+            st["step"] = "빌드 (약 1분 반)"
+            build = (f"cd ~/{TEST_WS} && source /opt/ros/jazzy/setup.bash && "
+                     f"MAKEFLAGS=-j2 colcon build --symlink-install --parallel-workers 1 --packages-select {' '.join(TEST_PKGS)} "
+                     f"> build_tool.log 2>&1; e=$?; tail -n 4 build_tool.log; "
+                     f"[ $e = 0 ] && printf '%s\n' {shlex.quote(note + ' · ' + time.strftime('%Y-%m-%d %H:%M'))} > DEPLOYED.txt; exit $e")
+            r = self._ssh(h, "bash -c " + shlex.quote(build), 900)
+            for ln in r.stdout.strip().splitlines():
+                log(f"[{h}] {ln}", "out")
+            if r.returncode != 0:
+                raise RuntimeError(f"빌드 실패 (Pi 의 ~/{TEST_WS}/build_tool.log 확인)")
+            ok = True
+        except subprocess.TimeoutExpired:
+            why = "시간 초과"
+        except Exception as e:      # noqa: BLE001
+            why = str(e)
+        st["sec"] = round(time.time() - st["t0"])
+        st.update(running=False, step="", result="성공" if ok else f"실패: {why}")
+        log(f"[{h}] 시험 폴더 배포 {'성공' if ok else '실패: ' + why} ({st['sec']}초)", "ok" if ok else "err")
+
+
+TESTDEP = TestDeploy()
 
 
 class RosJob:
@@ -746,7 +844,10 @@ def _steps_plan(m, hostmap):
         if "angles" in st:
             a = nums(st["angles"], ANGLE_MIN, ANGLE_MAX, "관절 각도")
             ml._check_limits([[0.0] + a])
-            out.append((r, {"angles": a, "name": st.get("name", "")}))
+            item = {"angles": a, "name": st.get("name", "")}
+            if st.get("speed"):
+                item["speed"] = max(1, min(100, int(st["speed"])))   # 자세 속도 (2026-12-15)
+            out.append((r, item))
         else:
             out.append((r, {"gripper": max(0, min(100, int(st["gripper"]))), "name": st.get("name", "")}))
     if not any("angles" in s for _, s in out):
@@ -807,7 +908,8 @@ def _steps_launch(steps, speed, who, title):
                         err = "정지"
                         break
                     continue
-                sp = speed if r in first else min(speed, 20)
+                sp0 = st.get("speed") or speed                    # 자세에 속도가 있으면 그 속도 (2026-12-15)
+                sp = sp0 if r in first else min(sp0, 20)
                 first.add(r)
                 r.send(cmd="angles", values=st["angles"], speed=sp)
                 if not _wait(r, 60):
@@ -1086,7 +1188,7 @@ class H(BaseHTTPRequestHandler):
                         "code": access_code() if self.client_address[0] in LOCAL else "",
                         "key": os.path.exists(os.path.join(TEAM, "id_team")),
                         "ros": {k: v for k, v in ros_conf().items() if k in ("enabled", "domain_id", "arms")},
-                        "rosjob": ROSJOB.state()})
+                        "rosjob": ROSJOB.state(), "rosdeploy": TESTDEP.state()})
         else:
             self.send_error(404)
 
@@ -1193,14 +1295,28 @@ class H(BaseHTTPRequestHandler):
                     n += 1
                 name = f"자세 {n}"
             old_g = next((p.get("group") for p in ps if p["name"] == name), None)
+            old_spd = next((p.get("speed") for p in ps if p["name"] == name), None)   # 자세 속도 유지 (2026-12-15)
             ps = [p for p in ps if p["name"] != name]
             item = {"name": name, "angles": v, "robot": R.host, "by": self.who().strip("[] ") or "서버 노트북",
                     "created": time.strftime("%Y-%m-%d %H:%M")}
             names = [p["name"] for p in ps]
             after = c.get("after_name")                  # 고른 자세 바로 아래에 넣기 (2026-12-04), 없으면 맨 아래
+            # [2026-12-14] 손목(J6) ±180° 경계: 같은 로봇의 바로 앞 자세와 반대 부호로 읽히면(-178.9 ↔ +179.5)
+            #   로봇이 거의 한 바퀴 돌아요. 앞 자세 쪽 숫자로 바꾸고, 한계(±180)를 넘으면 ±180 에 붙여요.
+            prev = [p for p in (ps[:names.index(after) + 1] if after in names else ps)
+                    if p.get("angles") and p.get("robot") == R.host]
+            j0 = v[5]
+            j = j0 - 360 if j0 > 0 else j0 + 360
+            jc = max(-180.0, min(180.0, j))
+            if prev and abs(j0 - prev[-1]["angles"][5]) > 180 and abs(j - jc) <= 6.0:   # 6° 넘게 틀어지면 안 고침
+                v[5] = round(jc, 2)
+                item["angles"] = v
+                log(f"{who}손목(J6) {j0:.1f}° → {v[5]:.1f}° (앞 자세 {prev[-1]['name']} {prev[-1]['angles'][5]:.1f}° 쪽으로, 한 바퀴 도는 것 막음)", "info")
             g = old_g or (ps[names.index(after)].get("group") if after in names else None)   # 그룹 이어받기 (2026-12-07)
             if g:
                 item["group"] = g
+            if old_spd:
+                item["speed"] = old_spd
             if after in names:
                 ps.insert(names.index(after) + 1, item)
             else:
@@ -1288,7 +1404,7 @@ class H(BaseHTTPRequestHandler):
                 if gr[oth]:
                     part["gripper"] = gr[oth]
                 extra = {"scene": "kitchen_table_wok_v4", "mount": MOUNT[main], "partner": part,
-                         "pose_steps": [{k: p[k] for k in ("name", "angles", "gripper", "robot", "group") if k in p} for p in steps]}
+                         "pose_steps": [{k: p[k] for k in ("name", "angles", "gripper", "robot", "group", "speed") if k in p} for p in steps]}
                 if gr[main]:
                     extra["gripper"] = gr[main]
                 ng = len(gr[main]) + len(gr[oth])
@@ -1335,7 +1451,7 @@ class H(BaseHTTPRequestHandler):
             host = seq[0].get("robot", "") or R.host
             mt = TL_MOUNT.get(host)                         # 한 로봇도 두 로봇 동작과 같은 맵·자리 (2026-12-09: 예전 v2·aa85 빠짐 고침)
             extra = {"scene": "kitchen_table_wok_v4", "mount": mt} if mt else {}
-            extra["pose_steps"] = [{k: p[k] for k in ("name", "angles", "gripper", "robot", "group") if k in p} for p in steps]   # 자세로 다시 풀 때 그대로
+            extra["pose_steps"] = [{k: p[k] for k in ("name", "angles", "gripper", "robot", "group", "speed") if k in p} for p in steps]   # 자세로 다시 풀 때 그대로
             if grips:
                 extra["gripper"] = grips
             ml.save(name, pts, robot=host, made_by="자세 이어 만들기: " + " → ".join(p["name"] for p in steps),
@@ -1400,6 +1516,18 @@ class H(BaseHTTPRequestHandler):
                     p["name"] = new
             _jsave(list_file(c.get("list")), ps)
             log(f"{who}자세 이름 바꿈: {old} → {new}", "ok")
+        elif path == "/api/pose/speed":                 # 자세마다 로봇 속도 (2026-12-15): {"name", "speed": 1~100 또는 비움 = 기본 속도}
+            ps = _jload(list_file(c.get("list")), [])
+            p = next((q for q in ps if q["name"] == c.get("name") and "angles" in q), None)
+            if p is None:
+                raise ValueError("그 자세가 목록에 없습니다.")
+            sv = c.get("speed")
+            if sv in (None, "", 0, "0"):
+                p.pop("speed", None)
+            else:
+                p["speed"] = max(1, min(100, int(sv)))
+            _jsave(list_file(c.get("list")), ps)
+            log(f"{who}자세 속도: {p['name']} → " + (str(p["speed"]) if "speed" in p else "기본"), "ok")
         elif path == "/api/pose/order":                 # 자세 목록 순서 바꾸기 (2026-12-04): 이름 순서대로, 빠진 이름은 뒤에 그대로
             ps = _jload(list_file(c.get("list")), [])
             names = [str(n) for n in (c.get("names") or [])]
@@ -1520,6 +1648,14 @@ class H(BaseHTTPRequestHandler):
             if ROSJOB.running():
                 raise RuntimeError("ROS 작업이 실행 중이에요. 끝난 뒤 반영하세요.")
             return ros_push(job, who)
+        elif path == "/api/ros/test_deploy":             # Pi 시험 폴더에 frybot 복사·빌드 (2026-12-10)
+            arms = ros_conf()["arms"]
+            hosts = [h for h in (c.get("hosts") or list(arms)) if h in arms]
+            if not hosts:
+                raise RuntimeError("배포할 로봇이 없어요 (ros_link.json 의 arms)")
+            if ROSJOB.running():
+                raise RuntimeError("ROS 작업이 실행 중이에요. 끝난 뒤 배포하세요.")
+            return {"note": TESTDEP.start(hosts, who), "hosts": hosts}
         elif path == "/api/ros/cancel":
             ROSJOB.cancel(who)
             return {}
@@ -1733,6 +1869,7 @@ class H(BaseHTTPRequestHandler):
                 keys = [(x["name"], x["angles"] if "angles" in x else {"gripper": x["gripper"]}) for x in m["pose_steps"]]
                 step_bot = {x["name"]: x["robot"] for x in m["pose_steps"] if x.get("robot")}
                 step_grp = {x["name"]: x["group"] for x in m["pose_steps"] if x.get("group")}   # 저장 때 그룹 (2026-12-07)
+                step_spd = {x["name"]: x["speed"] for x in m["pose_steps"] if x.get("speed")}   # 자세 속도 (2026-12-15)
             elif made.startswith("자세 이어 만들기:"):       # 자세를 이어 만든 동작 → 원래 자세 그대로 (시각 = k × (자세 사이 + 머무름))
                 names = [x.strip() for x in made.split(":", 1)[1].split("→")]
                 mm = re.search(r"자세 사이 ([\d.]+)초, 머무름 ([\d.]+)초", str(m.get("notes", "")))
@@ -1782,6 +1919,7 @@ class H(BaseHTTPRequestHandler):
                 step_bot = {e[2]: e[4] for e in ev if e[4]}
             step_bot = locals().get("step_bot") or {}
             step_grp = locals().get("step_grp") or {}
+            step_spd = locals().get("step_spd") or {}
             ps = _jload(list_file(c.get("list")), [])
             have = {p["name"]: p for p in ps}
             added, same = [], []
@@ -1822,6 +1960,8 @@ class H(BaseHTTPRequestHandler):
                 rb = (re.search(r"jetcobot_\w+", str(rb)) or re.search(r".*", str(rb))).group(0)   # '로봇2 (jetcobot_aab4)' → 'jetcobot_aab4'
                 p = {"name": nm, "angles": ang, "robot": rb, "by": self.who().strip("[] ") or "서버 노트북",
                      "created": time.strftime("%Y-%m-%d %H:%M"), "from_motion": mname, "group": grp}
+                if step_spd.get(base):
+                    p["speed"] = step_spd[base]
                 ps.insert(pos, p)
                 pos += 1
                 have[nm] = p

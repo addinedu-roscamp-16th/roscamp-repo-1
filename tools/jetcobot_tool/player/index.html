@@ -164,6 +164,8 @@
   .avbar { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding: 12px 14px; border-bottom: 1px solid var(--line);
            background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
   #avNew { margin-left: 8px; padding: 2px 10px; font-size: 12px; font-weight: 400; }
+  #avNewBig { background: #1f9d55; color: #fff; border: 0; font-weight: 700; font-size: 14px; padding: 6px 14px; border-radius: 8px; }   /* 동작 녹화 탭 「새 동작」 (2026-12-14) */
+  #avNewBig:hover { background: #17824a; }
   .rosmode { display: flex; align-items: center; gap: 6px; margin: 6px 0; flex-wrap: wrap; }
   .rosmode button { padding: 3px 10px; font-size: 12px; }
   .rosoff { opacity: .45; }
@@ -406,6 +408,9 @@
       <button id="avSave" class="primary" title="">💾 저장</button>
     </div>
     <div class="ptool">                               <!-- 버튼 막대: 줄마다 하는 일 하나 (2026-12-09 정리) -->
+      <div class="trow"><span class="tlab">새 동작</span>   <!-- 2026-12-14: 자세 저장 위에 잘 보이게 -->
+        <button id="avNewBig" title="빈 자세 목록에서 새 동작(애니메이션)을 만들어요. 지금 보던 동작은 그대로 남아요">＋ 새 동작</button>
+      </div>
       <div class="trow"><span class="tlab">자세 저장</span>
         <span id="poseSaveBtns" style="display:flex;gap:6px;flex-wrap:wrap"></span>
       </div>
@@ -425,7 +430,9 @@
         <button class="primary" id="bRosRun" title="터미널의 ros2 action send_goal 과 똑같은 명령을 Master 에 보내요 → Master → Pi 구동부 → 로봇">▶ ROS로 실행</button>
         <button id="bRosStop" title="터미널에서 Ctrl+C 를 누른 것과 같아요 (Master 가 작업을 취소)">■ ROS 취소</button>
         <button id="bRosPush" title="도구에 저장된 이 애니메이션을 Master 동작 파일(config/motions)에 덮어써요. 옛 파일은 백업. 반영한 뒤 Master 를 다시 켜야 적용돼요">⇪ ROS에 반영</button>
+        <button id="bTestDeploy" title="노트북 팀 저장소의 frybot 코드(frybot_interfaces, frybot_arm)를 Pi 시험 폴더(~/frybot_test_ws)에 복사하고 빌드해요. 팀 공용 폴더는 건드리지 않아요. 그 Pi 의 ROS 구동부는 꺼져 있어야 해요">⇧ 시험 폴더 배포</button>
         <span class="hint" id="rosJobInfo"></span>
+        <span class="hint" id="rosDeployInfo"></span>
       </div>
       <div class="trow"><span class="tlab">그 밖에</span>
         <button id="bPoseMotionDl" title="서버 동작 목록에는 넣지 않고, 동작 파일만 내 컴퓨터(다운로드 폴더)로 받아요">⬇ 다운로드</button>
@@ -464,6 +471,19 @@
       </div>
       <div class="row">그리퍼 <button class="needbot" id="gOpen2">열기</button><button class="needbot" id="gClose2">닫기</button>
         </div>
+      <div id="aeBox" style="margin-top:12px">   <!-- 자세 각도 고치기 (2026-12-15): 목록에서 고른 자세의 J1~J6 -->
+        <div style="font-weight:600;font-size:13px">자세 각도 고치기 <span class="hint" style="font-weight:400" id="aeName"></span></div>
+        <div class="hint" id="aeHint">왼쪽 목록에서 자세 줄을 누르면 여기서 각도를 고칠 수 있어요</div>
+        <div id="aeGrid" style="display:none;grid-template-columns:repeat(3,1fr);gap:4px 6px;margin-top:4px"></div>
+        <div class="row" id="aeBtns" style="display:none">
+          <button class="primary" id="aeSave" title="이 각도로 자세를 고쳐 저장 (이름·순서·그룹은 그대로, Enter 와 같음)">저장</button>
+          <button id="aeReset" title="저장된 각도로 칸을 되돌려요">되돌리기</button>
+          <button class="needbot" id="aeNow" title="고른 자세에 바로 저장해요. 칸 숫자를 고쳤으면 그 값을, 안 고쳤으면 로봇의 지금 각도를 저장 (이름·순서·그룹은 그대로)">지금 각도로 저장</button>
+          <button class="needbot" id="aeGo" title="칸의 각도로 실제 로봇 이동 (저장은 안 함)">▶ 이동</button>
+          <label class="hint" title="이 자세로 갈 때 로봇 속도. 기본 = 위의 로봇 속도를 따름. 고르면 바로 저장">속도 <select id="aeSpd"><option value="">기본</option><option>5</option><option>10</option><option>15</option><option>20</option><option>30</option><option>40</option><option>50</option><option>70</option><option>100</option></select></label>
+        </div>
+        <div class="hint" id="aeMsg" style="min-height:1em"></div>
+      </div>
       <div style="margin-top:12px;font-weight:600;font-size:13px">TCP 이동 <span class="hint" style="font-weight:400">· 그리퍼 좌표 (mm, °)</span></div>
       <div class="pcrd" id="pCrdGrid" style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px 6px;margin-top:4px"></div>
       <div class="row"><button class="needbot" id="pLevel" title="지금 위치(x·y·z)와 돌아간 방향(rz)은 그대로, 그리퍼가 바닥을 수직으로 내려다보게(rx=±180, ry=0) 위 칸에 채워요. 로봇은 안 움직여요.">↓ 수직 맞추기</button><button class="needbot primary" id="pCGo" title="위 칸의 좌표로 이동 (send_coords) · 칸에 지금 좌표가 채워진 뒤에 눌러져요">▶ TCP 이동</button></div>
@@ -726,6 +746,18 @@ $('bRosRun').onclick = async () => {
   await api('/api/ros/run', {job: x.job});
 };
 $('bRosStop').onclick = () => api('/api/ros/cancel', {});
+$('bTestDeploy').onclick = async () => {            // Pi 시험 폴더 배포 (2026-12-10)
+  const arms = (st && st.ros && st.ros.arms) || {};
+  const hs = Object.keys(arms);
+  if (!hs.length) return;
+  if (!confirm(`Pi 시험 폴더에 ROS 코드를 배포할까요?\n\n${hs.map(h => `${shortBot(h)} (${arms[h]})`).join(', ')} 의 ~/frybot_test_ws 에\n노트북 팀 저장소의 frybot_interfaces, frybot_arm 을 복사하고 빌드해요 (약 1분 반).\n\n· 팀 공용 폴더(~/frybot_robot_ws)는 건드리지 않아요.\n· 그 Pi 에서 ROS 구동부가 켜져 있으면 먼저 Ctrl+C 로 꺼 주세요.\n· 끝나면 구동부를 다시 켜면 새 코드로 돌아요.`)) return;
+  await api('/api/ros/test_deploy', {hosts: hs});
+};
+function rosDeploySync(d) {
+  const e = Object.entries(d || {});
+  $('bTestDeploy').disabled = e.some(([, v]) => v.running);
+  $('rosDeployInfo').textContent = e.length ? '시험 폴더: ' + e.map(([h, v]) => `${shortBot(h)} ${v.running ? `${v.step} ${v.sec}초` : v.result}`).join(' · ') : '';
+}
 const rosPushed = {};                              // 이번에 반영한 파일 → Master 다시 켜기 안내
 $('bRosPush').onclick = async () => {
   const x = rosJobs && rosJobs.jobs.find(y => y.job === $('rosJob').value);
@@ -787,6 +819,7 @@ async function poll() {
     runSync();
     rosSync(st.ros, r.host);
     rosJobSync(st.rosjob, !!(st.ros && st.ros.enabled));
+    rosDeploySync(st.rosdeploy);
     $('bvizstop').disabled = st.local && !st.rviz;
     const box = $('log'), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
     const tbox = $('termout'), tEnd = tbox.scrollTop + tbox.clientHeight >= tbox.scrollHeight - 4;
@@ -1099,7 +1132,7 @@ async function runSeq(only) {                       // 2026-12-04: 자세를 차
         }
         const h = botFor(p), b0 = botState(h);
         const t0 = b0 ? b0.state_t : 0, start = Date.now();
-        const j = await cmd('angles', {values: p.angles, host: h, speed: runSpd()});   // 로봇 속도 (2026-12-10)
+        const j = await cmd('angles', {values: p.angles, host: h, speed: p.speed || runSpd()});   // 로봇 속도 (2026-12-10), 자세 속도가 있으면 그 속도 (2026-12-15)
         if (j.ok === false) { err = j.error || '이동 실패'; seq.stop = true; break; }
         // 도착 판정: 로봇이 이동을 마치고 보낸 새 상태(state_t 바뀜) + 각도가 목표 근처, 또는 40초
         while (!seq.stop && Date.now() - start < 40000) {
@@ -1128,6 +1161,46 @@ async function runSeq(only) {                       // 2026-12-04: 자세를 차
 const groupClosed = new Set(JSON.parse(localStorage.getItem('poseGroupsClosed') || '[]'));   // 접어 둔 그룹 (내 브라우저만)
 const saveGroupClosed = () => localStorage.setItem('poseGroupsClosed', JSON.stringify([...groupClosed]));
 const poseShown = p => !botView || p.robot === botView || ('gripper' in p && !p.robot);   // 로봇별 보기에서 보이는 자세
+// ── 자세 각도 고치기 (2026-12-15): 고른 자세(selPose)의 각도를 오른쪽 패널 칸에서 고침 ──
+let ae = {name: '', dirty: false};
+function aeOpen(name) { selPose = name; ae = {name: '', dirty: false}; loadPosesView(); const f = $('aeGrid').querySelector('input'); if (f) { f.focus(); f.select(); } }
+function aeFill(v) { $('aeGrid').querySelectorAll('input').forEach((x, k) => x.value = v[k]); }
+function aeRender() {
+  const p = poses.find(q => q.name === selPose && Array.isArray(q.angles));
+  const on = !!p; $('aeGrid').style.display = on ? 'grid' : 'none'; $('aeBtns').style.display = on ? '' : 'none'; $('aeHint').style.display = on ? 'none' : '';
+  $('aeName').textContent = on ? `「${p.name}」` : '';
+  if (!on) { ae = {name: '', dirty: false}; return; }
+  if (!$('aeGrid').children.length)
+    $('aeGrid').innerHTML = [0, 1, 2, 3, 4, 5].map(k => `<label style="display:flex;align-items:center;gap:3px;font-size:12px">J${k + 1}<input type="number" step="0.1" min="${AMIN[k]}" max="${AMAX[k]}" data-ae="${k}" style="width:100%;min-width:0"></label>`).join('');
+  if (ae.name !== p.name || !ae.dirty) { aeFill(p.angles); ae = {name: p.name, dirty: false}; }
+  $('aeSpd').value = p.speed ? String(p.speed) : '';
+  if (p.speed && $('aeSpd').value !== String(p.speed)) { $('aeSpd').add(new Option(p.speed)); $('aeSpd').value = String(p.speed); }   // 고치던 값은 목록이 다시 그려져도 유지
+}
+function aeVals() { return [...$('aeGrid').querySelectorAll('input')].map(x => x.value.trim() === '' ? NaN : Number(x.value)); }
+async function aeSave() {                          // 같은 이름으로 다시 저장 → 원래 순서로 되돌림
+  const i = poses.findIndex(q => q.name === ae.name); if (i < 0) return;
+  const p = poses[i], order = poses.map(q => q.name), v = aeVals();
+  if (v.some(x => !isFinite(x))) return alert('J1~J6 칸에 숫자를 모두 적어 주세요.');
+  if (v.every((x, k) => x === p.angles[k])) { ae.dirty = false; aeMsgSet(`「${p.name}」 각도가 이미 같아요`); return; }
+  const j = await api('/api/pose/save', {name: p.name, values: v, host: p.robot || botFor(p), after_name: i ? poses[i - 1].name : ''});
+  if (j.ok) { ae.dirty = false; await api('/api/pose/order', {names: order}); await loadPoses(); aeMsgSet(`「${p.name}」에 저장했어요 [${v.join(', ')}]`); }
+  else aeMsgSet('');   // 실패 이유는 api() 가 알림으로 띄움
+}
+function aeMsgSet(t) { $('aeMsg').textContent = t; clearTimeout(aeMsgSet.t); if (t) aeMsgSet.t = setTimeout(() => $('aeMsg').textContent = '', 6000); }
+$('aeGrid').addEventListener('input', () => { ae.dirty = true; });
+$('aeGrid').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); aeSave(); } else if (e.key === 'Escape') { ae.dirty = false; aeRender(); } });
+$('aeSave').onclick = aeSave;
+$('aeSpd').onchange = async () => { const name = ae.name; if (!name) return;   // 자세 속도 (2026-12-15)
+  const j = await api('/api/pose/speed', {name, speed: $('aeSpd').value}); if (j.ok) { await loadPoses(); aeMsgSet(`「${name}」 속도 ${$('aeSpd').value || '기본'}`); } };
+$('aeReset').onclick = () => { ae.dirty = false; aeRender(); };
+$('aeNow').onclick = async () => { const p = poses.find(q => q.name === ae.name); if (!p) return;
+  if (ae.dirty) return aeSave();                    // 칸 숫자를 고쳤으면 그 값을 그대로 이 자세에 저장
+  if (p.robot && p.robot !== curHost() && !confirm(`이 자세는 ${shortBot(p.robot)} 자세인데, 지금 조작하는 로봇은 ${shortBot(curHost())}예요. 그래도 지금 로봇 각도로 저장할까요?`)) return;
+  const name = ae.name, r = await freshState(); if (!r || ae.name !== name) return;   // 읽는 사이 다른 자세를 골랐으면 저장 안 함
+  aeFill(r.angles); ae.dirty = true; await aeSave(); };   // 안 고쳤으면 로봇 지금 각도를 읽어 저장 (2026-12-15)
+$('aeGo').onclick = () => { const p = poses.find(q => q.name === ae.name), v = aeVals();
+  if (v.some(x => !isFinite(x))) return alert('J1~J6 칸에 숫자를 모두 적어 주세요.');
+  cmd('angles', {values: v, host: botFor(p)}); };
 async function loadPoses() {                          // 지금 목록: 「새 애니메이션」(poses.json) 또는 애니메이션의 자세 목록 (2026-12-09)
   const r = await api('/api/poses' + (curList ? '?list=' + encodeURIComponent(curList) : ''));
   if (!Array.isArray(r)) { if (curList) { curList = ''; localStorage.setItem('poseList', ''); return loadPoses(); } return; }
@@ -1163,7 +1236,7 @@ function loadPosesView() {
       <span class="badge pnum">${num}</span>
       ${p.robot ? `<span class="rtag" style="background:${botColor(p.robot)}" title="${esc(p.robot)}${g ? ' 그리퍼 (⋯ 에서 바꾸기)' : ''}">${esc(shortBot(p.robot))}</span>` : g ? '<span class="rtag" style="background:var(--muted)" title="로봇이 안 적힘: 바로 앞에 움직인 로봇 그리퍼 (⋯ 에서 정하기)">?</span>' : ''}
       <span class="pname"><b data-pren="${i}" title="더블클릭 = 이름 바꾸기">${g ? '[그리퍼] ' : ''}${esc(p.name)}</b>
-        <code>${g ? `그리퍼 ${p.gripper} (${p.gripper <= 10 ? '닫기' : p.gripper >= 90 ? '열기' : '중간'})` : `[${p.angles.join(', ')}]`}</code></span>
+        <code ${g ? '' : `data-pang="${i}" title="더블클릭 = 오른쪽 칸에서 각도 고치기"`}>${g ? `그리퍼 ${p.gripper} (${p.gripper <= 10 ? '닫기' : p.gripper >= 90 ? '열기' : '중간'})` : `[${p.angles.join(', ')}]`}</code>${!g && p.speed ? ` <span class="hint" title="이 자세로 갈 때 로봇 속도 (목록 재생)">속도 ${p.speed}</span>` : ''}</span>
       <span class="pbtns"><span class="dhint">⠿ 끌어서 순서 이동</span>${g ? `<button class="needbot" data-pgo="${i}" title="지금 그리퍼를 이 값으로">${p.gripper <= 10 ? '닫기' : p.gripper >= 90 ? '열기' : '그리퍼 ' + p.gripper}</button>`
         : `<button class="needbot" data-pgo="${i}" title="이 자세로 이동">이동</button>`}<button class="pmore" data-pmore="${i}" title="이름 바꾸기 · 복사 · 삭제 …">⋯</button></span></div>`;
   }).join('')
@@ -1278,13 +1351,15 @@ function loadPosesView() {
     const j = await api('/api/pose/rename', {name: old, new: nw});
     if (j.ok) { pickOrder = pickOrder.map(n => n === old ? nw : n); loadPoses(); }
   };
+  $('poseList').querySelectorAll('code[data-pang]').forEach(c => c.ondblclick = e => { e.stopPropagation(); aeOpen(poses[+c.dataset.pang].name); });
+  aeRender();
   $('poseList').querySelectorAll('button[data-pren]').forEach(b => b.onclick = () => renamePose(+b.dataset.pren));
   $('poseList').querySelectorAll('b[data-pren]').forEach(b => b.ondblclick = () => renamePose(+b.dataset.pren));
   $('poseList').querySelectorAll('[data-pmore]').forEach(b => b.onclick = e => {   // ⋯ 메뉴 (2026-12-04)
     e.stopPropagation();
     const i = +b.dataset.pmore, p = poses[i], m = $('pmenu');
     const gbots = 'gripper' in p ? [...new Set(poses.map(q => q.robot).filter(Boolean).concat(((st && st.fleet) || []).map(f => f.host)))] : [];
-    m.innerHTML = ('angles' in p ? `<button data-a="set">각도 칸에 넣기 (조작 탭)</button>` : '')
+    m.innerHTML = ('angles' in p ? `<button data-a="ang">각도 고치기</button><button data-a="set">각도 칸에 넣기 (조작 탭)</button>` : '')
       + gbots.filter(h => h !== p.robot).map(h => `<button data-a="bot:${esc(h)}">그리퍼 로봇 → ${esc(shortBot(h))}</button>`).join('')
       + `<button data-a="ren">이름 바꾸기</button><button data-a="copy">바로 아래에 복사</button>`
       + `<button data-a="top">맨 위로</button><button data-a="bot">맨 아래로</button><button data-a="del" class="pdel2">삭제</button>`;
@@ -1296,6 +1371,7 @@ function loadPosesView() {
       const a = x.dataset.a;
       if (a === 'set') { setGrid('angGrid', p.angles); showTab('c'); }
       else if (a.startsWith('bot:')) { const j = await api('/api/pose/set_robot', {name: p.name, robot: a.slice(4)}); if (j.ok) loadPoses(); }
+      else if (a === 'ang') aeOpen(p.name);
       else if (a === 'ren') renamePose(i);
       else if (a === 'copy') { const j = await api('/api/pose/copy', {name: p.name}); if (j.ok) loadPoses(); }
       else if (a === 'top') moveTo(i, 0);
@@ -1505,6 +1581,7 @@ function renderListHead() {
   runSync();
 }
 $('avNew').onclick = () => openList('');
+$('avNewBig').onclick = () => openList('');                 // 동작 녹화 탭 「＋ 새 동작」 (2026-12-14)
 addEventListener('beforeunload', e => { if (listDirty()) { e.preventDefault(); e.returnValue = ''; } });   // 저장 안 한 변경 경고
 $('avReset').onclick = async () => {
   const m = motions.find(x => x.file === curList);
