@@ -1,0 +1,3 @@
+{"start": "17:01:20", "end_exclusive": "17:02:19", "n": 122, "side_aligned": 0, "top_aligned": 122, "modes": {"static": 115, "full": 7}, "states": {"AVAILABLE": 1532, "OCCUPIED": 366, "UNKNOWN": 2, "PENDING": 52}, "wrong": {}, "p50_p95": [21.365000000000002, 82.958]}
+{"start": "17:03:05", "end_exclusive": "17:03:55", "n": 105, "side_aligned": 105, "top_aligned": 0, "modes": {"unaligned": 105}, "states": {"UNKNOWN": 105, "AVAILABLE": 1260, "OCCUPIED": 315}, "wrong": {}, "p50_p95": [19.98, 69.356]}
+{"start": "17:04:17", "end_exclusive": "17:04:40", "n": 49, "side_aligned": 49, "top_aligned": 0, "modes": {"unaligned": 49}, "states": {"AVAILABLE": 637, "OCCUPIED": 147}, "wrong": {}, "p50_p95": [18.49, 67.51399999999995]}

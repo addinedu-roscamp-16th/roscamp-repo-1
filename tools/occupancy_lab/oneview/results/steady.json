@@ -1,0 +1,111 @@
+{
+  "n": 50,
+  "p50_p95_max_ms": [
+    17.71,
+    36.24599999999998,
+    152.32
+  ],
+  "modes": {
+    "full": 1,
+    "recheck": 40,
+    "static": 9
+  },
+  "side": 50,
+  "top": 50,
+  "states": {
+    "AVAILABLE": 650,
+    "OCCUPIED": 150
+  },
+  "final": {
+    "ts": 1797322044790,
+    "mode": "recheck",
+    "camera_offset": 0.0,
+    "ms": 23.42,
+    "tables": [
+      [
+        240.3,
+        281.0,
+        36.2,
+        35.2,
+        -4.1
+      ],
+      [
+        206.3,
+        58.8,
+        47.4,
+        44.5,
+        -45.0
+      ],
+      [
+        223.0,
+        172.0,
+        42.0,
+        40.0,
+        0.0
+      ],
+      [
+        437.8,
+        157.8,
+        42.5,
+        42.0,
+        0.0
+      ],
+      [
+        474.3,
+        315.8,
+        35.4,
+        30.6,
+        14.0
+      ],
+      [
+        515.9,
+        35.5,
+        51.9,
+        48.3,
+        3.9
+      ]
+    ],
+    "verified_empty": [],
+    "objects": {
+      "1-1": "AVAILABLE",
+      "1-2": "AVAILABLE",
+      "2-1": "AVAILABLE",
+      "2-2": "OCCUPIED",
+      "3-1": "OCCUPIED",
+      "3-2": "AVAILABLE",
+      "3-3": "AVAILABLE",
+      "3-4": "AVAILABLE",
+      "4-1": "AVAILABLE",
+      "4-2": "OCCUPIED",
+      "4-3": "AVAILABLE",
+      "4-4": "AVAILABLE",
+      "5-1": "AVAILABLE",
+      "5-2": "AVAILABLE",
+      "6-1": "AVAILABLE",
+      "6-2": "AVAILABLE"
+    },
+    "intrusions": [],
+    "chair_matches": [
+      "1-2",
+      "3-2",
+      "3-3",
+      "3-4"
+    ],
+    "side_aligned": true,
+    "top_verified": {
+      "1-2": "AVAILABLE",
+      "2-2": "OCCUPIED",
+      "3-1": "OCCUPIED",
+      "3-2": "AVAILABLE",
+      "3-3": "AVAILABLE",
+      "3-4": "AVAILABLE",
+      "4-2": "OCCUPIED",
+      "5-1": "AVAILABLE"
+    },
+    "blocked": [],
+    "side_verified": {},
+    "estimates": {},
+    "last_known": {},
+    "pair_ms": 28.48
+  }
+}
