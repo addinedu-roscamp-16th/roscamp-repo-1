@@ -45,9 +45,9 @@ if ! compgen -G '/dev/video[0-9]*' >/dev/null; then
     echo '이 실행 환경에서 /dev/video 장치를 열 수 없습니다.'
     exit 2
 fi
-# [수정 2026-12-10] 모드 2 는 C920 을 16:9(640x360)로 엶. 비우면 예전처럼 자동 선택
+# C920 좌석 설정과 같은 해상도를 요청한다. 빈 값은 자동 선택이다.
 if [[ "$mode" == 2 ]]; then
-    export LAB_CAMERA_MODE="${LAB_CAMERA_MODE-YUYV:640x360@30}"
+    export LAB_CAMERA_MODE="${LAB_CAMERA_MODE-MJPG:1920x1080@30}"
 fi
 py="$root/.venv/bin/python"
 if /usr/bin/python3 -c 'import cv2' 2>/dev/null; then

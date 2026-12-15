@@ -309,6 +309,15 @@ def install(mod):
         node.do_search = do_search
         node.do_undock = do_undock
         node.create_timer(0.05, flip_tick)
+
+        def flip_watch():
+            # 도킹 자리에서 50 cm 넘게 벗어난 적이 있으면 다음 dock 을 허용한다.
+            # (dock 명령 때 한 번만 재면, A1 처럼 도킹 자리에서 50 cm 안인 곳에서 오는 팀 임무가 거절됨)
+            fp = mode.get('flip_pose')
+            if mode['flipped'] and fp and node.odom and math.hypot(node.odom[0] - fp[0], node.odom[1] - fp[1]) > 0.5:
+                mode['flipped'] = False
+                node.get_logger().info('도킹 자리에서 50 cm 넘게 벗어남: 새 도킹 허용')
+        node.create_timer(0.2, flip_watch)
         return node
 
     mod.fit_wall = fit_wall_ahead
