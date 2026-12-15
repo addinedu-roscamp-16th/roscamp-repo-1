@@ -1,0 +1,26 @@
+{
+  "direct": {
+    "total": 84,
+    "correct": 64,
+    "wrong": 0,
+    "unresolved": 20,
+    "estimated": 0,
+    "correct_pct": 76.19
+  },
+  "stable_with_estimates": {
+    "total": 84,
+    "correct": 84,
+    "wrong": 0,
+    "unresolved": 0,
+    "estimated": 20,
+    "correct_pct": 100.0
+  },
+  "switch_after_five_seconds": {
+    "total": 84,
+    "correct": 74,
+    "wrong": 10,
+    "unresolved": 0,
+    "estimated": 20,
+    "correct_pct": 88.1
+  }
+}
