@@ -1,0 +1,127 @@
+{
+  "n": 50,
+  "p50_p95_max_ms": [
+    12.260000000000002,
+    26.253999999999998,
+    121.45
+  ],
+  "modes": {
+    "recheck": 39,
+    "static": 11
+  },
+  "side": 50,
+  "top": 50,
+  "states": {
+    "AVAILABLE": 650,
+    "OCCUPIED": 150
+  },
+  "final": {
+    "ts": 1797324289617,
+    "mode": "static",
+    "camera_offset": 0.0,
+    "ms": 0.53,
+    "tables": [
+      [
+        223.5,
+        317.8,
+        30.9,
+        28.3,
+        0.0
+      ],
+      [
+        189.3,
+        35.2,
+        53.1,
+        48.2,
+        -1.4
+      ],
+      [
+        212.0,
+        194.5,
+        40.0,
+        39.0,
+        0.0
+      ],
+      [
+        441.0,
+        198.0,
+        44.0,
+        38.0,
+        0.0
+      ],
+      [
+        466.5,
+        318.3,
+        35.5,
+        28.5,
+        0.0
+      ],
+      [
+        515.4,
+        35.6,
+        51.2,
+        48.4,
+        4.7
+      ]
+    ],
+    "verified_empty": [],
+    "paired_vacancies": [],
+    "visible_neighbours": [],
+    "objects": {
+      "1-1": "AVAILABLE",
+      "1-2": "AVAILABLE",
+      "2-1": "AVAILABLE",
+      "2-2": "OCCUPIED",
+      "3-1": "OCCUPIED",
+      "3-2": "AVAILABLE",
+      "3-3": "AVAILABLE",
+      "3-4": "AVAILABLE",
+      "4-1": "AVAILABLE",
+      "4-2": "OCCUPIED",
+      "4-3": "AVAILABLE",
+      "4-4": "AVAILABLE",
+      "5-1": "AVAILABLE",
+      "5-2": "AVAILABLE",
+      "6-1": "AVAILABLE",
+      "6-2": "AVAILABLE"
+    },
+    "relocated": [
+      "1-1",
+      "1-2",
+      "2-1",
+      "2-2",
+      "3-1",
+      "3-2",
+      "3-3",
+      "3-4",
+      "4-1",
+      "4-2",
+      "4-3",
+      "4-4"
+    ],
+    "intrusions": [],
+    "chair_matches": [],
+    "side_aligned": true,
+    "top_verified": {
+      "1-1": "AVAILABLE",
+      "1-2": "AVAILABLE",
+      "2-1": "AVAILABLE",
+      "2-2": "OCCUPIED",
+      "3-1": "OCCUPIED",
+      "3-2": "AVAILABLE",
+      "3-3": "AVAILABLE",
+      "3-4": "AVAILABLE",
+      "4-1": "AVAILABLE",
+      "4-2": "OCCUPIED",
+      "4-3": "AVAILABLE",
+      "4-4": "AVAILABLE"
+    },
+    "blocked": [],
+    "side_verified": {},
+    "partial_side": [],
+    "estimates": {},
+    "gap_review": {},
+    "last_known": {},
+    "pair_ms": 17.48
+  }
+}

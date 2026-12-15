@@ -5,7 +5,7 @@ import sys
 import cv2
 import numpy as np
 from robot_overlap import CENTRES, OcclusionCheck, chair_tile
-from seat_objects import SeatObjects, ObjectMonitor, evidence
+from seat_objects import SeatObjects, ObjectMonitor, evidence, nearest_delta
 from table_pose import Pose
 from occlusion_estimate import Continuity
 
@@ -42,14 +42,20 @@ def generate(source,out):
                     front[:,:width]=side_robot[:,:width]
 
                 raw=evidence(front,refs)
-                o.measure=lambda f,t:{KEY:raw}
+                # Replay registered crops through the same side recovery used by the service.
+                def measure(frame,stamp):
+                    o.aligned=base
+                    o.tiles[KEY]=front
+                    o.deltas[KEY]=nearest_delta(front,refs)
+                    return {KEY:raw}
+                o.measure=measure
                 index=len(frames)
                 frames.append(np.hstack([cv2.resize(overhead[158:258,138:238],(100,100)),
                                          cv2.resize(front,(100,100))]))
                 for i in range(duration if phase=='near' else 14):
                     now=(o.updated or 0)+1
                     nearby,blocked,empty=gate.check(overhead,poses,now)
-                    result=o.update(None,now,blocked,empty)[KEY]
+                    result=o.update(None,now,blocked,empty,gate.fully_hidden)[KEY]
                     gate.remember(overhead,nearby,{KEY:result},now)
                     estimate=continuity.update(now,{KEY:result},gate.fully_hidden).get(KEY,{})
                     rows.append([index,case,phase,i,occupied,raw[0],KEY in blocked,KEY in empty,

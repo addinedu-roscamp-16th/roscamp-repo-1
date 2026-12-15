@@ -77,6 +77,44 @@ def side_evidence(current,poses,delta=None):
     return None
 
 
+def visible_side_match(tile, reference, state, support):
+    """Verify a previously clear crop outside a dark occluder entering from one edge."""
+    change=cv2.absdiff(tile,reference).max(axis=2)
+    dark=(cv2.cvtColor(tile,cv2.COLOR_BGR2GRAY)<88) & (change>32)
+    # Mask the entire affected strip, including highlights, wheels and cables.
+    for turn in range(4):
+        mask=np.rot90(dark,turn)
+        if mask[:3].mean()<.50:
+            continue
+        rows=np.flatnonzero(mask.sum(axis=1)>=10)
+        edge=int(rows[-1])+1
+        if edge<6 or edge>25 or mask[:edge].mean()<.45:
+            continue
+        diff=np.rot90(change,turn)
+        # A sharp boundary leaves an extra row of usable seat surface. For a
+        # deep overlap require an unbroken edge and inspect the first clear row
+        # too, so a new object cannot be absorbed into the robot mask.
+        sharp=(diff[edge-2:edge]>32).mean()>=.75 and diff[edge].max()<=24
+        end=edge+(1 if sharp else 2)
+        if end>22 and (not sharp or (diff[edge:]>24).any()):
+            continue
+        visible=diff[end:]
+        if (visible>24).mean()>.015 or visible.max()>54:
+            continue
+        # Occupancy requires visible pixels of the original object itself.
+        if state=='OCCUPIED':
+            # Include the boundary row only if the entire row still matches
+            # the pre-occlusion appearance within the camera noise margin.
+            start=edge if sharp and diff[edge].max()<=10 else end
+            core=np.rot90(support,turn)[start:]
+            count=np.count_nonzero(core)
+            if count>=70 and count>=.18*support.sum() and (core.sum(axis=1)>=8).sum()>=4:
+                return state
+        elif end<=22 or (end<=26 and diff[end:30,10:30].mean()<=10):
+            return state
+    return None
+
+
 def evidence(current,poses,closest=None):
     if closest is None:
         closest=nearest_delta(current,poses)
@@ -132,10 +170,14 @@ class ObjectMonitor:
                 self.calibration[key]=('AVAILABLE' if label=='empty' else 'OCCUPIED',data[name])
         with np.load(PROFILE.with_name('side_shifted.npz'),allow_pickle=False) as data:
             self.shifted={k:data[k] for k in data.files}
+        with np.load(PROFILE.parent/'lkzc/side_items.npz',allow_pickle=False) as data:
+            self.item_refs={k:(data[k],tuple(map(int,data[k+'_origin'])))
+                            for k in data.files if not k.endswith('_origin')}
         self.updated=None
         self.verified=None
         self.timers={}
         self.resume_empty={}
+        self.clear_side={}
         self.history={}
         self.side_verified={}
         self.top_verified={}
@@ -143,6 +185,22 @@ class ObjectMonitor:
         self.aligned=None
         self.tiles={}
         self.deltas={}
+
+    def visible_item(self,key):
+        """Only accept the reviewed item itself, never an unchanged edge of a chair."""
+        if key not in self.item_refs or self.aligned is None:
+            return False
+        ref,(x,y)=self.item_refs[key]
+        h,w=ref.shape[:2]
+        area=self.aligned[y-3:y+h+3,x-3:x+w+3]
+        _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(area,ref,cv2.TM_CCOEFF_NORMED))
+        if score<.93:
+            return False
+        # Suppress subpixel resampling noise on the registered object edges.
+        observed=area[v:v+h,u:u+w]
+        diff=cv2.absdiff(cv2.GaussianBlur(observed,(3,3),.9),cv2.GaussianBlur(ref,(3,3),.9))
+        return max(cv2.mean(diff))<8 and cv2.countNonZero(
+            cv2.inRange(diff,(0,0,0),(28,28,28)))>=.99*h*w
 
     def shifted_empty(self,key):
         """Search only the reviewed aisle between a side seat and its table."""
@@ -204,22 +262,31 @@ class ObjectMonitor:
                     matches[key]=evidence(self.tiles[key],refs,self.deltas[key])
         return matches
 
-    def update(self,frame,now,blocked=(),verified_empty=(),overhead_hidden=(),top_check=None,top_intrusions=()):
+    def update(self,frame,now,blocked=(),verified_empty=(),overhead_hidden=(),top_check=None,top_intrusions=(),relocated=None):
         if self.updated is None or now-self.updated>2.5:
             self.timers.clear()
             self.resume_empty.clear()
             self.history.clear()
+            self.clear_side.clear()
         self.updated=now
         self.aligned=None
         self.tiles.clear()
         self.deltas.clear()
         matches=self.measure(frame,now)
         self.side_verified={}
+        self.partial_side=set()
         self.top_verified={}
         self.intrusions=set(top_intrusions)|edge_intrusions(self.aligned,SIDE_CENTRES)
         overhead_hidden=set(overhead_hidden)
         if self.aligned is not None:
-            for key in overhead_hidden:
+            for key in blocked:
+                if key not in self.intrusions and key in matches and self.visible_item(key):
+                    self.side_verified[key]='OCCUPIED'
+                    self.clear_side.pop(key,None)
+                    matches[key]=('OCCUPIED',None)
+            for key in overhead_hidden-self.side_verified.keys():
+                if relocated and key in relocated and key not in blocked:
+                    continue
                 if key not in matches or key not in self.tiles:
                     continue
                 crop=self.tiles[key]
@@ -227,9 +294,19 @@ class ObjectMonitor:
                 if not known and self.shifted_empty(key):
                     known='AVAILABLE'
                 if known:
+                    self.clear_side.pop(key,None)
                     self.side_verified[key]=known
                     matches[key]=(known,None)
                     continue
+                old=self.clear_side.get(key)
+                if key in blocked and old and 0<=now-old[0]<=12 and key not in self.intrusions:
+                    recovered=visible_side_match(crop,*old[1:])
+                    if recovered:
+                        self.partial_side.add(key)
+                        self.side_verified[key]=recovered
+                        matches[key]=(recovered,None)
+                        continue
+                    self.clear_side.pop(key,None)
                 if matches[key][1] or key not in blocked:
                     continue
                 recovered=side_evidence(crop,self.objects.poses[key],self.deltas[key])
@@ -237,6 +314,8 @@ class ObjectMonitor:
                     self.side_verified[key]=recovered
         result={}
         for key,(match,reason) in matches.items():
+            if key in self.intrusions or key not in self.tiles:
+                self.clear_side.pop(key,None)
             # Resume only a recently confirmed vacancy after a brief visual dropout.
             # Never bridge a robot, arm, or positive object observation.
             if key in self.intrusions or key in blocked or match=='OCCUPIED':
@@ -246,7 +325,12 @@ class ObjectMonitor:
                 self.side_verified.pop(key,None)
                 result[key]='UNKNOWN'
                 continue
-            if top_check is not None and key not in blocked and key not in verified_empty and key not in self.side_verified:
+            if relocated and key in relocated and key not in blocked:
+                match,reason=relocated[key],None
+                self.top_verified[key]=match
+                if match=='OCCUPIED':
+                    self.resume_empty.pop(key,None)
+            elif top_check is not None and key not in blocked and key not in verified_empty and key not in self.side_verified:
                 missing=reason in ('CAMERA_ALIGNMENT','OUT_OF_VIEW','NO_DETAIL')
                 uncertain=reason=='OBJECT_UNCERTAIN'
                 obstructed=key in self.tiles and match!='AVAILABLE' and side_obstructed(self.tiles[key])
@@ -278,6 +362,26 @@ class ObjectMonitor:
                 self.resume_empty[key]=now
             if result[key] in ('OCCUPIED','AVAILABLE'):
                 self.history[key]=(result[key],now)
+        # Never refresh a reference from a recovery or a hidden view.
+        for key,tile in self.tiles.items():
+            if key in blocked or key in overhead_hidden:
+                continue
+            self.clear_side.pop(key,None)
+            state=result[key]
+            if state not in ('AVAILABLE','OCCUPIED') or key in self.top_verified:
+                continue
+            delta=self.deltas[key]
+            if state=='AVAILABLE':
+                if cv2.mean(delta)[0]>12 or cv2.minMaxLoc(delta[5:-5,5:-5])[1]>=45:
+                    continue
+                if cv2.countNonZero(cv2.inRange(delta,33,255))>=.02*delta.size:
+                    continue
+                support=None
+            elif side_evidence(tile,self.objects.poses[key],delta)==state:
+                support=delta>32
+            else:
+                continue
+            self.clear_side[key]=(now,tile,state,support)
         return result
 
     def last_known(self,now,blocked):

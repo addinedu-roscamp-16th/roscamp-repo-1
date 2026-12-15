@@ -8,10 +8,11 @@ import cv2
 import numpy as np
 
 from table_pose import Tracker
+from relocated_seats import RelocatedSeats
 from concurrent.futures import ThreadPoolExecutor
 from camera_alignment import Alignment, FILE
 from seat_objects import ObjectMonitor, REGIONS
-from occlusion_estimate import Continuity
+from occlusion_estimate import Continuity, GapReview
 from arm_guard import edge_intrusions
 from robot_overlap import CENTRES, OcclusionCheck, overhead_evidence, CeilingReferences, ChairFinder
 
@@ -91,8 +92,10 @@ class Camera:
         self.alignment = Alignment()
         self.registered_at = 0
         self.objects = ObjectMonitor()
+        self.relocated = RelocatedSeats(FILE.with_name("relocated.npz"))
         self.ceiling = CeilingReferences(FILE.with_name("occupied.npz"))
         self.continuity = Continuity()
+        self.review = GapReview()
         with np.load(FILE.with_name('chairs.npz'),allow_pickle=False) as refs:
             self.occlusion = OcclusionCheck(dict(refs))
         self.last = 0
@@ -162,10 +165,21 @@ class Camera:
                 _,seats_frame=side.result()
             unavailable={k for k in REGIONS if poses[int(k[0])-1] is None}
             unavailable.update(self.occlusion.fully_hidden)
+            # A chassis near one seat can flag its neighbour too. Only remove
+            # that proximity warning if the entire neighbour is still visible.
+            relocated=self.relocated.inspect(aligned,poses,self.occlusion.fully_hidden,seats_frame)
+            paired=self.relocated.paired_vacancies(aligned,seats_frame,near,self.occlusion.fully_hidden)
+            relocated.update(dict.fromkeys(paired,'AVAILABLE'))
+            payload['paired_vacancies']=sorted(paired)
+            visible_neighbours={k for k in near if relocated.get(k)=='AVAILABLE'
+                                and k not in self.occlusion.fully_hidden}
+            blocked=blocked-visible_neighbours
+            payload['visible_neighbours']=sorted(visible_neighbours)
             payload['objects'] = self.objects.update(
                 seats_frame,now,blocked,empty,
                 unavailable,top_check,
-                edge_intrusions(aligned,CENTRES))
+                edge_intrusions(aligned,CENTRES),relocated)
+            payload["relocated"]=sorted(relocated.keys()-self.objects.intrusions)
             payload['intrusions']=sorted(self.objects.intrusions)
             payload['chair_matches']=exposed
             payload['side_aligned'] = self.objects.aligned is not None
@@ -173,15 +187,20 @@ class Camera:
             blocked=blocked.difference(self.objects.side_verified)
             payload['blocked'] = sorted(blocked) if aligned is not None else []
             payload['side_verified'] = self.objects.side_verified
+            payload['partial_side'] = sorted(self.objects.partial_side)
             self.occlusion.remember(aligned,near,payload['objects'],now)
             eligible = self.occlusion.fully_hidden.difference(self.objects.intrusions) if self.objects.alignment.offset is not None else set()
             payload['estimates'] = self.continuity.update(now,payload['objects'],eligible)
+            invalid=set(REGIONS) if aligned is None or not payload['side_aligned'] else self.objects.intrusions
+            payload['gap_review']=self.review.update(now,payload['objects'],payload['estimates'],eligible,invalid)
             payload['last_known'] = self.objects.last_known(now,blocked)
         except (OSError, ValueError, cv2.error):
             self.continuity = Continuity()
+            self.review = GapReview()
             self.objects.timers.clear()
             self.objects.resume_empty.clear()
             self.objects.history.clear()
+            self.objects.clear_side.clear()
             self.occlusion.confirmed.clear()
             payload['objects'] = None
         self.scene.save(now,frame,seats_frame,payload)

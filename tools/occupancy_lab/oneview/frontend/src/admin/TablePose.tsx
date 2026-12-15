@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 
 // Coordinates are in LKZC preview pixels. Positive rotation is clockwise.
 type Box = [number,number,number,number,number]
-type Sample = { tables: (Box|null)[], ts:number, ms:number, pair_ms?:number, mode:string, camera_offset?:number|null, intrusions?:string[], blocked?:string[], estimates?:Record<string,{state:string,age_s:number}>, last_known?:Record<string,string>, top_verified?:Record<string,string>, side_aligned?:boolean, side_verified?:Record<string,string>, verified_empty?:string[], objects?:Record<string,string>|null }
+type Sample = { tables: (Box|null)[], ts:number, ms:number, pair_ms?:number, mode:string, camera_offset?:number|null, intrusions?:string[], blocked?:string[], estimates?:Record<string,{state:string,age_s:number}>, last_known?:Record<string,string>, top_verified?:Record<string,string>, side_aligned?:boolean, gap_review?:Record<string,{before:string,after:string,same:boolean}>, partial_side?:string[], side_verified?:Record<string,string>, verified_empty?:string[], objects?:Record<string,string>|null }
 type Reference = {tables: Box[], ts:number}
 const key = 'frybot.lkzc.reference.v1'
 const initial: Reference = {ts:1797316164275,tables:[
@@ -60,15 +60,19 @@ export function TablePose({time}:{time:number}) {
   const sample=data.sample
   const seats=Object.entries(sample.objects ?? {})
   const occupied=seats.filter(([,s])=>s==='OCCUPIED').map(([id])=>'T'+id).sort()
+  const vacant=seats.filter(([,s])=>s==='AVAILABLE').length
   const unresolved=seats.filter(([,s])=>s==='UNKNOWN'||s==='PENDING').length
   return <>
     <div style={{fontSize:13,lineHeight:1.7,marginBottom:8}}>
       <b>C920 물체 판정 시험</b> · {seats.length ?
-        <>점유 {occupied.length}석 · 대기/보류 {unresolved}석 <strong>{occupied.join(' · ')}</strong></> : '입력 대기'}
+        <>점유 {occupied.length}석 · 빈자리 {vacant}석{unresolved>0 && <> · 확인 중 {unresolved}석</>} <strong>{occupied.join(' · ')}</strong></> : '입력 대기'}
+      {!!sample.partial_side?.length && <div>로봇 옆으로 보이는 부분 대조 · {sample.partial_side.map(id=>'T'+id).join(' · ')}</div>}
       {!!sample.intrusions?.length && <div style={{color:'#f4cc81'}}>팔 등 외부 가림 · 점유 확정 중지 {sample.intrusions.map(id=>'T'+id).join(' · ')}</div>}
       {!!sample.blocked?.length && <div style={{color:'#f4cc81'}}>로봇 근접 의심 · 판정 보류 {sample.blocked.map(id=>'T'+id+(sample.last_known?.[id] ? ' (직전 '+(sample.last_known[id]==='OCCUPIED'?'점유':'공석')+')' : '')).join(' · ')}</div>}
       {Object.entries(sample.estimates ?? {}).map(([id,e])=>
         <div key={id}>T{id} 가림 중 추정 · {e.state==='OCCUPIED'?'점유':'공석'} · {e.age_s.toFixed(1)}초 전 관측 기준 · 확정 수 제외</div>)}
+      {Object.entries(sample.gap_review ?? {}).map(([id,g])=>
+        <div key={'review-'+id}>T{id} 가림 전후 {g.same ? (g.after==='OCCUPIED'?'모두 점유':'모두 빈자리') : '상태 변경'} · 가린 동안은 확인 불가</div>)}
       {sample.side_aligned===false && <div>측면 정렬 불가 · 천장 영상으로 확인 중</div>}
       {!!Object.keys(sample.side_verified ?? {}).length && <div>측면 대조 · {Object.keys(sample.side_verified ?? {}).map(id=>'T'+id).join(' · ')}</div>}
       {!!Object.keys(sample.top_verified ?? {}).length && <div>천장 대조 · {Object.keys(sample.top_verified ?? {}).map(id=>'T'+id).join(' · ')}</div>}

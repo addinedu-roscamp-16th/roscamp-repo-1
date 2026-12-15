@@ -28,3 +28,37 @@ class Continuity:
             else:
                 self.tracks.pop(key,None)
         return estimates
+
+
+class GapReview:
+    """Compare confirmed endpoints. Never write an interpolated state into live seats."""
+    def __init__(self):
+        self.gaps={}
+        self.recent={}
+
+    def update(self,now,states,estimates,occluded,invalid=()):
+        self.recent={k:v for k,v in self.recent.items()
+                     if k in states and 0<=now-v[0]<6 and k not in invalid}
+        for key in list(self.gaps):
+            if key not in states or key in invalid or not 0<now-self.gaps[key][2]<=2.5:
+                self.gaps.pop(key)
+        for key,value in states.items():
+            if key in invalid:
+                continue
+            gap=self.gaps.get(key)
+            if key in estimates and key in occluded and value=='UNKNOWN':
+                self.recent.pop(key,None)
+                state=estimates[key]['state']
+                start=gap[1] if gap and gap[0]==state else now
+                self.gaps[key]=(state,start,now,now)
+            elif gap:
+                state,start,_,last_hidden=gap
+                self.gaps.pop(key)
+                if key in occluded or now-last_hidden>15:
+                    continue
+                if value=='PENDING':
+                    self.gaps[key]=(state,start,now,last_hidden)
+                elif value in ('AVAILABLE','OCCUPIED'):
+                    self.recent[key]=(now,dict(before=state,after=value,
+                        same=state==value,elapsed_s=round(now-start,2)))
+        return {k:v for k,(_,v) in self.recent.items()}
