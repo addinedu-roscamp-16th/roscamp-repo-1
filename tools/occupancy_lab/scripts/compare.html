@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>점유 판정 비교 · Table Occupancy</title>
+<title>Lab 보정 · Table Occupancy</title>
 <style>
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
@@ -49,7 +49,6 @@
   <section class="panel">
     <h2>판정 설정 (모든 좌석 공통)</h2>
     <form id="settings" class="toolbar">
-      <label id="space-field" hidden>색공간 <select id="space"><option value="lab">Lab (a, b)</option><option value="hsv">HSV (H, S)</option></select></label>
       <label>해상도 <select id="resolution"><option value="64">64×64</option><option value="128">128×128</option><option value="original">원본</option></select></label>
       <label>칸 차이 기준 (0~1) <input id="cell_threshold" type="number" min="0.001" max="1" step="0.001" required></label>
       <label>빈자리 최대 (%) <input id="empty_max" type="number" min="0" max="99.9" step="any" required></label>
@@ -85,9 +84,6 @@
 "use strict";
 const el = id => document.getElementById(id);
 const cameraPath = location.pathname.match(/^\/camera\/[^/]+/)?.[0] ?? "";
-// The Live Monitor judges with Lab, so this page only edits Lab (the other methods are no longer offered here).
-const algo = "color";
-let variant = "lab";
 let view = {live:false, size:[1920,1080], seats:[], tables:[]}, loaded = "", signature = "", truthSignature = "";
 
 function node(tag, text, cls) {
@@ -103,8 +99,6 @@ for (const [text, href] of [["Live Monitor","/live"], ["Table Setup","/setup"], 
   el("tabs").append(a);
 }
 el("title").textContent = "Lab 보정";
-el("space-field").hidden = true;  // HSV is no longer offered
-el("space").value = "lab";
 for (const id of ["hide-seats","show-heat"]) {
   const saved = localStorage.getItem(id);
   if (saved !== null) el(id).checked = saved === "1";
@@ -157,7 +151,7 @@ async function showImage() {
 }
 
 function fillSettings() {
-  const s = view.settings, key = variant + JSON.stringify([s.resolution, s.anchors, s.brightness_weight, s.common]);
+  const s = view.settings, key = JSON.stringify([s.resolution, s.anchors, s.brightness_weight, s.common]);
   if (loaded === key) return;
   loaded = key;
   el("resolution").value = s.resolution;
@@ -172,12 +166,7 @@ function formSettings(seats) {
 }
 el("settings").onsubmit = async e => {
   e.preventDefault();
-  if (await send("/api/compare/"+variant+"/settings", "PUT", formSettings(view.settings.seats))) loaded = "";
-};
-el("space").onchange = () => {
-  variant = el("space").value;
-  localStorage.setItem("color-space", variant);
-  loaded = signature = "";
+  if (await send("/api/compare/lab/settings", "PUT", formSettings(view.settings.seats))) loaded = "";
 };
 el("capture-all").onclick = () => {
   if (confirm("모든 의자가 비어 있나요? 지금 화면을 전체 좌석의 빈 기준으로 저장합니다.")) send("/api/compare/reference", "POST", {});
@@ -195,11 +184,11 @@ async function editOverride(seat) {
     seats[seat.id] = {cell_threshold:values[0], empty_max:values[1], occupied_min:values[2]};
   }
   const s = view.settings;
-  await send("/api/compare/"+variant+"/settings", "PUT",
+  await send("/api/compare/lab/settings", "PUT",
     {resolution:s.resolution, anchors:s.anchors, brightness_weight:s.brightness_weight, common:s.common, seats});
 }
 function renderSeats() {
-  const key = JSON.stringify([variant, view.seats.map(s => [s.id,s.name,s.override,s.reference]), view.tables.map(t => [t.id,t.seat_ids])]);
+  const key = JSON.stringify([view.seats.map(s => [s.id,s.name,s.override,s.reference]), view.tables.map(t => [t.id,t.seat_ids])]);
   if (key !== signature) {
     signature = key;
     const rows = new Map(view.seats.map(s => {
@@ -228,7 +217,6 @@ function renderSeats() {
     badge(el("state-"+s.id), s.status);
     const parts = [];
     if (s.score != null) parts.push("점수 "+s.score.toFixed(2)+"%", "평균 거리 "+s.mean.toFixed(3));
-    if (s.whole_correlation != null) parts.push("전체 상관 "+s.whole_correlation.toFixed(3));
     if (s.anchor_changed != null) parts.push("확인점 "+(s.anchor_changed ? "변함" : "그대로"));
     if (s.ms != null) parts.push(s.ms.toFixed(1)+"ms");
     if (s.reason) parts.push(reasons[s.reason] ?? s.reason);
@@ -263,22 +251,19 @@ el("record-stop").onclick = () => send("/api/compare/recording", "DELETE");
 
 async function poll() {
   try {
-    const res = await fetch(cameraPath+"/api/compare/"+variant, {cache:"no-store", signal:AbortSignal.timeout(8000)});
+    const res = await fetch(cameraPath+"/api/compare/lab", {cache:"no-store", signal:AbortSignal.timeout(8000)});
     if (!res.ok) throw Error("서버 응답 오류");
-    const data = await res.json();
-    if (data.variant === variant) {
-      view = data;
-      if (!el("show-heat").checked) {
-        const base = await (await fetch(cameraPath+"/api/view", {cache:"no-store"})).json();
-        plainImage = base.image;
-      }
-      el("stage").style.aspectRatio = view.size.join(" / ");
-      fillSettings(); renderSeats(); renderRecording(); showImage(); paint();
-      el("load").textContent = "이 방식 계산 "+view.compute_ms.toFixed(0)+"ms · 프로그램 CPU "+view.cpu_percent.toFixed(0)+"% · 메모리 "+view.memory_mb.toFixed(0)+"MB";
-      el("timing").textContent = "점유 확정 "+view.enter_seconds+"초 · 빈자리 확정 "+view.leave_seconds+"초";
-      el("connection").textContent = view.live ? "LIVE" : "연결 대기";
-      el("connection").className = "status" + (view.live ? " AVAILABLE" : "");
+    view = await res.json();
+    if (!el("show-heat").checked) {
+      const base = await (await fetch(cameraPath+"/api/view", {cache:"no-store"})).json();
+      plainImage = base.image;
     }
+    el("stage").style.aspectRatio = view.size.join(" / ");
+    fillSettings(); renderSeats(); renderRecording(); showImage(); paint();
+    el("load").textContent = "Lab 계산 "+view.compute_ms.toFixed(0)+"ms · 프로그램 CPU "+view.cpu_percent.toFixed(0)+"% · 메모리 "+view.memory_mb.toFixed(0)+"MB";
+    el("timing").textContent = "점유 확정 "+view.enter_seconds+"초 · 빈자리 확정 "+view.leave_seconds+"초";
+    el("connection").textContent = view.live ? "LIVE" : "연결 대기";
+    el("connection").className = "status" + (view.live ? " AVAILABLE" : "");
   } catch (error) {
     el("connection").textContent = "연결 대기";
     el("connection").className = "status";

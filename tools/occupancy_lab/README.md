@@ -1,6 +1,8 @@
 # occupancy_lab — USB 카메라 테이블 점유 감지 (프로젝트 환경)
 
-미니어처 테이블의 의자 점유를 고정 USB 카메라 1대로 판정하는 독립 프로그램입니다. 판정은 Lab 색차 방식(빈자리 최대 20%, 점유 최소 25%, 해상도 128, 확인점 사용)이 기본이고, 환경변수 `LAB_LIVE_METHOD=rgb`로 RGB 방식으로 돌릴 수 있습니다. 팀 코드(`frybot/`)는 수정하지 않습니다.
+실시간 판정은 Lab 색차를 사용합니다. C920 기본 설정은 빈자리 최대 20%, 점유 최소 25%, 해상도 128, 확인점 사용입니다. Lab 기준 사진이 없거나 좌석 영역과 맞지 않으면 해당 좌석에 기존 RGB 판정을 사용합니다. 전체를 RGB로 실행하려면 `LAB_LIVE_METHOD=rgb ./run_lab.sh 2`를 사용하세요.
+
+Lab 보정은 `/api/compare/lab`과 `/api/compare/lab/settings`를 사용합니다. 기존 설정 파일에서는 `lab` 항목을 읽으며 보정을 저장하면 Lab 설정만 기록합니다. 저장 영상 재생 도구 `scripts/compare_trials.py`는 Lab과 RGB를 비교합니다.
 
 ## 실행
 ```bash

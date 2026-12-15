@@ -653,3 +653,33 @@ def test_evidence_age_is_not_rounded_so_limits_see_the_real_value(calibrated):
     last = start + 79 * 0.2
     age = seat.state(True, now=last + 0.504)["judged_age_s"]
     assert age == pytest.approx(0.504, abs=1e-9) and age > 0.5          # a rounded 0.50 would have passed a 0.5 s limit
+
+
+def test_lab_calibration_reads_legacy_settings_and_updates_live_seat(calibrated, monkeypatch):
+    import project_mode
+
+    monkeypatch.setattr(project_mode, "capture_frames", lambda *args: nullcontext())
+    monkeypatch.delenv("LAB_LIVE_METHOD", raising=False)
+    directory = calibrated.directory / "compare"
+    directory.mkdir()
+    path = directory / "settings.json"
+    thresholds = {"cell_threshold": 0.05, "empty_max": 20, "occupied_min": 25}
+    path.write_text(json.dumps({"legacy": {}, "lab": {"common": thresholds, "seats": {"1": thresholds}}}))
+    with TestClient(create_app(calibrated, None)) as client:
+        calibrated.update(scene(), time.monotonic())
+        assert calibrated.status()["seats"][0]["live_method"] == "rgb"
+        assert client.post("/api/compare/reference", json={}).json() == {"seats": 1}
+        calibrated.update(scene(), time.monotonic())
+        assert calibrated.status()["seats"][0]["live_method"] == "lab"
+        preview = client.get("/api/compare/lab").json()
+        assert preview["variant"] == "lab" and preview["seats"][0]["score"] == 0
+        settings = preview["settings"]
+        assert settings["common"] == settings["seats"]["1"] == thresholds
+        settings["seats"]["1"]["empty_max"] = 18
+        assert client.put("/api/compare/lab/settings", json=settings).status_code == 204
+        assert json.loads(path.read_text()) == {"lab": settings}
+        calibrated.update(scene(True), time.monotonic())
+        seat = calibrated.status()["seats"][0]
+        assert seat["lab_empty_max_pct"] == 18 and seat["lab_score_pct"] > 25
+        assert client.get("/api/compare/legacy").status_code == 404
+        assert client.put("/api/compare/legacy/settings", json=settings).status_code == 404
