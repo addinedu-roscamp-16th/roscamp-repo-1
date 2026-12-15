@@ -33,11 +33,21 @@ The central PC runs
       [수정 2026-11-25] MT-7: 노드 기본값 0.5 -> 0.3 s
       0 이하는 감시를 끔(경고 로그), 2 s 를 넘거나 숫자가 아니면 런치가 멈춤.
       robot_remote 는 --arg cmd_vel_timeout:=0.3 또는 등록부 launch_args
+  expression:=true   [수정 2026-12-15] 작업 지시 59: 기본 false. LCD 표정
+      (pinky_emotion)·LED(pinky_led) 서버와, /voice_event 를 받아 이들을
+      부르는 robot_expression(frybot_voice)을 띄움. 로봇에 없는 패키지는
+      로그만 남기고 건너뜀(주행 기동은 그대로). 실기기 확인 필요
+  imu:=false   [수정 2026-12-15] 작업 지시 60: 기본 true(사용자 결정
+      2026-12-15). 드라이버와 함께 pinky_imu 를 띄워 IMU(BNO055) 값을
+      /<robot>/imu_raw 로 냄(기록용, 주행·위치 추정에는 쓰지 않음).
+      drivers:=false 면 띄우지 않음. 실기기 확인 필요
 """
 import os
 import subprocess
 
 from ament_index_python.packages import get_package_share_directory
+# [수정 2026-12-15] 작업 지시 59: 표정·LED 패키지가 있는지 확인
+from ament_index_python.packages import PackageNotFoundError
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction, SetEnvironmentVariable
 # [수정 2026-11-24] MT-4: 적용한 바퀴 치수를 기동 로그에 남김
@@ -49,6 +59,35 @@ from launch_ros.actions import Node, PushRosNamespace, SetRemap
 from frybot_control.layout import Graph
 from frybot_control.map_catalog import map_ids, profile
 from frybot_mobile.navigator import serving_arm_sim_node
+
+
+# [수정 2026-12-15] 작업 지시 59: 신규
+def expression_actions(rid: str) -> list:
+    """표정·LED 서버와 robot_expression 노드(expression:=true 일 때).
+
+    없는 패키지를 그대로 띄우면 런치 전체가 멈추므로, 설치된 것만 넣는다.
+
+    Args:
+        rid: 로봇 id(네임스페이스).
+
+    Returns:
+        launch 액션 목록. 빠진 패키지마다 안내 로그 하나.
+    """
+    acts = []
+    for package, executable, params in (
+            ('pinky_emotion', 'emotion_server', {}),
+            ('pinky_led', 'led_server', {}),
+            ('frybot_voice', 'robot_expression', {'robot_id': rid})):
+        try:
+            get_package_share_directory(package)
+        except PackageNotFoundError:
+            acts.append(LogInfo(msg=f'[{rid}] expression: {package} 가 '
+                                    f'없어 {executable} 를 띄우지 않음'))
+            continue
+        acts.append(Node(package=package, executable=executable,
+                         namespace=rid, output='screen',
+                         parameters=[params]))
+    return acts
 
 
 # [수정 2026-11-24] MT-4: 바퀴 치수 명목값(pinky_driver 기본값과 같음)과
@@ -255,6 +294,11 @@ def setup(context):
             PushRosNamespace(rid), SetRemap('/tf', 'tf'), SetRemap('/tf_static', 'tf_static')] +
             driver_actions(g('drivers'), g('motor_port'), g('lidar_port'),
                            wheel, timeout)))
+        # [수정 2026-12-15] 작업 지시 60: IMU 값 발행(기본 켬). 센서·smbus2 가
+        # 없으면 이 노드만 재시도하거나 끝나고 다른 노드는 그대로임
+        if g('imu') == 'true':
+            acts.append(Node(package='frybot_mobile', executable='pinky_imu',
+                             namespace=rid, output='screen'))
     # Nav2 스택: 실기기 모드(map_server + AMCL 포함)
     acts.append(IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(get_package_share_directory('frybot_mobile'), 'launch',
@@ -296,6 +340,9 @@ def setup(context):
     # navigator.serving_arm_sim_node
     if g('serving_arm') == '':
         acts.append(serving_arm_sim_node(rid))
+    # [수정 2026-12-15] 작업 지시 59: LCD 표정·LED(기본 꺼짐)
+    if g('expression') == 'true':
+        acts += expression_actions(rid)
     return acts
 
 
@@ -322,6 +369,10 @@ def generate_launch_description():
             ('wheel_radius', ''), ('wheel_separation', ''),
             # [수정 2026-11-24] MT-6: pinky_driver cmd_vel 감시 시간(s). 비우면
             # 노드 기본값 0.3(MT-7 에서 0.5 -> 0.3)
-            ('cmd_vel_timeout', '')]
+            ('cmd_vel_timeout', ''),
+            # [수정 2026-12-15] 작업 지시 59: LCD 표정·LED
+            ('expression', 'false'),
+            # [수정 2026-12-15] 작업 지시 60: IMU 값 발행(사용자 결정: 기본 켬)
+            ('imu', 'true')]
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in args] +
                              [OpaqueFunction(function=setup)])

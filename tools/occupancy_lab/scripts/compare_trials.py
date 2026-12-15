@@ -1,11 +1,11 @@
-"""Replay recorded trials through the RGB baseline and every alternative method.
+"""Replay recorded trials through the RGB baseline and Lab.
 
     .venv/bin/python scripts/compare_trials.py                       # 평가용 녹화
     .venv/bin/python scripts/compare_trials.py --purpose calibration  # 보정용 녹화
 
 Each variant runs in its own process so that CPU time and peak memory are its own.
 The RGB baseline is the real SeatMonitor on a copy of the seats saved with the
-recording. Other methods use the current thresholds, so they can be re-tuned and
+recording. Lab uses the current thresholds, so they can be re-tuned and
 replayed on calibration recordings.
 """
 import argparse
@@ -36,9 +36,8 @@ DECIDED = ("AVAILABLE", "OCCUPIED")
 def variants():
     for anchors in (False, True):
         yield "rgb", "64", anchors
-        for name in algorithms.VARIANTS:
-            for resolution in ("64", "128", "original"):
-                yield name, resolution, anchors
+        for resolution in ("64", "128", "original"):
+            yield "lab", resolution, anchors
 
 
 def replay(job):
@@ -59,12 +58,12 @@ def replay(job):
                 seat.anchors = ()
         matchers, judges, settings = {}, {}, None
         if variant != "rgb":
-            settings = compare_mode.VariantSettings.model_validate(settings_data)
+            settings = compare_mode.LabSettings.model_validate(settings_data)
             for number, seat in seats.items():
                 reference = compare_mode.load_reference(directory / "compare", seat)
                 if reference is not None:
                     try:
-                        matchers[number] = algorithms.Matcher(variant, reference, compare_mode.seat_mask(seat), resolution)
+                        matchers[number] = algorithms.Matcher(reference, compare_mode.seat_mask(seat), resolution)
                         judges[number] = compare_mode.Judge()
                     except ValueError:
                         pass
@@ -193,10 +192,10 @@ def main(argv=None):
 
     jobs, used = [], {}
     for trial, meta in trials:
-        settings = compare_mode.load_settings(meta["camera_directory"])
-        used[trial.name] = {k: v.model_dump() for k, v in settings.items()}
+        settings = compare_mode.load_settings(meta["camera_directory"]).model_dump()
+        used[trial.name] = {"lab": settings}
         for variant in variants():
-            data = settings[variant[0]].model_dump() if variant[0] != "rgb" else None
+            data = settings if variant[0] == "lab" else None
             jobs.append((str(trial), variant, data))
     print(f"녹화 {len(trials)}개, 계산 {len(jobs)}건을 시작합니다.", flush=True)
     results = []
@@ -213,7 +212,7 @@ def main(argv=None):
         for variant, resolution, anchors in variants():
             group = [r for r in results if (r["variant"], r["resolution"], r["anchors"]) == (variant, resolution, anchors)
                      and condition in ("전체", r["condition"])]
-            table.append({"조건": condition, "방식": algorithms.LABELS[variant], "해상도": resolution,
+            table.append({"조건": condition, "방식": "Lab" if variant == "lab" else "RGB", "해상도": resolution,
                           "확인점": "사용" if anchors else "미사용", "좌석수": max(len(r["statuses"]) for r in group),
                           **tally(group)})
     with (output / "results.csv").open("w", newline="", encoding="utf-8-sig") as stream:

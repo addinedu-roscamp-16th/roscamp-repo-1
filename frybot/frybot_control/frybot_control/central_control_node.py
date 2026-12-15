@@ -42,6 +42,8 @@ from frybot_interfaces.srv import (AdminCommand, CheckIn, EndUse,
 from .db import Store
 from .restaurant import Restaurant, RestaurantIO
 from .runlog import RunLogger
+# [수정 2026-12-15] 작업 지시 59: 단계별 음성·표정 안내
+from . import voice_events
 # [수정 2026-12-01] 실측 지도 매장 시뮬의 테이블 표
 from .layout import store_tables
 # [수정 2026-11-18] P1(D1): 지도 이름 없이 뜨지 않음
@@ -149,11 +151,11 @@ class CentralControl(Node, RestaurantIO):
         # 식당 상태 JSON(Web Service 가 화면에 씀)
         self.pub_state = self.create_publisher(
             String, '/frybot/state', 10)
-        # [수정 2026-12-09] voice_robot_id: 음성 안내를 켤 로봇 한 대(그
-        # 로봇의 음성 재생기). 비우면 /voice_event 를 내지 않음
-        self.voice_robot_id = p('voice_robot_id', '').value
+        # [수정 2026-12-15] 작업 지시 59: voice_robot_id(로봇 한 대) ->
+        # voice(켬/끔). 모든 로봇의 단계를 로봇 이름과 함께 냄. 기본 끔
+        self.voice = voice_events.VoiceEvents()
         self.pub_voice = (self.create_publisher(String, '/voice_event', 10)
-                          if self.voice_robot_id else None)
+                          if p('voice', False).value else None)
         # 익힘 판정(DONENESS) JSON. Task Manager 가 조리 판단에 씀
         self.pub_ai = self.create_publisher(String, '/ai/results', 50)
         # [수정 2026-11-17] UR-03: AI 서버의 손님 추적 결과를 AMR 에게 전달
@@ -276,7 +278,15 @@ class CentralControl(Node, RestaurantIO):
         with self.lock:
             self.rest.now = time.time()
             res.accepted, res.visit_id, res.table_id, res.message = self.rest.check_in(req.party_size)
+        # [수정 2026-12-15] 작업 지시 59: 접수 안내(아직 로봇 없음)
+        if res.accepted:
+            self._say(voice_events.encode('welcome'))
         return res
+
+    # [수정 2026-12-15] 작업 지시 59: 안내 발행(꺼졌거나 낼 것이 없으면 무시)
+    def _say(self, data: str | None) -> None:
+        if self.pub_voice is not None and data is not None:
+            self.pub_voice.publish(String(data=data))
 
     # 주문: 테이블 번호와 (메뉴 코드, 수량) 목록. (수락, order_id, 문구)
     # [수정 2026-12-09] 주문 중복 방지: session·request_key 확인, 같은 요청은
@@ -299,8 +309,8 @@ class CentralControl(Node, RestaurantIO):
                 req.table_id, list(zip(req.menu_codes, req.quantities)),
                 visit_id=req.visit_id, request_key=req.request_key)
             res.replayed = res.replayed and res.accepted
-        if res.accepted and not res.replayed and self.pub_voice is not None:
-            self.pub_voice.publish(String(data='order_received'))
+        if res.accepted and not res.replayed:
+            self._say(voice_events.encode('order_received'))
         return res
 
     # [수정 2026-12-09] 주문 상태 조회: 주문 세션과 주문의 방문 번호·상태
@@ -356,17 +366,10 @@ class CentralControl(Node, RestaurantIO):
         with self.lock:
             self.rest.now = time.time()
             self.rest.on_task_event(ev)
-        # [수정 2026-12-09] voice_robot_id 로봇의 안내 시작·도착, 서빙 도착을
-        # 음성 안내 이벤트로(SERVE ARRIVED 는 지금 관제가 내지 않아 서빙
-        # 도착 안내는 나가지 않음, 리뷰 R09-12)
-        if self.pub_voice is not None and m.robot_id == self.voice_robot_id:
-            announcement = {
-                ('GUIDE', 'AT_START'): 'guide_follow',
-                ('GUIDE', 'ARRIVED'): 'guide_arrive',
-                ('SERVE', 'ARRIVED'): 'serve_arrive',
-            }.get((m.task_type, m.state))
-            if announcement:
-                self.pub_voice.publish(String(data=announcement))
+        # [수정 2026-12-15] 작업 지시 59(R09-12): 대응표를 voice_events 로
+        # 옮겨 단계별로 넓힘. 서빙 도착은 관제가 내는 DELIVERED 에 연결
+        self._say(self.voice.from_task(
+            m.task_type, m.state, m.robot_id, time.monotonic()))
         self.runlog.log('EVT_' + m.state, task_id=m.task_id, robot_id=m.robot_id, visit_id=m.visit_id or '',
                         order_id=m.order_id or '', zone_id=f'T{m.table_id}' if m.table_id else '',
                         plan_version=m.plan_version, result=m.task_type, reason=m.reason)
@@ -384,6 +387,8 @@ class CentralControl(Node, RestaurantIO):
             d.pop('event')
             self.runlog.battery(timestamp=d.pop('timestamp', None), **d)
             return
+        # [수정 2026-12-15] 작업 지시 59: 배터리 낮음 자동 복귀 안내
+        self._say(self.voice.from_log(d, time.monotonic()))
         self.runlog.log(d.pop('event'), timestamp=d.pop('timestamp', None), **d)
 
     # 0.25초 주기: 업무 시계 진행, 밀린 임무 전송, /frybot/state

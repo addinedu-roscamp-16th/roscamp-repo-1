@@ -42,11 +42,16 @@ USER_FILE = os.path.expanduser('~/.config/frybot/robots.yaml')  # 기본 등록�
 # what belongs to the robot-side stack: stopped before a start and by --stop
 STACK = ['[r]obot.launch.py', 'lib/[f]rybot_mobile', 'lib/[p]inky_bringup', '[s]llidar', '[r]obot_state_publisher',
          '[c]ontroller_server', '[p]lanner_server', '[b]t_navigator', '[l]ifecycle_manager', '[o]pennav_docking',
-         '[m]ap_server', 'lib/nav2_amcl/[a]mcl']
+         '[m]ap_server', 'lib/nav2_amcl/[a]mcl',
+         # [수정 2026-12-15] 작업 지시 59: expression:=true 의 노드
+         'lib/[f]rybot_voice', 'lib/[p]inky_emotion', 'lib/[p]inky_led']
 # DEPLOY: --deploy 가 로봇에 rsync 로 복사해 빌드하는 패키지(--source 기준)
 # [수정 2026-11-17] 로봇 모델(frybot_description)도 로봇에 배포: robot.launch.py 가
 # pinky_pro 대신 이 사본으로 robot_state_publisher 를 띄움
-DEPLOY = ['frybot_interfaces', 'frybot_control', 'frybot_description', 'frybot_mobile']
+# [수정 2026-12-15] 작업 지시 59: 표정·LED 노드(frybot_voice) 추가. 마지막
+# 이름은 deploy() 가 로봇의 기존 폴더를 찾는 기준이라 frybot_mobile 을 끝에 둠
+DEPLOY = ['frybot_interfaces', 'frybot_control', 'frybot_description',
+          'frybot_voice', 'frybot_mobile']
 # [수정 2026-12-01] 작업 지시 20: 팔 Pi 에 배포하는 패키지(등록부 arms 의
 # role 별). 서빙 팔은 serving_arm_driver, 조리 팔은 cook_arm_driver 만 돎
 DEPLOY_ARM = {'serving': ['frybot_interfaces', 'frybot_mobile'],
@@ -609,7 +614,8 @@ def deploy(rid, cfg, a, packages=None):
             pkgs = ' '.join(pkgs_list)
             # [수정 2026-12-01] 팔 Pi 는 복사한 패키지만 빌드(--packages-select)
             what = (f'--packages-select {pkgs}' if packages
-                    else '--packages-up-to frybot_mobile')
+                    # [수정 2026-12-15] 작업 지시 59: frybot_voice 추가
+                    else '--packages-up-to frybot_mobile frybot_voice')
             build = ' ; '.join([
                 'set -o pipefail', f"source {cfg.get('ros_setup', '/opt/ros/jazzy/setup.bash')}", f'cd {ws}',
                 f'if [ ! -f build/.frybot_symlink_install ]; then for p in {pkgs}; do rm -rf build/$p install/$p; done; '

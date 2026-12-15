@@ -89,7 +89,7 @@ class CbsPlanner(PathPlanner):
     """
 
     name = 'cbs'
-    coordinated = True
+    # [수정 2026-12-15] 작업 지시 58: coordinated 속성 삭제(base.py 참고)
     joint = True
     description = ('CBS: 충돌 기반 탐색 + 시간 격자 A* 하위 탐색 '
                    '(움직이는 로봇 전체를 함께 계획)')

@@ -19,6 +19,8 @@ setup(
         'arrival_monitor = frybot_voice.arrival_monitor:main',
         'voice_player = frybot_voice.voice_player:main',
         'say = frybot_voice.tts:main',
+        # [수정 2026-12-15] 작업 지시 59: 로봇의 표정·LED
+        'robot_expression = frybot_voice.robot_expression:main',
         'server_bridge = frybot_voice.server_bridge:main',
     ]},
 )

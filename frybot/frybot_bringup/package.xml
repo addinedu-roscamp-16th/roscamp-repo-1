@@ -13,6 +13,8 @@
   <!-- [수정 2026-11-17] 조리 팔(Frybot Cooking Package) -->
   <exec_depend>frybot_arm</exec_depend>
   <exec_depend>frybot_web</exec_depend>
+  <!-- [수정 2026-12-15] 작업 지시 59: voice:=true 의 voice_player -->
+  <exec_depend>frybot_voice</exec_depend>
   <!-- [수정 2026-11-17] pinky_description, mycobot_description 대신 내부 사본 -->
   <exec_depend>frybot_description</exec_depend>
   <!-- 시뮬 런치의 로봇 모델 표시(xacro, robot_state_publisher)와 RViz -->

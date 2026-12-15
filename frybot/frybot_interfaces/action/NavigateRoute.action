@@ -33,6 +33,13 @@ int32 reached_index
 #         경로(route = [도크])를 받았는데 도크에서 dock_arrive_tol 넘게 떨어져 있음.
 #         로봇은 움직이지 않고 돌려줌(그 경로로는 도킹이 아닌 일반 구간이 됨). 관제는
 #         DOCK_BLOCKED 와 같이 도크 앞 노드부터 다시 계획해 route_retries 번 재시도 뒤 보류.
+# [수정 2026-12-14] 작업 지시 53(T-121): 관제의 NAV2_FAILED 처리를 바꿈(로봇은 그대로).
+#         막힌 노드의 첫 실패는 돌아온 자리에서 10초 기다린 뒤 같은 길(BLOCK_WAIT),
+#         같은 노드 재실패는 그 노드를 60초 피해 우회(ROUTE_RETRY detour=n/2). 우회를
+#         2번 쓴 뒤 또 막히면 다시 계획하지 않고 서서 관리자 알람 PATH_BLOCKED(이력
+#         ALERT 1회), 20초마다 처음부터 다시 시도(BLOCK_RETRY), 도착하면 풀림
+#         (BLOCK_CLEAR). 임무는 보류하지 않음. 위의 "NAV2_FAILED 와 같이 route_retries
+#         번"은 DOCK_BLOCKED·DOCK_NO_ENTRY 의 옛 규칙(그대로)을 뜻함
 #         도크 근처에서 끝난 실패(DOCK_BLOCKED·REJECTED·FMS_RESTART·E_STOP)의 재시도
 #         경로도 관제가 도크 앞 노드에서 시작함(작업 지시 30)
 string reason

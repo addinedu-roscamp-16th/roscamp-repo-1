@@ -33,7 +33,8 @@
   <exec_depend>tf2_ros</exec_depend>
   <!-- [수정 2026-11-17] pinky_bringup 대신 내장한 Pinky 드라이버와 로봇 모델.
        로봇에만 필요한 것(이 파일에 적지 않음, 로봇에 이미 설치됨):
-       sllidar_ros2, tf_transformations, dynamixel_sdk, pinkylib -->
+       sllidar_ros2, tf_transformations, dynamixel_sdk, pinkylib.
+       [수정 2026-12-15] 작업 지시 60: smbus2(pinky_imu, pinkylib 도 씀) -->
   <!-- [수정 2026-11-20] serving_arm_driver 는 서빙 팔의 Pi 에서만 돌고 pymycobot 이
        필요함(그 Pi 의 가상 환경 ~/venv/jetcobot 에 설치돼 있어 여기에 적지 않음) -->
   <exec_depend>frybot_description</exec_depend>

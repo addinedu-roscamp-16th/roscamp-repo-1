@@ -17,8 +17,9 @@ INF = float('inf')  # 끝이 없는 시각(예: 목적지에 계속 머묾)
 class Step:
     """계획 경로의 한 지점(노드와 그 노드의 도착·출발 시각).
 
-    시각은 관제 시계(FleetCore.now) 기준 초. 시각을 계획하지 않는
-    플래너(independent_astar)는 arrive·depart 를 0.0 으로 둔다.
+    시각은 관제 시계(FleetCore.now) 기준 초. 모든 플래너가 시각을 계획한다.
+    [수정 2026-12-15] 작업 지시 58: 시각을 계획하지 않는 플래너 설명 삭제
+    (independent_astar 는 작업 지시 56에서 지움).
 
     Attributes:
         node: 로드맵 노드 이름.
@@ -53,7 +54,9 @@ class PlanRequest:
     t0: float  # 계획 시작 시각(초)
     speed: float  # 계획 속도(m/s)
     goal_hold: float = 5.0          # seconds the goal must stay free after arrival
-    blocked: frozenset = frozenset()  # nodes that must not be used (uncoordinated replans)
+    # [수정 2026-12-15] 작업 지시 58: 설명 고침(관제가 못 간 노드를 피하거나
+    # 짧은 길에서만 기다리는 계획을 구할 때 씀)
+    blocked: frozenset = frozenset()  # nodes that must not be used
     # [수정 2026-11-18] W6(E1, R5-4): 구간마다 출발할 때 쓰는 지연(초).
     # 구간 시간 = overhead + 거리 / speed. 예약 규칙은 그대로(앞 노드를
     # 떠날 때부터 다음 노드에 닿을 때까지 점유). 기본 0.0 = 예전과 같음
@@ -192,13 +195,14 @@ class ReservationTable:
 class PathPlanner:
     """경로 계획기 기반 클래스. 새 플래너는 이것을 상속해 plan() 을 구현한다.
 
-    coordinated=False 면 관제는 예약 시각을 쓰지 않고 실행 락만으로
-    순서를 정한다. joint=True 면 plan_joint(graph, reqs, static) 로
-    움직이는 로봇 전체를 함께 계획한다(FleetCore._plan_joint).
+    모든 플래너는 다른 로봇의 예약을 피해 시각까지 계획한다. joint=True 면
+    plan_joint(graph, reqs, static) 로 움직이는 로봇 전체를 함께 계획한다
+    (FleetCore._plan_joint).
     """
 
     name = 'base'  # PLANNERS 등록 이름(런치 인자·화면에 쓰임)
-    coordinated = True      # False: plans ignore other robots (runtime locks only)
+    # [수정 2026-12-15] 작업 지시 58: coordinated 속성 삭제. False 였던
+    # 플래너(independent_astar)를 지워 늘 True 였음(T-123)
     joint = False           # True: has plan_joint() and re-plans all moving robots together
     description = ''  # 관리자 화면에 보이는 설명
 
@@ -222,8 +226,8 @@ def start_interval_end(table, node, t0, grace=3.0):
 
     출발 노드에서 쓸 수 있는 첫 안전 구간의 끝 시각. 출발 노드가 t0 에
     이미 남의 예약과 겹치면 최소 grace 초를 주어 물러날 수 있게 하고,
-    비어 있으면 다음 예약 시작까지(최소 1 ms)로 본다. 호출처: sipp
-    ([수정 2026-12-11] 작업 지시 48 F: cooperative_astar 삭제).
+    비어 있으면 다음 예약 시작까지(최소 1 ms)로 본다. 호출처: sipp, cbs,
+    od_id, mstar([수정 2026-12-15] 작업 지시 58: 실제 호출처로 고침).
 
     Args:
         table: 다른 로봇의 예약표.

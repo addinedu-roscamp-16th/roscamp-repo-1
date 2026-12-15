@@ -88,6 +88,14 @@ Ctrl-C stops both sides.
       구동부(cook_arm_driver)는 팔 Pi 에서 사용자가 기동. 등록부의 켜진
       조리 팔(role cooking) 주소를 관제 PC 의 탐색 상대에 더함. 접수·주문
       (매장 기능)은 켜지 않음(COOK 은 /fms/submit_task 로 직접 접수)
+  voice:=false  [수정 2026-12-15] 작업 지시 59: 기본 true(이전 false, 사용자
+      결정 2026-12-15). false 면 음성·표정 안내를 끔. true 면 관제의 단계별 안내
+      (/voice_event)와 관제 PC 스피커 재생(voice_player)을 켜고, 원격 기동한
+      로봇에 expression:=true(LCD 표정·LED)를 넘김. 예전 voice_robot_id 인자는
+      지움(모든 로봇의 단계를 로봇 이름과 함께 냄)
+  imu:=false       [수정 2026-12-15] 작업 지시 60: 기본 true(사용자 결정
+      2026-12-15). 로봇이 IMU 값(/<robot>/imu_raw)을 냄(기록용). false 면
+      원격 기동한 로봇에 imu:=false 를 넘겨 끔
   admin_token:=<값>  [수정 2026-11-17] D6: 관제 PC 가 아닌 기기에서 관리자 명령을 보낼 때 쓰는 토큰.
                    비워 두면(기본) 관리자 명령은 관제 PC(localhost)에서만 받음
 """
@@ -160,8 +168,8 @@ def setup(context):
         Node(package='frybot_control', executable='central_control', output='screen',
              parameters=[{'run_id': g('run_id'), 'scenario': 'real', 'robot_ids': robots,
                           'ai_http_port': int(g('ai_http_port')),
-                          # [수정 2026-12-09] 음성 안내를 켤 로봇
-                          'voice_robot_id': g('voice_robot_id'),
+                          # [수정 2026-12-15] 작업 지시 59: 단계별 안내
+                          'voice': g('voice') == 'true',
                           # [수정 2026-12-01] 작업 지시 21: 매장 접수·주문
                           'store_ops': store,
                           # [수정 2026-12-05] 작업 지시 28 10.3: 자리 점유
@@ -192,6 +200,10 @@ def setup(context):
                           # [수정 2026-12-01] 작업 지시 21: 매장 도면(store)
                           'store_ops': store}]),
     ]
+    # [수정 2026-12-15] 작업 지시 59: 관제 PC 스피커
+    if g('voice') == 'true':
+        nodes.append(Node(package='frybot_voice', executable='voice_player',
+                          output='screen'))
     # [수정 2026-11-23] T-55: 천장 카메라 후보 판정(실측 지도에서만, 이
     # 런치는 실측 지도 전용). 기준 화면이 없거나 카메라가 없으면 노드는
     # ok=false 로 답하고 로봇은 예전 규칙으로 감
@@ -249,6 +261,13 @@ def setup(context):
         if g('guest_track_required') in ('true', 'false'):
             extra.append(
                 f"guest_track_required:={g('guest_track_required')}")
+        # [수정 2026-12-15] 작업 지시 59: 로봇의 표정·LED. 패키지가 없는
+        # 로봇은 건너뛰므로(robot.launch.py) 기동에 영향 없음
+        if g('voice') == 'true':
+            extra.append('expression:=true')
+        # [수정 2026-12-15] 작업 지시 60: 로봇 런치의 기본이 켬이라 끌 때만 넘김
+        if g('imu') != 'true':
+            extra.append('imu:=false')
         nodes += remote_bringup(robots, map_id, robots_file=g('robots_file'),
                                 poses=poses,
                                 discovery=discovery, extra_args=extra)
@@ -307,8 +326,11 @@ def generate_launch_description():
     args = [('robots', ''), ('scheduler', 'min_cost_eta_rh'), ('planner', 'ccbs'), ('speed', '0.08'),
             ('guide_speed', '0.05'), ('cook_time_scale', '20.0'), ('standby', 'false'),
             ('run_id', ''), ('map_id', ''), ('web_port', '8080'), ('ai_http_port', '8100'),
-            # [수정 2026-12-09] 음성 안내 로봇(비우면 끔)
-            ('voice_robot_id', ''),
+            # [수정 2026-12-15] 작업 지시 59: voice_robot_id -> voice. 기본값
+            # false -> true(사용자 결정 2026-12-15). 끄기: voice:=false
+            ('voice', 'true'),
+            # [수정 2026-12-15] 작업 지시 60: 로봇 IMU 값 발행(기본 켬)
+            ('imu', 'true'),
             ('remote', 'true'), ('robots_file', ''), ('rviz', 'true'), ('prefer_yield', 'true'), ('poses', ''),
             # [수정 2026-11-20] T-48: auto_home 기본 false(이전 'true').
             # 연결된 로봇은 지금 자리에서 대기

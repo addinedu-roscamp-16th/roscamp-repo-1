@@ -30,6 +30,8 @@ class _Log:
 def _master() -> ArmMasterController:
     m = ArmMasterController.__new__(ArmMasterController)
     m._busy, m._busy_lock = {}, threading.Lock()
+    # [수정 2026-12-14] 작업 지시 54(T-122): 노드 종료 표시(_on_goal 이 봄)
+    m.stopping = threading.Event()
     m._arms = {'cook_arm_a': None, 'cook_arm_b': None}
     # 실제 cell_motions.yaml 과 같은 모양: 자세 단위(steps)는 arms 가 비고
     # steps 에 팔 이름이 있음

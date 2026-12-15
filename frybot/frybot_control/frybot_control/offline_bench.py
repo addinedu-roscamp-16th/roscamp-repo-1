@@ -2,7 +2,8 @@
 (no ROS, faster than real time) and prints one row per (scheduler, planner) pair for the same customer script.
 
     ros2 run frybot_control fleet_bench            # all combinations
-    ros2 run frybot_control fleet_bench --scenario rush --schedulers min_cost --planners sipp independent_astar
+    ros2 run frybot_control fleet_bench --scenario rush \\
+        --schedulers min_cost --planners sipp ccbs
 
 [수정 2026-11-18] W3: 모의 로봇을 mock_fleet.MockFleet 으로 바꾸고 비교 기능
 추가
@@ -20,8 +21,10 @@
                                  속도까지 바뀜). 계획 속도 = 값 x 배율
     --plan-guide-speed 0.05      관제의 손님 안내 속도(m/s). 기본 0.05
     --plan-speed-factor 1.0      계획 속도 배율. 기본 관제 기본값 0.9
-    --baseline "fifo_nearest independent_astar"
+    --baseline "fifo_nearest sipp"
                                  같은 씨앗끼리 짝지어 기준선과 비교
+                                 [수정 2026-12-15] 작업 지시 56: 예의
+                                 independent_astar(삭제)를 sipp 로 바꿈
     --check                      통과 기준 판정, 못 넘으면 종료 코드 1
                                  (전부 완료, 계획에 없는 정지 30초 0
                                  [W7: 의도된 대기는 빼고 셈],

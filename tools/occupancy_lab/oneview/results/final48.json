@@ -1,0 +1,290 @@
+[
+  {
+    "width": 9,
+    "turn": 0,
+    "expected": "AVAILABLE",
+    "status": "AVAILABLE"
+  },
+  {
+    "width": 9,
+    "turn": 0,
+    "expected": "OCCUPIED",
+    "status": "OCCUPIED"
+  },
+  {
+    "width": 9,
+    "turn": 1,
+    "expected": "AVAILABLE",
+    "status": "AVAILABLE"
+  },
+  {
+    "width": 9,
+    "turn": 1,
+    "expected": "OCCUPIED",
+    "status": "OCCUPIED"
+  },
+  {
+    "width": 9,
+    "turn": 2,
+    "expected": "AVAILABLE",
+    "status": "AVAILABLE"
+  },
+  {
+    "width": 9,
+    "turn": 2,
+    "expected": "OCCUPIED",
+    "status": "OCCUPIED"
+  },
+  {
+    "width": 9,
+    "turn": 3,
+    "expected": "AVAILABLE",
+    "status": "AVAILABLE"
+  },
+  {
+    "width": 9,
+    "turn": 3,
+    "expected": "OCCUPIED",
+    "status": "OCCUPIED"
+  },
+  {
+    "width": 14,
+    "turn": 0,
+    "expected": "AVAILABLE",
+    "status": "AVAILABLE"
+  },
+  {
+    "width": 14,
+    "turn": 0,
+    "expected": "OCCUPIED",
+    "status": "OCCUPIED"
+  },
+  {
+    "width": 14,
+    "turn": 1,
+    "expected": "AVAILABLE",
+    "status": "AVAILABLE"
+  },
+  {
+    "width": 14,
+    "turn": 1,
+    "expected": "OCCUPIED",
+    "status": "OCCUPIED"
+  },
+  {
+    "width": 14,
+    "turn": 2,
+    "expected": "AVAILABLE",
+    "status": "AVAILABLE"
+  },
+  {
+    "width": 14,
+    "turn": 2,
+    "expected": "OCCUPIED",
+    "status": "OCCUPIED"
+  },
+  {
+    "width": 14,
+    "turn": 3,
+    "expected": "AVAILABLE",
+    "status": "AVAILABLE"
+  },
+  {
+    "width": 14,
+    "turn": 3,
+    "expected": "OCCUPIED",
+    "status": "OCCUPIED"
+  },
+  {
+    "width": 20,
+    "turn": 0,
+    "expected": "AVAILABLE",
+    "status": "AVAILABLE"
+  },
+  {
+    "width": 20,
+    "turn": 0,
+    "expected": "OCCUPIED",
+    "status": "OCCUPIED"
+  },
+  {
+    "width": 20,
+    "turn": 1,
+    "expected": "AVAILABLE",
+    "status": "AVAILABLE"
+  },
+  {
+    "width": 20,
+    "turn": 1,
+    "expected": "OCCUPIED",
+    "status": "OCCUPIED"
+  },
+  {
+    "width": 20,
+    "turn": 2,
+    "expected": "AVAILABLE",
+    "status": "AVAILABLE"
+  },
+  {
+    "width": 20,
+    "turn": 2,
+    "expected": "OCCUPIED",
+    "status": "OCCUPIED"
+  },
+  {
+    "width": 20,
+    "turn": 3,
+    "expected": "AVAILABLE",
+    "status": "AVAILABLE"
+  },
+  {
+    "width": 20,
+    "turn": 3,
+    "expected": "OCCUPIED",
+    "status": "OCCUPIED"
+  },
+  {
+    "width": 25,
+    "turn": 0,
+    "expected": "AVAILABLE",
+    "status": "AVAILABLE"
+  },
+  {
+    "width": 25,
+    "turn": 0,
+    "expected": "OCCUPIED",
+    "status": "OCCUPIED"
+  },
+  {
+    "width": 25,
+    "turn": 1,
+    "expected": "AVAILABLE",
+    "status": "AVAILABLE"
+  },
+  {
+    "width": 25,
+    "turn": 1,
+    "expected": "OCCUPIED",
+    "status": "OCCUPIED"
+  },
+  {
+    "width": 25,
+    "turn": 2,
+    "expected": "AVAILABLE",
+    "status": "AVAILABLE"
+  },
+  {
+    "width": 25,
+    "turn": 2,
+    "expected": "OCCUPIED",
+    "status": "OCCUPIED"
+  },
+  {
+    "width": 25,
+    "turn": 3,
+    "expected": "AVAILABLE",
+    "status": "AVAILABLE"
+  },
+  {
+    "width": 25,
+    "turn": 3,
+    "expected": "OCCUPIED",
+    "status": "OCCUPIED"
+  },
+  {
+    "width": 30,
+    "turn": 0,
+    "expected": "AVAILABLE",
+    "status": "UNKNOWN"
+  },
+  {
+    "width": 30,
+    "turn": 0,
+    "expected": "OCCUPIED",
+    "status": "UNKNOWN"
+  },
+  {
+    "width": 30,
+    "turn": 1,
+    "expected": "AVAILABLE",
+    "status": "UNKNOWN"
+  },
+  {
+    "width": 30,
+    "turn": 1,
+    "expected": "OCCUPIED",
+    "status": "UNKNOWN"
+  },
+  {
+    "width": 30,
+    "turn": 2,
+    "expected": "AVAILABLE",
+    "status": "UNKNOWN"
+  },
+  {
+    "width": 30,
+    "turn": 2,
+    "expected": "OCCUPIED",
+    "status": "UNKNOWN"
+  },
+  {
+    "width": 30,
+    "turn": 3,
+    "expected": "AVAILABLE",
+    "status": "UNKNOWN"
+  },
+  {
+    "width": 30,
+    "turn": 3,
+    "expected": "OCCUPIED",
+    "status": "UNKNOWN"
+  },
+  {
+    "width": 40,
+    "turn": 0,
+    "expected": "AVAILABLE",
+    "status": "UNKNOWN"
+  },
+  {
+    "width": 40,
+    "turn": 0,
+    "expected": "OCCUPIED",
+    "status": "UNKNOWN"
+  },
+  {
+    "width": 40,
+    "turn": 1,
+    "expected": "AVAILABLE",
+    "status": "UNKNOWN"
+  },
+  {
+    "width": 40,
+    "turn": 1,
+    "expected": "OCCUPIED",
+    "status": "UNKNOWN"
+  },
+  {
+    "width": 40,
+    "turn": 2,
+    "expected": "AVAILABLE",
+    "status": "UNKNOWN"
+  },
+  {
+    "width": 40,
+    "turn": 2,
+    "expected": "OCCUPIED",
+    "status": "UNKNOWN"
+  },
+  {
+    "width": 40,
+    "turn": 3,
+    "expected": "AVAILABLE",
+    "status": "UNKNOWN"
+  },
+  {
+    "width": 40,
+    "turn": 3,
+    "expected": "OCCUPIED",
+    "status": "UNKNOWN"
+  }
+]

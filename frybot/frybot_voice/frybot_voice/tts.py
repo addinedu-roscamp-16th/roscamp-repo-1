@@ -58,7 +58,9 @@ class KoreanTTS:
             tmp = path + '.part'
             try:
                 _edge_tts_save(text, tmp)
-            except Exception:
+            # [수정 2026-12-15] 작업 지시 59(R09-13): edge-tts 는 선택
+            # 설치라 예외 종류를 정할 수 없음. 무엇이든 gTTS 로 넘어감
+            except Exception:  # noqa: BLE001
                 _import_gtts(self.venv)(text, lang=self.lang).save(tmp)  # fallback voice
             os.replace(tmp, path)  # never leave a half-written file in the cache
         return path

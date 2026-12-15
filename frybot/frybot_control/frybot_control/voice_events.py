@@ -1,0 +1,102 @@
+"""관제 이벤트를 음성·표정 안내(/voice_event)로 바꾸는 표.
+
+[수정 2026-12-15] 작업 지시 59: 신규. central_control_node 의 3줄 대응표를
+단계별 표로 넓히고 로봇 한 대 제한을 없앰. ROS 없이 시험할 수 있게 나눔.
+
+/voice_event(std_msgs/String)의 data 는 JSON 한 줄이다:
+    {"event": 안내 이름, "robot_id": 로봇('' = 매장 공통), "speak": 소리 여부}
+안내 이름은 frybot_voice/audio/phrases.tsv 의 이름이거나 idle(표정만 기본).
+"""
+import json
+
+# (임무 종류, 상태) -> (안내 이름, 소리 여부)
+TASK_VOICE = {
+    # 접수 때는 맡을 로봇이 없어, 배정되면 그 로봇의 표정만 바꿈(소리 없음)
+    ('GUIDE', 'ASSIGNED'): ('welcome', False),
+    ('GUIDE', 'AT_START'): ('guide_follow', True),
+    ('GUIDE', 'ARRIVED'): ('guide_arrive', True),
+    ('COOK', 'COOKING'): ('cooking_start', True),
+    ('COOK', 'READY'): ('cooking_done', True),
+    ('SERVE', 'SERVING'): ('serve_start', True),
+    ('SERVE', 'DELIVERED'): ('serve_arrive', True),
+    ('COLLECT', 'COLLECTED'): ('return_done', True),
+    # 관리자 이동(MOVE)은 끝난 자리에 남으므로 복귀 안내를 하지 않음
+    ('GUIDE', 'DONE'): ('go_home', True),
+    ('SERVE', 'DONE'): ('go_home', True),
+    ('COLLECT', 'DONE'): ('go_home', True),
+}
+# 임무 종류와 관계없는 상태. 풀린 뒤 로봇에 오류 표정·빨강이 남지 않게
+# RESUMED·CANCELED 는 기본 표정으로(소리 없음)
+STATE_VOICE = {
+    'SUSPENDED': ('error_stop', True),
+    'RESUMED': ('idle', False),
+    'CANCELED': ('idle', False),
+}
+# 같은 로봇에 같은 안내가 이 시간(초) 안에 이어지면 한 번만 냄
+REPEAT_SEC = 5.0
+
+
+def encode(event: str, robot_id: str = '', speak: bool = True) -> str:
+    """안내 하나를 /voice_event 의 data 문자열로 만든다.
+
+    Args:
+        event: 안내 이름.
+        robot_id: 어느 로봇의 일인지('' = 매장 공통).
+        speak: False 면 소리 없이 표정·LED 만.
+
+    Returns:
+        JSON 문자열.
+    """
+    return json.dumps({'event': event, 'robot_id': robot_id, 'speak': speak})
+
+
+class VoiceEvents:
+    """관제 이벤트에서 안내를 고르고 되풀이를 막는다."""
+
+    def __init__(self, repeat_sec: float = REPEAT_SEC):
+        """되풀이를 막을 시간(초)을 정한다."""
+        self._repeat_sec = repeat_sec
+        self._last: dict[str, tuple] = {}  # 로봇 -> (마지막 안내, 시각)
+
+    def from_task(self, task_type: str, state: str, robot_id: str,
+                  now: float) -> str | None:
+        """임무 이벤트(TaskEvent)의 안내.
+
+        Args:
+            task_type: GUIDE, SERVE, COLLECT, COOK, MOVE.
+            state: 임무 상태.
+            robot_id: 맡은 로봇(COOK 은 '').
+            now: 지금 시각(초, 뒤로 가지 않는 시계).
+
+        Returns:
+            /voice_event 에 낼 문자열. 낼 것이 없으면 None.
+        """
+        found = TASK_VOICE.get((task_type, state)) or STATE_VOICE.get(state)
+        if found is None:
+            return None
+        event, speak = found
+        if not robot_id and not speak:
+            return None  # 표정을 바꿀 로봇이 없음
+        return self._once(event, robot_id, speak, now)
+
+    def from_log(self, row: dict, now: float) -> str | None:
+        """관제 실행 로그(/frybot/event_log)의 안내: 배터리 낮음 복귀.
+
+        Args:
+            row: 로그 한 줄(event, robot_id, reason 등).
+            now: 지금 시각(초).
+
+        Returns:
+            /voice_event 에 낼 문자열. 낼 것이 없으면 None.
+        """
+        if (row.get('event') != 'RETURN_HOME'
+                or not str(row.get('reason', '')).startswith('low_battery')):
+            return None
+        return self._once('battery_low', row.get('robot_id', ''), True, now)
+
+    def _once(self, event, robot_id, speak, now):
+        last = self._last.get(robot_id)
+        if last and last[0] == event and now - last[1] < self._repeat_sec:
+            return None
+        self._last[robot_id] = (event, now)
+        return encode(event, robot_id, speak)

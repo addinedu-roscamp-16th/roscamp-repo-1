@@ -1,5 +1,6 @@
 # ROS <-> FryBot API bridge.
 # /voice_command (std_msgs/String, JSON from stt) -> POST {api}/voice/command -> /voice_event (reply sentence)
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -17,6 +18,16 @@ REPLIES = {  # API result -> what the robot says
 }
 
 
+# [수정 2026-12-15] 작업 지시 59(R09-13): JSON 이 아닌 응답 처리
+def _json_object(raw: bytes) -> dict:
+    """응답 본문을 dict 로 읽는다. JSON 객체가 아니면 detail 에 담는다."""
+    try:
+        body = json.loads(raw or b'{}')
+    except ValueError:
+        body = raw.decode(errors='replace')[:200]
+    return body if isinstance(body, dict) else {'detail': body}
+
+
 class ServerBridge(Node):
     def __init__(self):
         super().__init__('server_bridge')
@@ -32,14 +43,23 @@ class ServerBridge(Node):
                                      headers={'Content-Type': 'application/json'})
         try:
             with urllib.request.urlopen(req, timeout=2) as r:
-                return r.status, json.loads(r.read())
+                return r.status, _json_object(r.read())
         except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read() or b'{}')
-        except Exception as e:  # server down, timeout
+            return e.code, _json_object(e.read())
+        # [수정 2026-12-15] 작업 지시 59(R09-13): except Exception 을 좁힘
+        except (OSError, http.client.HTTPException) as e:  # 꺼짐, 시간 초과
             return None, {'detail': str(e)}
 
     def on_command(self, msg):
-        cmd = json.loads(msg.data)
+        # [수정 2026-12-15] 작업 지시 59(R09-13): JSON 객체가 아닌 입력은
+        # 경고만(전에는 콜백 예외로 노드가 죽음)
+        try:
+            cmd = json.loads(msg.data)
+        except ValueError:
+            cmd = None
+        if not isinstance(cmd, dict):
+            self.get_logger().warning(f'bad voice_command: {msg.data[:200]}')
+            return
         cmd.setdefault('table_id', self.table_id)
         status, body = self.post('/voice/command', cmd)
         self.get_logger().info(f'{cmd.get("intent")} -> {status} {body}')

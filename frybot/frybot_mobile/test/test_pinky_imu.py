@@ -1,0 +1,298 @@
+"""BNO055 해석·초기화와 pinky_imu 노드의 실패 처리(가짜 I2C)."""
+# [수정 2026-12-15] 작업 지시 60: 새 파일. 61: 깨진 값 거르기, 버린 비율
+import math
+import struct
+import sys
+
+import pytest
+import rclpy
+
+from frybot_mobile import bno055
+from frybot_mobile import pinky_imu
+
+NO_REPLY = OSError(121, 'Remote I/O error')
+
+
+def _frame(acc=(0, 0, 981), gyro=(0, 0, 0), quat=(16384, 0, 0, 0)) -> bytes:
+    """원본 배치의 32바이트. 쓰지 않는 지자기·오일러는 눈에 띄는 값."""
+    return struct.pack('<16h', *acc, 111, 222, 333, *gyro, 444, 555, 666,
+                       *quat)
+
+
+class _Clock:
+    """sleep 한 만큼만 가는 시계."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _Bus:
+    """BNO055 대역. 리셋 중 무응답과 늦은 융합 시작을 흉내 낸다."""
+
+    def __init__(self, chip=bno055.CHIP_ID, reset_failures=0,
+                 mode_writes_needed=1) -> None:
+        self.chip = chip
+        self.reset_failures = reset_failures
+        self.mode_writes_needed = mode_writes_needed
+        self.writes = []
+        self.data = _frame()
+        self.closed = False
+
+    def read_byte_data(self, address, register):
+        assert address == bno055.ADDRESS
+        if register == bno055.REG_CHIP_ID:
+            # 리셋(첫 쓰기) 뒤에만 무응답
+            if self.writes and self.reset_failures > 0:
+                self.reset_failures -= 1
+                raise NO_REPLY
+            return self.chip
+        # 상태 레지스터(0x39, 0x3A)는 읽지 않아야 함
+        assert register == bno055.REG_OPR_MODE
+        done = self.writes.count((0x3D, 0x08)) >= self.mode_writes_needed
+        return 0x88 if done else 0x80  # 맨 위 비트가 깨져도 모드는 맞음
+
+    def write_byte_data(self, address, register, value):
+        self.writes.append((register, value))
+
+    def read_i2c_block_data(self, address, register, length):
+        assert (register, length) == (0x08, 32)
+        if isinstance(self.data, Exception):
+            raise self.data
+        return list(self.data)
+
+    def close(self):
+        self.closed = True
+
+
+def test_decode_units_and_layout():
+    """가속도 /100, 각속도 /16 deg/s -> rad/s, 쿼터니언 w 먼저."""
+    sample = bno055.decode(_frame(acc=(100, -200, 981), gyro=(16, -32, 1440),
+                                  quat=(0, 0, 0, -16384)))
+    assert sample.acceleration == pytest.approx((1.0, -2.0, 9.81))
+    assert sample.angular_velocity == pytest.approx(
+        (math.radians(1), math.radians(-2), math.pi / 2))
+    assert sample.orientation == pytest.approx((0.0, 0.0, -1.0, 0.0))
+
+
+def test_decode_little_endian_bytes():
+    """바이트를 직접 놓아도 같은 값(하위 바이트 먼저)."""
+    data = bytearray(32)
+    data[0:2] = b'\x9c\xff'  # -100 -> -1.0 m/s^2
+    data[16:18] = b'\x10\x00'  # 16 -> 1 deg/s
+    data[24:26] = b'\x00\x40'  # 16384 -> w 1.0
+    sample = bno055.decode(bytes(data))
+    assert sample.acceleration[0] == pytest.approx(-1.0)
+    assert sample.angular_velocity[2] == pytest.approx(math.radians(1))
+    assert sample.orientation == (0.0, 0.0, 0.0, 1.0)
+
+
+@pytest.mark.parametrize('data', [b'', bytes(31), bytes(32), b'\xff' * 32])
+def test_decode_rejects_bad_data(data):
+    """길이가 다르거나 모두 0·0xFF 인 값은 받지 않는다."""
+    with pytest.raises(ValueError):
+        bno055.decode(data)
+
+
+def test_initialize_order():
+    """리셋 -> 일반 전원 -> IMU 모드 순서로 쓴다."""
+    bus, clock = _Bus(), _Clock()
+    bno055.initialize(bus, sleep=clock.sleep, clock=clock)
+    assert bus.writes == [(0x3F, 0x20), (0x3E, 0x00), (0x3D, 0x08)]
+    assert clock.now == pytest.approx(0.65 + 0.5 + 0.1 * 2)
+
+
+def test_initialize_survives_reset_and_rewrites_mode():
+    """리셋 중 무응답을 견디고, 융합이 돌 때까지 모드를 다시 쓴다."""
+    bus, clock = _Bus(reset_failures=3, mode_writes_needed=3), _Clock()
+    bno055.initialize(bus, sleep=clock.sleep, clock=clock)
+    assert bus.writes.count((0x3D, 0x08)) == 3
+
+
+@pytest.mark.parametrize('kwargs', [
+    {'reset_failures': 10**6}, {'mode_writes_needed': 10**6}])
+def test_initialize_times_out(kwargs):
+    """준비되지 않으면 한도에서 멈춘다(원본은 끝없이 기다림)."""
+    clock = _Clock()
+    with pytest.raises(bno055.Bno055Error):
+        bno055.initialize(_Bus(**kwargs), timeout=5.0, sleep=clock.sleep,
+                          clock=clock)
+    assert 5.0 <= clock.now < 5.3
+
+
+def test_initialize_rejects_other_chip():
+    """칩 ID 가 다르면 아무것도 쓰지 않는다."""
+    bus = _Bus(chip=0x00)
+    with pytest.raises(bno055.Bno055Error):
+        bno055.initialize(bus)
+    assert bus.writes == []
+
+
+@pytest.mark.parametrize('kwargs, reason', [
+    ({'quat': (16384, 0, 0, 1 << 13)}, 'quaternion'),
+    ({'quat': (16384 - 256, 0, 0, 0)}, 'quaternion'),
+    ({'acc': (0, 0, 981 - 32768)}, 'range'),
+    ({'gyro': (0, 0, 10 - 32768)}, 'range'),
+    ({'gyro': (0, 0, 16 * 300)}, 'range')])
+def test_decode_rejects_broken_bits(kwargs, reason):
+    """비트가 깨져 한도를 넘은 값은 이유와 함께 버린다."""
+    with pytest.raises(bno055.BadDataError) as caught:
+        bno055.decode(_frame(**kwargs))
+    assert caught.value.reason == reason
+
+
+def _passed(frames) -> list[int]:
+    """JumpFilter 를 지난 프레임의 번호."""
+    jump_filter = bno055.JumpFilter()
+    kept = []
+    for i, frame in enumerate(frames):
+        try:
+            jump_filter.check(bno055.decode(frame))
+            kept.append(i)
+        except bno055.BadDataError as error:
+            assert error.reason == 'jump'
+    return kept
+
+
+@pytest.mark.parametrize('spike', [
+    {'acc': (0, 0, 981 + 1024)}, {'gyro': (0, 0, 16 * 64)},
+    {'quat': (15137, 0, 0, 6270)}])
+def test_jump_filter_drops_one_spike(spike):
+    """한 번 튄 값만 버리고, 첫 값은 다음 값이 맞을 때까지 미룬다."""
+    good = _frame()
+    assert _passed([good, good, _frame(**spike), good, good]) == [1, 3, 4]
+
+
+def test_jump_filter_accepts_real_motion():
+    """크게 바뀐 값이 이어지면 실제 움직임이므로 두 번째부터 받는다."""
+    good, fast = _frame(), _frame(gyro=(0, 0, 16 * 60))
+    assert _passed([good, good, fast, fast, fast]) == [1, 3, 4]
+
+
+def test_jump_filter_keeps_small_errors():
+    """한도보다 작은 깨짐(하위 바이트 맨 위 비트)은 거르지 못한다."""
+    good = _frame()
+    assert _passed([good, good, _frame(gyro=(0, 0, 128)), good]) == [1, 2, 3]
+
+
+def test_initialize_waits_for_valid_data():
+    """모드가 맞아도 값이 모두 0 이면 준비되지 않은 것으로 본다."""
+    bus, clock = _Bus(), _Clock()
+    bus.data = bytes(32)
+    with pytest.raises(bno055.Bno055Error, match='fusion'):
+        bno055.initialize(bus, sleep=clock.sleep, clock=clock)
+
+
+@pytest.fixture(name='make_node')
+def _make_node(monkeypatch):
+    """이 PC 안에서만 보이는 노드를 만들고 발행 메시지를 모은다."""
+    monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
+    monkeypatch.setattr(pinky_imu.time, 'sleep', lambda s: None)
+    rclpy.init(domain_id=99)
+    nodes = []
+
+    def make(open_bus):
+        node = pinky_imu.PinkyImu(open_bus)
+        node.sent = []
+        monkeypatch.setattr(node._publisher, 'publish', node.sent.append)
+        nodes.append(node)
+        return node
+
+    yield make
+    for node in nodes:
+        node.destroy_node()
+    rclpy.try_shutdown()
+
+
+def test_node_publishes(make_node):
+    """첫 주기에 연결하고 다음 주기부터 발행한다."""
+    bus = _Bus()
+    opened = []
+    node = make_node(lambda number: opened.append(number) or bus)
+    node.tick()
+    node.tick()
+    node.tick()
+    assert opened == [0]
+    assert len(node.sent) == 1
+    assert node.sent[0].header.frame_id == 'imu_link'
+    assert node.sent[0].linear_acceleration.z == pytest.approx(9.81)
+    assert node.sent[0].orientation.w == 1.0
+
+
+def test_node_waits_before_retry(make_node, monkeypatch):
+    """버스를 못 열면 죽지 않고 RETRY_SEC 뒤에만 다시 연다."""
+    now = [100.0]
+    monkeypatch.setattr(pinky_imu.time, 'monotonic', lambda: now[0])
+    tries = []
+
+    def fail(number):
+        tries.append(number)
+        raise FileNotFoundError(2, 'No such file')
+
+    node = make_node(fail)
+    node.tick()
+    node.tick()
+    assert len(tries) == 1
+    now[0] += pinky_imu.RETRY_SEC
+    node.tick()
+    assert len(tries) == 2
+    assert node.sent == []
+
+
+@pytest.mark.parametrize('bad', [NO_REPLY, bytes(32)])
+def test_node_reinitializes_after_lost_reads(make_node, bad):
+    """한 번 실패는 건너뛰고, 1초 이어지면 다시 초기화한다."""
+    buses = []
+
+    def open_bus(_number):
+        buses.append(_Bus())
+        return buses[-1]
+
+    node = make_node(open_bus)
+    node.tick()
+    node.tick()
+    good, buses[0].data = buses[0].data, bad
+    node.tick()
+    buses[0].data = good
+    node.tick()
+    assert len(node.sent) == 1 and not buses[0].closed
+    buses[0].data = bad
+    for _ in range(int(pinky_imu.RATE_DEFAULT * pinky_imu.LOST_SEC)):
+        node.tick()
+    assert buses[0].closed
+    for _ in range(3):
+        node.tick()
+    assert len(buses) == 2 and len(node.sent) == 2
+
+
+def test_node_reports_drop_ratio(make_node, monkeypatch):
+    """REPORT_SEC 마다 버린 비율과 이유를 남기고 다시 센다."""
+    now = [100.0]
+    monkeypatch.setattr(pinky_imu.time, 'monotonic', lambda: now[0])
+    bus = _Bus()
+    node = make_node(lambda number: bus)
+    logs = []
+    node.tick()
+    monkeypatch.setattr(node.get_logger(), 'info', logs.append)
+    good = bus.data
+    for data in (good, good, good, NO_REPLY, bytes(32), good, good):
+        bus.data = data
+        node.tick()
+    assert logs == []
+    now[0] += pinky_imu.REPORT_SEC
+    node.tick()
+    assert len(logs) == 1 and 'dropped 3/8 reads (37.5 %)' in logs[0]
+    assert all(word in logs[0] for word in ('i2c 1', 'quaternion 1', 'jump 1'))
+
+
+def test_main_without_smbus2(monkeypatch):
+    """smbus2 가 없으면 예외 없이 끝난다."""
+    monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
+    monkeypatch.setitem(sys.modules, 'smbus2', None)
+    pinky_imu.main([])
+    assert not rclpy.ok()

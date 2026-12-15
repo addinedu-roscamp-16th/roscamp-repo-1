@@ -1,10 +1,4 @@
-"""Trial tabs for the alternative occupancy methods.
-
-Everything here is read-only towards the RGB baseline: it shares the seat outlines,
-the confirmation times and the anchor check, and keeps its own references,
-settings, states and timers. Its results are never part of /api/monitor, so the
-Live Monitor and occupancy_sender.py only ever see the RGB baseline.
-"""
+"""Lab calibration, recording and live judgement using shared seat references."""
 import base64
 import json
 import shutil
@@ -22,8 +16,8 @@ from pydantic import BaseModel, Field
 import algorithms
 from camera_dashboard import NUMBERED_SEAT, table_status
 
-INTERVAL = 0.33          # seconds between live computations of one method
-STALE_AFTER = 2.0        # a longer pause restarts that method's timers
+INTERVAL = 0.33          # seconds between Lab preview updates
+STALE_AFTER = 2.0        # a longer pause restarts the preview timers
 RECORD_INTERVAL = 0.2    # 5 frames per second
 MAX_RECORD_SECONDS = 600
 CONDITIONS = ("조명 변화", "국소 그림자", "작은 물체", "비슷한 색 물체", "정지한 점유물",
@@ -36,7 +30,7 @@ class Thresholds(BaseModel, extra="forbid"):
     occupied_min: float = Field(gt=0, le=100, allow_inf_nan=False)
 
 
-class VariantSettings(BaseModel, extra="forbid"):
+class LabSettings(BaseModel, extra="forbid"):
     resolution: Literal["64", "128", "original"] = "128"
     anchors: bool = True
     brightness_weight: float = Field(default=0.2, ge=0, le=1, allow_inf_nan=False)
@@ -53,16 +47,12 @@ class RecordingStart(BaseModel, extra="forbid"):
     occupied: list[int] = []
 
 
-def default_settings(variant):
-    return VariantSettings(common=Thresholds(cell_threshold=algorithms.CELL_THRESHOLDS[variant],
-                                             empty_max=5, occupied_min=15))
-
-
 def load_settings(directory):
     path = Path(directory) / "settings.json"
     saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    return {v: VariantSettings.model_validate(saved[v]) if v in saved else default_settings(v)
-            for v in algorithms.VARIANTS}
+    if "lab" in saved:
+        return LabSettings.model_validate(saved["lab"])
+    return LabSettings(common=Thresholds(cell_threshold=0.05, empty_max=5, occupied_min=15))
 
 
 def seat_mask(seat):
@@ -234,32 +224,26 @@ class CompareSession:
         self.settings = None
         self.reset()
 
-    def reset(self, variant=None):
-        if variant is None:
-            self.states, self.matchers = {}, {}
-        else:
-            self.states.pop(variant, None)
-            self.matchers = {key: value for key, value in self.matchers.items() if key[0] != variant}
+    def reset(self):
+        self.state = None
+        self.matchers = {}
 
-    def config(self, variant):
-        if variant not in algorithms.VARIANTS:
-            raise HTTPException(404, "없는 판정 방식입니다.")
+    def config(self):
         if self.settings is None:
             self.settings = load_settings(self.directory)
-        return self.settings[variant]
+        return self.settings
 
-    def save_settings(self, variant, settings):
+    def save_settings(self, settings):
         for thresholds in (settings.common, *settings.seats.values()):
             if thresholds.empty_max >= thresholds.occupied_min:
                 raise HTTPException(422, "빈자리 최대 면적은 점유 최소 면적보다 작아야 합니다.")
         with self.lock:
-            self.config(variant)
-            self.settings[variant] = settings
             self.directory.mkdir(parents=True, exist_ok=True)
             temp = self.directory / "settings.tmp"
-            temp.write_text(json.dumps({k: v.model_dump() for k, v in self.settings.items()}, indent=2), encoding="utf-8")
+            temp.write_text(json.dumps({"lab": settings.model_dump()}, indent=2), encoding="utf-8")
             temp.replace(self.directory / "settings.json")
-            self.reset(variant)
+            self.settings = settings
+            self.reset()
 
     def capture_reference(self, seat_id=None):
         with self.monitor.lock:
@@ -271,8 +255,8 @@ class CompareSession:
             self.reset()
         return len(seats)
 
-    def evaluate(self, variant, settings, seats, frame, now):
-        previous = self.states.get(variant)
+    def evaluate(self, settings, seats, frame, now):
+        previous = self.state
         if previous is None or now - previous["time"] > STALE_AFTER:
             previous = dict(time=now, judges={}, results={}, ms=0.0)
         elif now - previous["time"] < INTERVAL:
@@ -286,11 +270,11 @@ class CompareSession:
                 results[seat.number] = dict(status="UNCALIBRATED", reason=None)
                 continue
             begin = time.perf_counter()
-            key = (variant, seat.number, settings.resolution, seat.rect, seat.polygon)
+            key = (seat.number, settings.resolution, seat.rect, seat.polygon)
             try:
                 matcher = self.matchers.get(key)
                 if matcher is None:
-                    matcher = self.matchers[key] = algorithms.Matcher(variant, reference, seat_mask(seat), settings.resolution)
+                    matcher = self.matchers[key] = algorithms.Matcher(reference, seat_mask(seat), settings.resolution)
                 thresholds = settings.thresholds(seat.number)
                 measured = matcher.compare(seat_crop(seat, frame), thresholds.cell_threshold, settings.brightness_weight)
             except ValueError as error:
@@ -302,23 +286,23 @@ class CompareSession:
             judge = judges.setdefault(seat.number, Judge())
             status = judge.update(match, reason, now, self.monitor.enter_seconds, self.monitor.leave_seconds)
             results[seat.number] = dict(status=status, reason=reason, score=measured["score"], mean=measured["mean"],
-                                        whole_correlation=measured["whole_correlation"], anchor_changed=hit,
+                                        anchor_changed=hit,
                                         changed=measured["changed"], ms=(time.perf_counter() - begin) * 1000)
         state = dict(time=now, judges=judges, results=results, ms=(time.perf_counter() - started) * 1000)
-        self.states[variant] = state
+        self.state = state
         return state
 
-    def view(self, variant):
+    def view(self):
         with self.monitor.lock:
             live = self.monitor.live(time.monotonic())
             frame, now = self.monitor.frame, self.monitor.last_frame_at
             seats = sorted(self.monitor.seats.values(), key=lambda seat: seat.number)
         with self.lock:
-            settings = self.config(variant)
+            settings = self.config()
             if live:
-                state = self.evaluate(variant, settings, seats, frame, now)
+                state = self.evaluate(settings, seats, frame, now)
             else:
-                self.reset(variant)
+                self.reset()
                 state = dict(results={}, ms=0.0)
             items, image, preview = [], None, None
             if live:
@@ -346,7 +330,7 @@ class CompareSession:
             ok, jpeg = cv2.imencode(".jpg", cv2.resize(preview, (width, height), interpolation=cv2.INTER_AREA),
                                     [cv2.IMWRITE_JPEG_QUALITY, 78])
             image = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii") if ok else None
-        return dict(live=live, size=self.monitor.size, variant=variant, image=image, seats=items,
+        return dict(live=live, size=self.monitor.size, variant="lab", image=image, seats=items,
                     tables=[dict(id=number, seat_ids=[i["id"] for i in members],
                                  status=table_status([i["status"] for i in members]))
                             for number, members in sorted(tables.items())],
@@ -363,8 +347,8 @@ class LiveLab:
     baseline keeps judging that seat. Timers stay in Seat.observe.
     """
 
-    def __init__(self, session, variant="lab"):
-        self.session, self.variant = session, variant
+    def __init__(self, session):
+        self.session = session
         self.references = {}   # seat number -> (file stamp, rect, polygon), reference crop
         self.matchers = {}
 
@@ -384,13 +368,13 @@ class LiveLab:
         reference = self.reference(seat)
         if reference is None:
             return None
-        settings = self.session.config(self.variant)
+        settings = self.session.config()
         thresholds = settings.thresholds(seat.number)
         key = (seat.number, settings.resolution)
         try:
             matcher = self.matchers.get(key)
             if matcher is None:
-                matcher = self.matchers[key] = algorithms.Matcher(self.variant, reference, seat_mask(seat), settings.resolution)
+                matcher = self.matchers[key] = algorithms.Matcher(reference, seat_mask(seat), settings.resolution)
             score = matcher.compare(seat_crop(seat, frame), thresholds.cell_threshold, settings.brightness_weight)["score"]
         except ValueError:
             return dict(match="UNKNOWN", reason="UNCOMPUTABLE", score=None, thresholds=thresholds)

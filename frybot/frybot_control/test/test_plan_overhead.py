@@ -17,7 +17,6 @@ os.environ['FRYBOT_MAP_ID'] = ''           # 가상 매장 도면(proto)
 from frybot_control.layout import Graph  # noqa: E402
 from frybot_control.planners.base import PlanRequest  # noqa: E402
 from frybot_control.planners.base import ReservationTable  # noqa: E402
-from frybot_control.planners.independent_astar import IndependentAStarPlanner  # noqa: E402
 from frybot_control.planners.sipp import SippPlanner  # noqa: E402
 
 SPEED = 0.135  # 계획 속도(m/s), 실기기 보정값
@@ -73,12 +72,8 @@ def test_sipp_total_includes_overhead(graph):
 # test_cooperative_astar_segment_times 삭제
 
 
-def test_independent_astar_has_no_times(graph):
-    """기준선은 시각을 계획하지 않음(지연을 쓰지 않음): 시각 0, 같은 경로."""
-    base = _plan(IndependentAStarPlanner(), graph, 0.0)
-    slow = _plan(IndependentAStarPlanner(), graph, OVERHEAD)
-    assert [s.node for s in base] == [s.node for s in slow]
-    assert all(s.arrive == 0.0 and s.depart == 0.0 for s in slow)
+# [수정 2026-12-15] 작업 지시 56: independent_astar 플래너를 지워
+# test_independent_astar_has_no_times 와 그 import 삭제
 
 
 def test_segment_time():

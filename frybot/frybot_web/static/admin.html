@@ -362,6 +362,9 @@ function taskTarget(t) {
 function batteryText(r, detail) {
   const raw = r.battery_raw, j = Math.round(r.battery);
   let s = j + '%' + (r.charging ? ' ⚡' : '');
+  // [수정 2026-12-14] 작업 지시 52(T-120): 관제 판단 충전 중이면 고정 표시
+  if (detail && r.charge_judged) return '충전 중 (판단값 ' + j + '% 고정, 원값 ' + Math.round(raw) + '%)';
+  if (detail && r.battery_frozen) s += ' · 충전 직후 고정';
   if (detail && raw != null && Math.round(raw) !== j) s += ' (순간 ' + Math.round(raw) + '%)';
   if (r.battery_low) s += ' · 배터리 낮음 (' + ((lastState.fms || {}).battery_resume || 30) + '% 이상에서 해제)';
   return s;
@@ -440,7 +443,9 @@ function buildAlarms(S) {
     else if (r.state === 'PAUSED') add('PAUSED', 'pa', 'warn', 'PAUSED', '일시 중단 상태 — 재개 명령 필요');
     else if (r.error) add('ERROR', 'err', 'error', r.error, '로봇 오류 보고: ' + r.error);
     if (r.online && r.off_node) add('OFF_NODE', 'on', 'warn', 'OFF_NODE', '주행 노드에서 벗어나 있음 — 다음 이동 때 가까운 노드로 복귀');
-    if (r.online && r.battery < 20 && !r.charging) add('LOW_BATTERY', 'bat', 'warn', 'LOW_BATTERY', '배터리 ' + r.battery + '%');
+    // [수정 2026-12-14] 작업 지시 50(T-119): 배터리 위험 오류(아래 줄과 같은
+    // 조건)가 뜨는 동안은 20 % 경고를 숨김. 같은 로봇에 두 줄이 같이 떴음
+    if (r.online && r.battery < 20 && !r.charging && !since.CRITICAL_BATTERY) add('LOW_BATTERY', 'bat', 'warn', 'LOW_BATTERY', '배터리 ' + r.battery + '%');
     // [수정 2026-11-27] T-66: 배터리 위험 알람(관제가 fault_since 에 남긴 때만)
     if (r.online && since.CRITICAL_BATTERY) add('CRITICAL_BATTERY', 'cbat', 'error', 'CRITICAL_BATTERY', '배터리 ' + r.battery + '% — 위험, 충전 필요');
     // [수정 2026-12-01] T-69 보완: 홈 복귀 포기(관제가 fault_since 에 남긴 때만).
@@ -449,6 +454,9 @@ function buildAlarms(S) {
     // [수정 2026-12-11] 작업 지시 48 A(T-111): 정지가 풀린 뒤에도 로봇이 정지
     // 결과(E_STOP)만 20초 넘게 돌려줌. 관제는 다시 계획하지 않음
     if (since.ESTOP_STUCK) add('ESTOP_STUCK', 'esk', 'error', 'ESTOP_STUCK', '정지 상태에서 풀리지 않음 — 로봇의 정지·관제 연결 확인 뒤 재시도');
+    // [수정 2026-12-14] 작업 지시 53(T-121): 우회 한도 뒤에도 길이 막힘(관제가
+    // 20초마다 다시 시도, 도착하면 풀림). 임무는 보류하지 않음
+    if (r.path_blocked != null) add('PATH_BLOCKED', 'pblk', 'error', 'PATH_BLOCKED', '로봇이 움직이지 못함: 길 막힘 (' + Math.round(r.path_blocked) + '초째, ' + esc(r.heading || r.node) + ' 부근) — 길을 치우면 스스로 출발, 재시도로 바로 다시');
     // [수정 2026-11-17] UR-17, 19: 부착 로봇팔이 보고한 오류
     if (r.arm && r.arm.error && !r.arm.offline) add('ARM_ERROR', 'sarm', 'error', r.arm.error, '부착 로봇팔 오류 보고: ' + r.arm.error);
     // [수정 2026-12-11] 작업 지시 47 D(T-110): 부착 로봇팔 연결 안 됨·두절(로봇이
@@ -480,8 +488,9 @@ function renderMonitor(S) {
   const arms = ARMS.map(arm => armInfo(F, arm));
   const tables = R.tables || [], amrTasks = tasks.filter(t => t.type !== 'COOK');
   const cell = (cat) => '<span class="c"><i style="color:' + CAT[cat].map + '">●</i>' + CAT[cat].ko + ' ' + (count[cat] || 0) + '</span>';
+  // [수정 2026-12-14] 작업 지시 53(T-121): 길 막힘 집계(있을 때만)
   $id('summary').innerHTML =
-    '<div class="grp"><b>AMR ' + robots.length + '대</b>' + ['guide', 'serve', 'work', 'ret', 'idle', 'charge', 'hold', 'error', 'late'].map(cell).join('') + '</div>' +
+    '<div class="grp"><b>AMR ' + robots.length + '대</b>' + ['guide', 'serve', 'work', 'ret', 'idle', 'charge', 'hold', 'error', 'late'].concat(count.blocked ? ['blocked'] : []).map(cell).join('') + '</div>' +
     '<div class="grp"><b>로봇팔 ' + arms.length + '대</b><span class="c"><i style="color:#2DD4BF">●</i>조리 ' + arms.filter(a => a.busy).length +
     // [수정 2026-12-11] 작업 지시 45 B-16(T-104): 연결 안 된 팔은 대기로 세지 않음
     '</span><span class="c"><i>●</i>대기 ' + arms.filter(a => !a.busy && !a.offline).length + '</span>' +
@@ -590,7 +599,9 @@ function renderDetail(S, robots, arms, tasks) {
     '<div><dt>남은 거리 · 배터리</dt><dd>' + (r.route && r.route.length && r.remaining != null ? r.remaining.toFixed(2) + ' m' : '—') + ' · ' + esc(batteryText(r, true)) + '</dd></div>' +
     // [수정 2026-11-20] T-53: 누적 주행 거리(snapshot dist, 관제가 받은 위치 보고의 합)
     '<div><dt>누적 주행 거리</dt><dd>' + (r.dist || 0).toFixed(2) + ' m</dd></div>' +
-    '<div><dt>현재 노드</dt><dd>' + esc(r.heading ? r.node + ' → ' + r.heading : r.node) + '</dd></div>' +
+    '<div><dt>현재 노드</dt><dd>' + esc(r.heading ? r.node + ' → ' + r.heading : r.node) +
+      // [수정 2026-12-14] 작업 지시 53(T-121): 길 막힘 표시
+      (r.path_blocked != null ? ' · <b class="danger">길 막힘 ' + Math.round(r.path_blocked) + '초째</b>' : '') + '</dd></div>' +
     '<div><dt>기기 상태</dt><dd>' + esc(r.device ? r.device.code + ' ' + r.device.ko : '—') +
     (r.device && r.device.error_code !== 'ERR_000' ? ' · ' + esc(r.device.error_code) : '') + '</dd></div>' +
     // [수정 2026-11-17] UR-17: 부착 로봇팔의 작업·오류 상태
@@ -611,6 +622,8 @@ function renderDetail(S, robots, arms, tasks) {
       : '<div class="mute small">' + (r.state === 'RETURNING' ? '복귀 중' : '진행 중인 임무 없음') + '</div>') +
     '<div class="btnrow" style="margin-top:16px">' +
     (t && t.state === 'SUSPENDED' ? cmdBtn('재시도', 'RETRY_TASK', t.id) + cmdBtn('재할당', 'REASSIGN', t.id) : '') +
+    // [수정 2026-12-14] 작업 지시 53(T-121): 길 막힘 중 바로 재시도
+    (t && t.state === 'IN_PROGRESS' && r.path_blocked != null ? cmdBtn('재시도', 'RETRY_TASK', t.id) : '') +
     // [수정 2026-11-17] 홈 복귀 버튼(연결되고 비상 정지가 아닐 때)
     // [수정 2026-11-17] UR-18: 일시 중단 / 재개
     (r.online && r.state !== 'E_STOP' && r.state !== 'PAUSED' ? cmdBtn('홈 복귀', 'GO_HOME', r.id, 'admin') +
@@ -777,7 +790,9 @@ const HIST = {
   order: {prefix: 'ORDER,COOK_,DONENESS,DELIVERED,EVT_COOKING,EVT_READY,EVT_LOADED,EVT_SERVING,EVT_DELIVERED'},
   task: {prefix: 'TASK_,EVT_ASSIGNED,EVT_DONE,HOME'}, traffic: {prefix: 'ZONE_,PLAN,YIELD,REPLAN,RETREAT'},
   // [수정 2026-12-05] 작업 지시 31 R05-04: 전체 정지 중 거절한 명령(CMD_REJECT)
-  fail: {prefix: 'TASK_SUSPEND,PLAN_FAIL,EVT_SUSPENDED,EVT_CANCELED,ESTOP,PAUSE,CHECKIN_REJECT,ROUTE_RETRY,REJOIN,CMD_REJECT'}, all: {}};
+  // [수정 2026-12-14] 작업 지시 53(T-121): 막힌 길 기록(BLOCK_WAIT·BLOCK_RETRY·
+  // BLOCK_CLEAR, PATH_BLOCKED)도 '실패'에
+  fail: {prefix: 'TASK_SUSPEND,PLAN_FAIL,EVT_SUSPENDED,EVT_CANCELED,ESTOP,PAUSE,CHECKIN_REJECT,ROUTE_RETRY,REJOIN,CMD_REJECT,BLOCK_,PATH_BLOCKED'}, all: {}};
 // 운영 이력 조회(최근 300건). 기간을 주면 다른 실행 기록도 함께 찾음
 async function loadHistory() {
   const q = HIST[$id('histKind').value] || {}, info = $id('histInfo');
