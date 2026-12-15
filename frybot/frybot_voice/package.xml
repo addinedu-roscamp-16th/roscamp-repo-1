@@ -9,5 +9,9 @@
   <exec_depend>rclpy</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
+  <!-- [수정 2026-12-15] 작업 지시 59(R09-13): 런치 의존성. pinky_interfaces 는
+       없어도 돌아가게 되어 있어 적지 않음 -->
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
   <export><build_type>ament_python</build_type></export>
 </package>

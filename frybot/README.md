@@ -10,7 +10,7 @@ AMR(Pinky) 여러 대가 손님 안내·서빙·식기 회수를 나눠 맡고, 
 src/frybot/frybot_interfaces/    msg·srv·action (인터페이스 원본)
 src/frybot/frybot_control/       관제 PC: central_control, task_manager(fleet_core), 스케줄러·플래너, 지도(maps/)
 src/frybot/frybot_web/           관제 PC: web_service (HTTP ↔ ROS 2), 관리자·접수·테이블 화면
-src/frybot/frybot_mobile/        Pinky Pi: mobile_controller, pinky_driver, pinky_battery, Nav2 설정, 아루코 도킹
+src/frybot/frybot_mobile/        Pinky Pi: mobile_controller, pinky_driver, pinky_battery, pinky_imu, Nav2 설정, 아루코 도킹
 src/frybot/frybot_arm/           조리 팔: master_controller, arm_controller(대역), camera_streamer
 src/frybot/frybot_sim/           시험: AI 서버 대역, 매장·손님, 시나리오, Gazebo 월드
 src/frybot/frybot_ai/            AI 서버(실제 추론): guest_tracker — Pinky 카메라에서 YOLO로 손님 추적, GUEST_TRACK 전송(2026-11-24)
@@ -26,11 +26,11 @@ src/frybot/frybot_description/   로봇 모델 (Pinky Pro, JetCobot 280의 URDF�
 | Central Control, DB | `frybot_control` | `central_control` (식당 상태 State Diagram v4, 실행 로그) |
 | Task Manager | `frybot_control` | `task_manager` (임무 배정, 경로 계획, 통행 허가, 조리 셀 조율) |
 | Web Service | `frybot_web` | `web_service` (상태를 갖지 않음) |
-| FrybotMobile Controller, FrybotNavigator, FrybotMobile Arm Controller, Camera Streamer | `frybot_mobile` | `mobile_controller`, Nav2, `pinky_driver`, `pinky_battery`, `aruco_dock_detector` |
+| FrybotMobile Controller, FrybotNavigator, FrybotMobile Arm Controller, Camera Streamer | `frybot_mobile` | `mobile_controller`, Nav2, `pinky_driver`, `pinky_battery`, `pinky_imu`(2026-12-15), `aruco_dock_detector` |
 | FrybotArm Master Controller, FrybotArm Controller, Camera Streamer | `frybot_arm` | `master_controller`, `arm_controller` ×2 |
 | AI Server (대역) | `frybot_sim` | `ai_server` |
 | AI Server (손님 추적, 2026-11-24) | `frybot_ai` | `guest_tracker` (ROS 없음, 가상 환경 `~/venv/yolo`의 Python으로 실행) |
-| 음성 안내 (2026-12-09) | `frybot_voice` | `voice_player`, 선택: `arrival_monitor`, `server_bridge` |
+| 음성 안내 (2026-12-09) | `frybot_voice` | `voice_player`, 선택: `arrival_monitor`, `server_bridge`. 로봇: `robot_expression`(2026-12-15) |
 
 - `frybot_mobile`은 시뮬과 실제 Pinky에서 같은 코드를 씁니다.
 - 조리 팔은 구동 방식이 정해지지 않아 `arm_controller`가 대역입니다(관절 애니메이션, 가상 튀김기). 단독 실행: `ros2 launch frybot_arm cooking.launch.py`
@@ -99,7 +99,8 @@ flowchart TB
   보고 배터리는 전압 기반이라 주행 부하에서 낮게 읽히고 22~25 % 사이를 오르내릴 수 있어 25 % 에 해제 기준을 둡니다. 실기기 확인 필요. 경량 시뮬 v06 은 홈에서 충전하지 않습니다.
 - 착석 확인(2026-12-05, T-102, 편집장 요청): 안내 로봇이 테이블에 도착(GUIDE `ARRIVED`)하면 방문은 `SEATED`(안내 도착)지만 테이블은 `ASSIGNED`(착석 확인 대기)로 남고 주문을 받지 않습니다. 도착 뒤에 받은 자리 점유(`TABLE_OCCUPANCY`) '사람 있음'이 `occupancy_hold_sec`(3초) 넘게 끊김 없이 이어지거나 관리자가 `SEAT_CONFIRM <테이블>`(관리자 화면 "착석 확인")을 보내면 `IN_USE`가 되어 테이블 화면에 메뉴가 열리고, 그 뒤 "주문하기"에서만 COOK 을 요청합니다(확인 전 주문은 `ORDER_REJECT`). 자리 점유 카메라가 없으면 관리자 확인만 됩니다. 앉지 않고 떠난 손님은 관리자 `END_USE`. 실기기 확인 필요.
 - 관리자 명령(`/frybot/admin`): `PAUSE`(일시 중단)·`RESUME`, `ESTOP`, `ESTOP ALL`·`RESUME ALL`(2026-12-05 T-84: 로봇 전원 정지 + 진행 중 조리 팔 작업 취소·조리 보류. 관리자 화면 머리줄 버튼. T-97: `RESUME ALL`은 조리를 자동으로 재개하지 않음. 보류된 조리는 팔·웍·받는 곳 칸을 잡은 채 `SUSPENDED`(`E_STOP`)로 남고, 사람이 팔 자세·주걱·접시를 확인한 뒤 `RETRY_TASK`(멈춘 공정부터, 정지 중 성공한 공정은 건너뜀) 또는 `CANCEL_TASK`. 정지 결과가 오기 전(최대 10초)의 `RETRY_TASK`는 거절. 절차는 docs/COMMANDS.md. T-96: `RESUME ALL`은 그 `ESTOP ALL`이 새로 세운 로봇과 그때 보류한 임무만 되돌리고, 그 전부터 개별 정지·일시 중단이던 로봇, 정지 중 개별 `ESTOP`한 로봇, 다른 사유 보류 임무는 그대로 두고 응답·관리자 화면에 남은 것을 보여 줌. 전체 정지 중 개별 `RESUME`·`RETRY_TASK`는 거절, `CANCEL_TASK`·`ESTOP`은 받음. 2026-12-11 작업 지시 48: 정지로 취소한 서빙 팔 작업은 그 결과가 온 뒤(최대 10초) 재개(T-112, 응답 "팔 정지 결과 대기"), 정지가 풀린 뒤에도 로봇이 같은 목적지로 `E_STOP` 결과를 20초 넘게 돌려주면 다시 계획하지 않고 임무 보류·알람 `ESTOP_STUCK`(T-111). 실기기 확인 필요), `RETRY_TASK`·`REASSIGN`·`CANCEL_TASK`, `ARM_RECOVER`(`cook_arm_a`·`cook_arm_b`·`ALL`, 2026-12-05 작업 지시 35: 조리 팔을 지금 자세에서 기본 자세로 속도 20 곧게 되돌림, 오른팔은 그리퍼를 먼저 엶. 팔이 작업 중·그 팔의 조리가 진행 중·전체 정지 중이면 거절, `ALL`은 오른팔 다음 웍 팔, 보류된 조리는 그대로 보류. 관리자 화면 조리 팔 상세의 "대기 자세로" 버튼. 두 팔·웍 간섭 검사 없음, 실기기 확인 필요. 2026-12-11 작업 지시 47: 다른 팔이 작업 중이면 거절 "다른 팔 작업이 끝난 뒤 다시"(C-6), 볶음밥 도구 동작(`COOK_FRIED_RICE`)의 `RETRY_TASK`는 두 팔 관절값(`/cook_arm_a·b/joint_states`, 3초 안)이 `cook_arm_poses.yaml`의 대기 자세(base)에서 3도 미만일 때만 받고 아니면 "먼저 '대기 자세로'(ARM_RECOVER)를 누르세요."로 거절(C-1, 재시도는 처음 자세부터), Master는 작업 중인 팔에 새 바깥 작업이 오면 거절(C-5), 오른팔만 쓰는 공정(튀김)을 두 팔 공정(볶음밥)보다 먼저 잡되 두 팔 공정이 120초 넘게 기다리면 그쪽 먼저(C-9)), `GO_HOME`, `MOVE_TO_VERTEX`, `SET_SCHEDULER`·`SET_PLANNER`, `SET_STANDBY`(`on`·`off`), `SET_TABLE`(`AVAILABLE`·`CLOSED`), `END_USE`, `SEAT_CONFIRM`(착석 확인, T-102).
-- 음성 안내(2026-12-09, 팀 저장소 `Pjt_1_20261209` PR #20·#21, hwangdongwuk): `frybot_voice`의 `voice_player`가 `/voice_event`(`std_msgs/String`)로 받은 안내 이름(`welcome`, `guide_follow`, `guide_arrive`, `order_received`, `serve_arrive`, `serve_take`, `error_stop` 등 `audio/phrases.tsv`의 17개)의 MP3 를 `pw-play`/`paplay`로 재생하고, `pinky_interfaces`가 있으면 Pinky `/set_emotion`으로 LCD 표정을 바꿉니다(`idle`은 표정만 기본으로). 목록에 없는 문장은 TTS(edge-tts, 없으면 gTTS, 인터넷·`~/addinedu/tools/tts_venv` 필요)로 읽습니다. 소리는 `voice_player`를 띄운 기기에서 납니다. `real.launch.py`는 `voice_player`를 띄우지 않으므로 따로 `ros2 launch frybot_voice voice.launch.py`를 실행합니다. `real.launch.py voice_robot_id:=pinky1`을 주면 `central_control`이 주문 접수(같은 요청 키의 재전송은 제외) 때 `order_received`, 그 로봇의 GUIDE `AT_START`·`ARRIVED`, SERVE `ARRIVED` 때 `guide_follow`·`guide_arrive`·`serve_arrive`를 냅니다(비우면 내지 않음, 경량 시뮬 런치에는 인자 없음. 2026-12-09 리뷰 R09-12: 관제의 SERVE 이벤트는 `LOADED`·`SERVING`·`DELIVERED`뿐이라 `serve_arrive`는 지금 코드에서 나가지 않음, 미수정). 선택 노드: `arrival_monitor`(`monitor_demo_waypoints:=true`, `config/waypoints.yaml`의 지도 좌표 25 cm 안에 들어가면 안내), `server_bridge`(`/voice_command` JSON → FastAPI `POST /voice/command` → 결과 문장을 `/voice_event`로). 경량 시뮬 demo 로 기존 흐름에 영향 없음을 확인, 스피커 재생·LCD 표정은 실기기 확인 필요.
+- 음성 안내(2026-12-09, 팀 저장소 `Pjt_1_20261209` PR #20·#21, hwangdongwuk): `frybot_voice`의 `voice_player`가 `/voice_event`(`std_msgs/String`)로 받은 안내 이름(`welcome`, `guide_follow`, `guide_arrive`, `order_received`, `serve_arrive`, `serve_take`, `error_stop` 등 `audio/phrases.tsv`의 17개)의 MP3 를 `pw-play`/`paplay`로 재생하고, `pinky_interfaces`가 있으면 `set_emotion`(상대 이름)으로 LCD 표정을 바꿉니다(`idle`은 표정만 기본으로). 목록에 없는 문장은 TTS(edge-tts, 없으면 gTTS, 인터넷·`~/addinedu/tools/tts_venv` 필요)로 읽습니다. 소리는 `voice_player`를 띄운 기기에서 납니다. 관제의 단계별 안내는 런치에서 기본으로 켜집니다(아래 2026-12-15 항목). 선택 노드: `arrival_monitor`(`monitor_demo_waypoints:=true`, `config/waypoints.yaml`의 지도 좌표 25 cm 안에 들어가면 안내), `server_bridge`(`/voice_command` JSON → FastAPI `POST /voice/command` → 결과 문장을 `/voice_event`로). 경량 시뮬 demo 로 기존 흐름에 영향 없음을 확인, 스피커 재생·LCD 표정은 실기기 확인 필요.
+- 단계별 안내·LCD 표정·LED(2026-12-15 작업 지시 59, 표정·LED는 실기기 확인 필요): `real.launch.py`·`sim.launch.py`의 `voice`가 `true`(기본, 끄기 `voice:=false`)면 `central_control`이 접수(`welcome`), 안내 시작·도착, 주문 접수, 조리 시작·완료, 서빙 출발·전달, 식기 회수, 임무 끝(`go_home`), 보류(`error_stop`), 배터리 낮음 복귀(`battery_low`, 실측 지도)를 `/voice_event`로 내고, 이 PC의 `voice_player`가 소리를 냅니다. 대응표는 `frybot_control/voice_events.py`. 같은 로봇의 같은 안내가 5초 안에 이어지면 한 번만 냅니다. 실기기는 원격 기동한 로봇에 `expression:=true`도 넘겨, 로봇의 `robot_expression`(`frybot_voice`)이 자기 이름의 안내만 받아 `/<로봇>/set_emotion`·`/<로봇>/set_led`를 부릅니다. 표정·색 표는 `frybot_voice/expressions.py` 하나입니다. 표정은 최소 3초 유지하고(오류는 바로), 서버나 패키지가 없으면 경고만 남깁니다. `voice.launch.py`를 함께 띄우면 소리가 두 번 납니다
 - 주문 중복 방지(2026-12-09, 같은 PR): `PlaceOrder`에 `visit_id`·`request_key`·`session`, 응답에 `replayed`를 더함. 같은 방문의 같은 `request_key`는 처음 결과를 다시 돌려주고(`replayed=true`, COOK 을 다시 요청하지 않음), 내용이 다르면 거절, `visit_id`가 그 테이블의 현재 방문과 다르면 거절. `session`은 `central_control`이 기동마다 만드는 값(`/frybot/order_state`의 `order_id=0`으로 조회)이고, `session`이나 `request_key`를 보냈는데 `session`이 지금 값과 다르면 거절(관제 재시작 뒤 재전송 방지). 두 값을 모두 비우면 예전과 같음(테이블 화면). 2026-12-09 경량 시뮬(`archive/sim_runs_2026-12-09/20261209_91_api_check_sim`)에서 HTTP `POST /api/orders`로 확인: 같은 키 재전송은 같은 주문 번호(ORDER 기록 1건), 내용이 다른 같은 키·다른 `session`·다른 `visit_id`·`session` 없는 키는 거절. FastAPI(backend)를 거친 경로와 실기기는 확인 필요.
 
 ## 인터페이스
@@ -125,11 +126,13 @@ flowchart TB
 | `/fleet/arm_status` | `ArmStatus` | DEFAULT 20 | 조리 팔 A·B, AMR 서빙 팔 → task_manager (2 Hz, 상태·오류 보고) |
 | `/{pinky}/serving_arm/status` | `ArmStatus` | DEFAULT 10 | 서빙 팔 구동부(`serving_arm_driver`·대역 `serving_arm_sim`) → `mobile_controller` (2 Hz, 2026-12-11 작업 지시 47 D). `mobile_controller`가 이 값을 `/fleet/arm_status`로 넘기고, 받은 적 없으면 OFFLINE(연결 안 됨), 3초 넘게 끊기면 OFFLINE(연결 두절, `COMMUNICATION_ERROR`). OFFLINE이면 팔 작업(접기 포함)을 바로 `ARM_OFFLINE`으로 돌려주고, 관제는 그 로봇에 SERVE·COLLECT를 주지 않음(안내·이동은 됨). 재배포 전 로봇은 예전처럼 추정 보고. 실기기 확인 필요 |
 | `/frybot/guest_track` | `GuestTrack` | DEFAULT 10 | central_control → AMR (안내 중인 손님의 동행 상태, AI 서버 결과) |
-| `/voice_event` | `std_msgs/String` | DEFAULT 10 | central_control(`voice_robot_id` 지정 시)·`arrival_monitor`·`server_bridge` → `voice_player` (안내 이름 또는 문장, 2026-12-09) |
+| `/voice_event` | `std_msgs/String` | DEFAULT 10 | central_control(`voice:=true`) → `voice_player`(PC), `robot_expression`(로봇). JSON `{"event": 안내 이름, "robot_id": 로봇(빈 값 = 매장 공통), "speak": 소리 여부}`. `arrival_monitor`·`server_bridge`·손으로 내는 안내 이름 또는 문장만 든 형식도 받음(표정은 로봇 이름이 있는 JSON 만, 2026-12-15) |
+| `/<로봇>/set_emotion`, `/<로봇>/set_led` | `pinky_interfaces/srv/Emotion`, `SetLed` | 서비스 | `robot_expression` → `emotion_server`·`led_server`(로봇, `expression:=true`, 2026-12-15 실기기 확인 필요) |
 | `/{pinky}/cmd_vel` | `geometry_msgs/Twist` | DEFAULT 10 | Nav2·mobile_controller → pinky_driver |
 | `/{pinky}/odom` | `nav_msgs/Odometry` | DEFAULT 10 | pinky_driver → Nav2 |
 | `/{pinky}/scan` | `sensor_msgs/LaserScan` | SENSOR | 라이다 → Nav2, mobile_controller |
 | `/{pinky}/battery/percent` | `std_msgs/Float32` | DEFAULT 10 | pinky_battery → mobile_controller |
+| `/{pinky}/imu_raw` | `sensor_msgs/Imu` | DEFAULT 10 | pinky_imu → 기록용(받는 노드 없음). 30 Hz, `frame_id` `imu_link`, 가속도 m/s²(중력 포함)·각속도 rad/s·자세. 주행·위치 추정에는 쓰지 않음(2026-12-15 작업 지시 60, 실기기 확인 필요). 자력계는 쓰지 않음(사용자 결정 2026-12-15, 실내·모터 근처에서 값이 자리마다 달라짐) |
 | `/{pinky}/speed_limit` | `nav2_msgs/SpeedLimit` | DEFAULT 10 | mobile_controller → Nav2 (손님 안내 속도 제한) |
 | `/{pinky}/controller_selector` | `std_msgs/String` | LATCHED | mobile_controller → Nav2 (구간에 쓸 제어기: `FollowPath` / `FollowPathReverse`) |
 | `/{pinky}/dock_target`, `/{pinky}/detected_dock_pose` | `std_msgs/Int32`, `geometry_msgs/PoseStamped` | DEFAULT 5 | mobile_controller ↔ aruco_dock_detector |
@@ -226,7 +229,7 @@ ros2 run frybot_sim scenario --scenario demo        # 다른 터미널: 자동 �
 | `map_id` | `proto` (시뮬) | 지도 이름. `maps/`의 폴더 이름. 시뮬은 비워 두면 환경 변수 `FRYBOT_MAP_ID`, 그것도 없으면 `proto`. 실기기는 필수 |
 | `robots` | `3` (시뮬) | AMR 대수. 이름은 `pinky1..N`. 실기기는 `robots:=2` 또는 `robots:=pinky1,pinky3` |
 | `scheduler` | `min_cost_eta_rh` | `min_cost`, `min_cost_eta`, `min_cost_eta_rh`, `priority_greedy`, `fifo_nearest` |
-| `planner` | `ccbs` | `sipp`, `ccbs`, `cbs`, `independent_astar` (기본은 2026-12-09 T-103부터 `ccbs`, 이전 `sipp`. `cooperative_astar`는 2026-12-11 작업 지시 48로 지움, T-117) |
+| `planner` | `ccbs` | `sipp`, `ccbs`, `cbs`, `od_id`, `mstar` (기본은 2026-12-09 T-103부터 `ccbs`, 이전 `sipp`. `od_id`·`mstar`는 2026-12-15 작업 지시 56에서 더한 비교용, 기준선 A*는 같은 지시로 지움. `cooperative_astar`는 2026-12-11 작업 지시 48로 지움, T-117) |
 | `rviz` | `true` | RViz 표시 |
 | `map_id` (`fleet_rviz.launch.py`) | 없음 | RViz만 따로 띄울 때 그 지도의 로드맵(노드·통로·이름)도 그림. `real.launch.py`는 자기 `map_id`로 항상 그림 |
 | `rviz_displays` | `true` (실기기) | `false`면 RViz 왼쪽의 Displays 창 없이 띄움(화면 녹화용). `fleet_rviz.launch.py`에도 같은 인자가 있음 |
@@ -264,7 +267,9 @@ ros2 run frybot_sim scenario --scenario demo        # 다른 터미널: 자동 �
 | `wheel_radius`, `wheel_separation` | 없음 (로봇 런치) | 이 로봇의 바퀴 반지름·간격(m). `pinky_driver`의 속도 명령 → RPM과 오도메트리가 함께 씀. 비우면 명목값 0.027·0.0961(예전과 같음). 명목값에서 10% 넘게 벗어나거나 숫자가 아니면 로봇 런치가 멈춤. 원격 기동은 등록부의 같은 이름 키를 넘김(2026-11-24, T-58, 실기기 주행 확인 필요) |
 | `cmd_vel_timeout` | 없음 (로봇 런치) | `pinky_driver`가 `cmd_vel`이 이 시간(s) 넘게 끊기면 0 RPM을 보냄. 비우면 노드 기본값 0.3(2026-11-25 MT-7, 이전 0.5. MT-6 실기기 세 대 20회 왕복에서 0.3 s 발동 0회, 로봇 안 명령 간격 최대 67 ms, 끊긴 뒤 더 가는 거리 약 5 → 3.3~3.7 cm). 0 이하는 감시를 끔(경고 로그), 2 s를 넘거나 숫자가 아니면 로봇 런치가 멈춤. 원격 기동은 `robot_remote --arg cmd_vel_timeout:=0.5`(예전 값) 또는 등록부 `launch_args`. `real.launch.py`에는 이 인자가 없음(2026-11-24) |
 | `web_port`, `ai_http_port` | `8080`, `8100` (실기기) | `web_service`와 AI 결과 수신 포트 |
-| `voice_robot_id` | 없음 (실기기) | 음성 안내를 낼 로봇 하나(예: `pinky1`). 주면 `central_control`이 `/voice_event`를 냄(주문 접수, 그 로봇의 안내 시작·도착, 서빙 도착). 비우면 내지 않음. `voice_player`는 따로 띄움(2026-12-09) |
+| `voice` | `true` | 관제의 단계별 안내(`/voice_event`)와 이 PC의 `voice_player`를 함께 켬. 실기기는 원격 기동한 로봇에 `expression:=true`도 넘김. 끄기: `voice:=false`(2026-12-15 사용자 결정으로 기본값 `false` → `true`, 예전 `voice_robot_id`는 삭제: 주어도 무시됨) |
+| `expression` | `false` (`robot.launch.py`) | LCD 표정·LED 서버와 `robot_expression`을 띄움. 로봇에 없는 패키지는 건너뜀(2026-12-15, 실기기 확인 필요) |
+| `imu` | `true` (실기기, 로봇 런치) | 로봇 드라이버와 함께 `pinky_imu`(BNO055)를 띄움(사용자 결정 2026-12-15로 기본 켬). 끄기: `imu:=false`. `drivers:=false`와 시뮬에서는 뜨지 않음. `smbus2`·센서·권한이 없으면 이 노드만 안내 뒤 끝나거나 10초마다 재시도하고 주행 기동은 그대로. 주기는 노드 파라미터 `rate`(기본 30 Hz: 바퀴 odom과 같고, PC에서 잰 CPU가 100 Hz의 약 1/4). 실기기에서 CPU 부담 측정 필요 |
 | `ceiling_camera`, `ceiling_device` | `true`, `/dev/v4l/by-id/usb-LKZC_USB_Camera_200901010001-video-index0` (실기기, 2026-12-01 작업 지시 24 F5: 이 PC 의 `/dev/video0`은 내장 웹캠이라 by-id 경로로 바꿈. 내장 웹캠 이름이면 열지 않음) | 관제 PC의 천장 카메라 노드(`ceiling_locator`)를 띄움. 로봇 자동 위치 추정이 모호할 때 후보 자리를 확인함. 빈 바닥 기준 화면이 없거나 카메라가 없으면 답하지 않고 로봇은 예전 규칙으로 감(2026-11-23, T-55, 실기기 확인 필요). `false`면 로봇에도 `localize_camera:=false`를 넘겨 카메라를 기다리지 않음(T-57) |
 | `plan_overhead` | `0.0` | 계획의 구간 지연(초). 구간 시간 = 지연 + 거리 ÷ (`speed` × 0.9). 실기기 권장값은 `plan_overhead:=2.27 speed:=0.135`(실기기 확인 필요). 경량 시뮬은 0.0 |
 
@@ -348,7 +353,7 @@ ros2 run frybot_bringup robot_remote --all --stop
   - 모호한데 저장 자세 근처 후보가 없으면(저장 자세가 없거나, 사람이 로봇을 옮겨 저장 자세가 어느 후보와도 맞지 않으면, 2026-11-20 T-51) 자기 홈 노드(`homes`) 30 cm 안의 후보를 고릅니다(`localize_home_prior`, 기본 켬, 로그 `OK_HOME`, 2026-11-20 T-50). 최선 점수와 6 mm 미만 차이인 홈 30 cm 안 후보 중 하나의 자세군으로 좁혀질 때만 선택하며, 후보가 없거나 홈 근처에도 서로 다른 자세군이 남으면 모호로 유지합니다. 홈 정보는 실제 출발 위치를 측정한 값이 아니라 등록된 홈을 우선하는 가정입니다. 실기기 08 첫 기동에서 두 대 모두 홈에서 맞는 자세를 찾고도 대칭 후보와 4.4·5.5 mm 차이로 모호였던 경우입니다.
 - 위치 추정 감시·보정(2026-11-20, T-50): 서 있을 때(오도메트리 2초 정지) 8초마다 지금 AMCL 자세의 스캔 점수를 보고, 1.2 cm(`pose_check_score`)보다 나쁘면 ±20 cm·±45도만 다시 맞춥니다. 새 스캔 점수가 허용 상한(`localize_max_score`) 이하이고, 기존보다 5 mm 이상 개선되며 기존 점수의 0.6배 이하일 때만 `initialpose`로 다시 넣고 `pose corrected` 경고를 남깁니다(30도 넘게 고치면 오류 로그). 보정 뒤 20초는 다시 하지 않습니다. Nav2 구간 실패 때는 재시도 전에 먼저 이 확인을 합니다(2026-11-23, T-56: 이 확인에서 오류가 나도 재시도·`NAV2_FAILED` 반환으로 진행. 전에는 예외로 경로 결과가 사라져 관제가 임무를 IN_PROGRESS로 잡았음). 주행 중에는 하지 않습니다. `pose_monitor`는 `mobile_controller`의 노드 파라미터로 기본 켬(`True`)이고, `robot.launch.py`·`real.launch.py`는 이 값을 넘기지 않아 실기기에서도 켜진 채 동작합니다. 끄려면 노드 파라미터로 `pose_monitor:=false`를 줘야 하며 런치 인자는 없습니다(2026-11-26 정정: T3 30분 왕복에서 실기기 보정이 실제로 pinky3 21번·pinky2 24번 일어남, T-61). 가짜 스캔·PC 확인, 실기기 확인 필요. 감시 결과는 60초마다와 종료 때 `pose monitor: checks N, last score S, corrections K, skipped ...` 한 줄로, Nav2 실패 때는 `pose check (...)` 한 줄(점수와 가장 가까운 스캔 점)로 남습니다(T-52).
 - AMCL 측정 모델(2026-11-28, T-61): `nav2_store.yaml` 의 amcl `sigma_hit: 0.05`(이전: 항목 없음 = Nav2 기본 0.2). 0.2 는 32 cm 통로에서 몇 cm 차이를 가리지 못해, 주행 중 AMCL 이 지도 −x 쪽으로 4~9 cm 처지고 서 있을 때 위치 감시가 되돌리는 일이 반복됐음(T3 보정 45건). 1 cm 지도 `test_map_v06b` 와 함께 쓰며, 2026-11-28 실기기에서 주행 중 치우침 중앙값 +1.75~+2.25 cm, 보정 30분 1건으로 줄었음. 되돌리기는 `map_id:=test_map_v06` + 이 줄 삭제 + 재배포. 지도에 없는 물체에 더 민감해지는지는 실기기 확인 필요.
-- `real.launch.py`는 모든 로봇의 전역·지역 코스트맵이 켜진 RViz를 띄웁니다. 세 대를 함께 띄우면 관제 연결이 2~3분 걸립니다(T-40, 미해결). `rviz:=false`로 띄웠다면 `ros2 launch frybot_bringup fleet_rviz.launch.py robots:=pinky1,pinky2,pinky3`로 따로 볼 수 있습니다(`robots`를 비우면 등록된 로봇 전부).
+- `real.launch.py`는 모든 로봇의 전역·지역 코스트맵이 켜진 RViz를 띄웁니다. 2026-11-18에는 세 대를 함께 띄우면 관제 연결이 2~3분 걸렸으나, 공유기 교체 후 해결됐습니다(T-40, 2026-12-15 사용자 확인). `rviz:=false`로 띄웠다면 `ros2 launch frybot_bringup fleet_rviz.launch.py robots:=pinky1,pinky2,pinky3`로 따로 볼 수 있습니다(`robots`를 비우면 등록된 로봇 전부).
 - 관리자 화면의 운영 지도에서 로봇과 목적 노드를 고르고 **이동 명령**을 누르면, 관제가 경로와 통행 허가를 보내고 Pinky가 Nav2로 구간을 주행합니다.
 
 ### 서빙 팔 (JetCobot 280, 2026-11-20)
@@ -408,7 +413,8 @@ ros2 run frybot_control replay_run --find-yield --map-id test_map_v001   # 양�
 | 경로 | `sipp` | 우선순위 SIPP (Phillips & Likhachev 2011). 먼저 계획한 로봇의 예약을 피해 한 대씩 계획 |
 | 경로 | `ccbs` | CBS + SIPP 하위 탐색(수정판). 공동 계획에서 충돌을 해결하고, 20초 대기 상한을 넘는 해는 거절 |
 | 경로 | `cbs` | 순수 CBS 비교용 플래너 |
-| 경로 | `independent_astar` | 기준선: 각자 최단 경로 + 실행 중 점유 대기 |
+| 경로 | `od_id` | OD+ID 비교용 플래너(Standley 2010). 충돌하는 로봇만 묶어 함께 탐색 (2026-12-15) |
+| 경로 | `mstar` | M* 비교용 플래너(Wagner·Choset 2015). 충돌한 로봇만 모든 행동을 시도 (2026-12-15) |
 | 배정 | `min_cost` | 최소 비용 배정. 비용 = 그래프 최단 거리 기준 이동 시간 |
 | 배정 | `min_cost_eta` | 같은 배정, 비용 = 통로 예약 대기를 포함한 플래너의 도착 예상 시각 |
 | 배정 | `min_cost_eta_rh` | ETA 배정 + 롤링 호라이즌: 첫 지점에 닿지 않은 임무를 2초마다 재평가해 5초 넘게 줄면 재배정. 손님 안내 중이거나 음식을 실은 임무는 유지 |
@@ -434,7 +440,7 @@ ros2 run frybot_control fleet_bench --scenario bottleneck --seeds 3 --schedulers
 <!-- [수정 2026-11-18] W3: 시간 모델·흔들림·기준선·통과 판정·실측 지도 이동 명령 -->
 - 모의 로봇은 `frybot_control/mock_fleet.py`에 있으며 `replay_run`도 같은 것을 씁니다. 관제 코어는 실기기와 같은 코드입니다.
 - `--time-model measured`(구간마다 2.27초 + 거리 ÷ 0.135 m/s, 11-16 실기기 로그에서 맞춘 값), `--overhead`, `--exec-speed`, `--jitter 0.2`(구간 시간 0.8~1.2배), `--plan-speed`(관제의 일반 속도, 런치의 `speed:=`와 같음. 계획은 이 값 × 0.9), `--plan-guide-speed`(관제의 안내 속도, 기본 0.05), `--plan-speed-factor`(계획 속도 배율, 기본 0.9), `--plan-overhead`(관제의 계획 구간 지연)로 실행 조건을 바꿉니다(2026-11-18 W10: `--plan-speed`가 안내 속도까지 바꾸던 것을 고침). 결과의 `eta_ratio`는 계획 ETA 대비 실제 소요 비율의 중앙값입니다.
-- `--baseline "fifo_nearest independent_astar"`는 같은 씨앗끼리 짝지어 기준선과의 차이를 냅니다. `--check`는 전부 완료, 계획에 없는 정지가 30초 넘게 이어진 경우 0건, 의도된 대기(계획상 출발 전·비켜 선 뒤 대기·팔 작업)가 20초 넘게 이어진 경우 0건(2026-11-18 추가, 종류별 `intended20_plan`·`intended20_yield`·`intended20_arm`, 참고로 `unplanned20`·`intended30`·`intended_wait_max`), 같은 목적지의 계획 실패가 20초 넘게 이어진 경우 0건, 최소 간격 0.155 m 이상을 판정하고, 못 넘으면 종료 코드 1을 돌려줍니다.
+- `--baseline "fifo_nearest sipp"`는 같은 씨앗끼리 짝지어 기준선과의 차이를 냅니다. `--check`는 전부 완료, 계획에 없는 정지가 30초 넘게 이어진 경우 0건, 의도된 대기(계획상 출발 전·비켜 선 뒤 대기·팔 작업)가 20초 넘게 이어진 경우 0건(2026-11-18 추가, 종류별 `intended20_plan`·`intended20_yield`·`intended20_arm`, 참고로 `unplanned20`·`intended30`·`intended_wait_max`), 같은 목적지의 계획 실패가 20초 넘게 이어진 경우 0건, 최소 간격 0.155 m 이상을 판정하고, 못 넘으면 종료 코드 1을 돌려줍니다.
 - 실측 지도: `--scenario moves --map-id test_map_v001 --robots 2`는 씨앗으로 정한 이동 명령을 로봇이 한가해질 때마다 넣습니다. 배정 차이는 나오지 않고 경로 계획만 비교됩니다.
 - `--csv`는 씨앗당 한 줄, `--csv-mean`은 조합별 평균(예전 `--csv` 형식)입니다. `--jobs N`으로 병렬 실행합니다. `--only-seed N`은 씨앗 하나만 다시 돌리고, `--no-standby`는 임무가 없는 로봇을 항상 충전대로 돌려보내며, `--max-t`는 모의 시간 상한(초, 기본 1500, `measured`는 3000), `--verbose`는 상세 출력입니다. 2026-11-18 비교 결과는 `archive/mock_compare_2026-11/`와 `docs/2026-11-18_IMPROVEMENT_PLAN.md` 9장에 있습니다.
 

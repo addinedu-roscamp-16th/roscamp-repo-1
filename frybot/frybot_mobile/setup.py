@@ -1,6 +1,6 @@
 """frybot_mobile 패키지 설치 설정(ament_python).
 
-launch/*.py, config/* 를 share 에 설치하고 실행 파일 6개를 등록한다.
+launch/*.py, config/* 를 share 에 설치하고 실행 파일 7개를 등록한다.
 """
 from glob import glob
 from setuptools import setup
@@ -26,6 +26,8 @@ setup(
         # [수정 2026-11-17] pinky_bringup 의 bringup, battery_publisher 사본
         'pinky_driver = frybot_mobile.pinky_driver:main',
         'pinky_battery = frybot_mobile.pinky_battery:main',
+        # [수정 2026-12-15] 작업 지시 60: IMU(BNO055) 값 발행
+        'pinky_imu = frybot_mobile.pinky_imu:main',
         # 서빙 팔 실물 구동(팔의 Pi)
         'serving_arm_driver = frybot_mobile.serving_arm_driver:main',
         # [수정 2026-12-01] 서빙 팔 대역(시뮬·팔 없는 로봇). 실물 구동부와

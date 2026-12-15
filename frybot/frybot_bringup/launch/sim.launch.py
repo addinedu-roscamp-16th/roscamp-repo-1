@@ -24,6 +24,11 @@ UIs:  http://localhost:8080 (reception / table / admin)   http://localhost:8090 
   occupancy_lab_url 기본 http://127.0.0.1:5174)로 보냄. occupancy_lab 은
   따로 띄움(tools/occupancy_lab/run_lab.sh 2). 시뮬 손님은 카메라에 보이지
   않음(착석 뒤 '사람 없음'으로 이용 종료될 수 있음)
+
+[수정 2026-12-15] 작업 지시 59: voice(기본 true, 이전 false, 사용자 결정
+  2026-12-15)면 관제의 단계별 안내 /voice_event 와 이 PC 의 voice_player 를
+  함께 켬. voice:=false 면 둘 다 끔. 토픽으로 확인하려면
+  ROS_DOMAIN_ID=74 ros2 topic echo /voice_event
 """
 # [수정 2026-12-05] 작업 지시 29 11.5 B-7a: RViz 임시 폴더를 런치 종료 때 삭제
 import atexit
@@ -366,8 +371,11 @@ def measured_nodes(map_id, robots, g, st):
                           'scenario': g('scenario_name'), 'robot_ids': robots,
                           'store_ops': ops,
                           'vacant_sec': float(g('vacant_sec')),
+                          # [수정 2026-12-15] 작업 지시 59: 단계별 안내
+                          'voice': g('voice') == 'true',
                           # [수정 2026-12-05] 작업 지시 28 10.3
                           **occupancy_params(g)}]),
+        *voice_nodes(g),
         # Task Manager: 스케줄러·플래너·속도와 출발 노드 자동 이동 등
         Node(package='frybot_control', executable='task_manager', output='screen',
              parameters=[{'scheduler': g('scheduler'), 'planner': g('planner'), 'speed': speed, 'guide_speed': guide,
@@ -511,6 +519,22 @@ def ai_server_node(g) -> Node:
                 arguments=args)
 
 
+# [수정 2026-12-15] 작업 지시 59: 신규
+def voice_nodes(g) -> list:
+    """이 PC 의 음성 재생 노드(voice:=true 일 때).
+
+    Args:
+        g: 런치 인자 이름을 받아 값을 돌려주는 함수.
+
+    Returns:
+        런치 노드 목록(끄면 빈 목록).
+    """
+    if g('voice') != 'true':
+        return []
+    return [Node(package='frybot_voice', executable='voice_player',
+                 output='screen')]
+
+
 # [수정 2026-12-05] 작업 지시 33: 신규
 # [수정 2026-12-10] 작업 지시 43: occupancy_cam 대신 occupancy_lab 송신기
 def occupancy_camera_nodes(g) -> list:
@@ -585,8 +609,11 @@ def setup(context):
              parameters=[{'run_id': g('run_id'), 'scenario': g('scenario_name'),
                           'vacant_sec': float(g('vacant_sec')),
                           'robot_ids': ROBOTS,
+                          # [수정 2026-12-15] 작업 지시 59: 단계별 안내
+                          'voice': g('voice') == 'true',
                           # [수정 2026-12-05] 작업 지시 28 10.3
                           **occupancy_params(g)}]),
+        *voice_nodes(g),
         # Task Manager: cook_time_scale = 조리 시간 축소 배율
         Node(package='frybot_control', executable='task_manager', output='screen',
              parameters=[{'scheduler': g('scheduler'), 'planner': g('planner'), 'speed': speed, 'guide_speed': guide,
@@ -692,6 +719,9 @@ def generate_launch_description():
             # 다른 터미널의 ros2 명령은 export ROS_DOMAIN_ID=74 뒤에 실행
             ('robots', '3'), ('net', 'sim'), ('sim_domain', '74'), ('map_id', ''),
             ('auto_home', 'true'),
+            # [수정 2026-12-15] 작업 지시 59: 단계별 음성 안내. 기본값
+            # false -> true(사용자 결정 2026-12-15). 끄기: voice:=false
+            ('voice', 'true'),
             # [수정 2026-11-18] W6: 계획의 구간 지연(초). 경량 시뮬의 로봇은
             # 지연 없이 움직이므로 0.0
             ('plan_overhead', '0.0'),

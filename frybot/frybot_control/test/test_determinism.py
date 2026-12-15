@@ -38,8 +38,10 @@ print(json.dumps(row, sort_keys=True, default=str))
 '''
 
 # (종류, 씨앗, 플래너). moves* 는 실측 지도 test_map_v001, rush 는 가상 매장
-CASES = [('moves2', 19, 'independent_astar'),
-         ('moves3', 1, 'independent_astar'),
+# [수정 2026-12-15] 작업 지시 56: independent_astar 를 지워 앞의 두 건을 같은
+# 씨앗의 sipp 로 바꿈
+CASES = [('moves2', 19, 'sipp'),
+         ('moves3', 1, 'sipp'),
          ('moves3', 5, 'sipp'), ('rush', 3, 'sipp')]
 
 

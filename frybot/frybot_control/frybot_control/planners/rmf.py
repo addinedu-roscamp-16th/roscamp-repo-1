@@ -209,7 +209,7 @@ class RmfPlanner(PathPlanner):
     """Open-RMF agv::Planner 플래너(PLANNERS['rmf'], 도우미가 있을 때)."""
 
     name = 'rmf'
-    coordinated = True
+    # [수정 2026-12-15] 작업 지시 58: coordinated 속성 삭제(base.py 참고)
     description = 'Open-RMF rmf_traffic 경로 계획 (교통 스케줄 + 시간 확장 탐색)'
 
     def __init__(self):

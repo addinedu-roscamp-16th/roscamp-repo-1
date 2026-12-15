@@ -7,19 +7,9 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import String
 
+# [수정 2026-12-15] 작업 지시 59: 표정 표(EMOTIONS)를 expressions 로 옮김
+from frybot_voice import expressions
 from frybot_voice.tts import KoreanTTS
-
-
-EMOTIONS = {
-    'idle': 'basic',
-    'welcome': 'hello',
-    'guide_follow': 'interest',
-    'guide_arrive': 'happy',
-    'order_received': 'happy',
-    'serve_arrive': 'happy',
-    'serve_take': 'basic',
-    'error_stop': 'sad',
-}
 
 
 class VoicePlayer(Node):
@@ -42,21 +32,31 @@ class VoicePlayer(Node):
             self.get_logger().info('pinky_interfaces unavailable. LCD control is disabled.')
         else:
             self.emotion_type = Emotion
-            self.emotion_client = self.create_client(Emotion, '/set_emotion')
+            # [수정 2026-12-15] 작업 지시 59(R09-13): 절대 이름 -> 상대
+            # 이름. 로봇 네임스페이스에서 띄우면 /<로봇>/set_emotion
+            self.emotion_client = self.create_client(Emotion, 'set_emotion')
         self.create_subscription(String, 'voice_event', self.say, 10)
         self.create_timer(0.1, self.play_next)
 
     def say(self, msg):
-        text = msg.data.strip()
-        if not text:
+        # [수정 2026-12-15] 작업 지시 59: 관제의 JSON(로봇 이름 포함)도 받음.
+        # 이름·문장만 든 예전 형식은 그대로
+        item = expressions.parse(msg.data)
+        if item is None:
             return
+        text = item.event
         event = self.events_by_text.get(text, text)
-        emotion = EMOTIONS.get(event)
-        if emotion and self.emotion_client and self.emotion_client.service_is_ready():
+        emotion = expressions.EXPRESSIONS.get(event, (None, None))[0]
+        # 로봇 이름이 있으면 표정은 그 로봇의 robot_expression 이 바꿈
+        if (emotion and not item.robot_id and self.emotion_client
+                and self.emotion_client.service_is_ready()):
             request = self.emotion_type.Request()
             request.emotion = emotion
             self.emotion_client.call_async(request)
-        if event != 'idle':
+        # 전체 정지처럼 여러 로봇이 같은 안내를 내면 대기열에 하나만 둠
+        if item.tagged and (event, text) in self.pending_audio:
+            return
+        if event != 'idle' and item.speak:
             self.pending_audio.append((event, text))
 
     def play_next(self):
@@ -70,7 +70,10 @@ class VoicePlayer(Node):
                     self.playback = self.tts.play(recording)
                     return
             self.playback = self.tts.speak(self.phrases.get(event, text))
-        except Exception as exc:
+        # [수정 2026-12-15] 작업 지시 59(R09-13): 넓게 받는 이유: TTS(edge-tts,
+        # gTTS)를 실행 중에 불러와 낼 예외를 정할 수 없고, 안내 하나의 실패로
+        # 재생 노드가 죽으면 안 됨
+        except Exception as exc:  # noqa: BLE001
             self.get_logger().error(f'Voice playback failed: {exc}')
 
 

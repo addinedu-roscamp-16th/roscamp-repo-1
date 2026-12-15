@@ -507,7 +507,8 @@ class MockFleet(FleetIO):
             return INTENDED
         route = r.route
         if route and 0 <= r.idx < len(route) - 1 and r.idx == r.granted:
-            timed = self.core.planner.coordinated and route[0].arrive > 0
+            # [수정 2026-12-15] 작업 지시 58: 플래너 조율 여부 조건 삭제
+            timed = route[0].arrive > 0
             if timed and self.core.now < route[r.idx].depart - 0.05:
                 return INTENDED
         return UNPLANNED

@@ -1233,16 +1233,18 @@ class FleetCore:
         def eta(r, t):
             """계획기의 도착 예상 시간(초). (로봇, 지점)별로 한 번만 계산.
 
-            조율 계획기가 아니면 static, 계획에 실패하면 static 의 3배.
+            계획에 실패하면 static 의 3배.
             """
             k = (r.id, t.start_node)
             if k not in cache:
                 # [수정 2026-11-18] W6: 구간 지연(overhead) 추가
                 req = PlanRequest(r.id, r.heading or r.node, t.start_node, self.now, self.speed * self.plan_speed_factor,
                                   goal_hold=4.0, overhead=self.plan_overhead)
-                steps = self.planner.plan(self.graph, req, self._table(r)) if self.planner.coordinated else None
-                cache[k] = (steps[-1].arrive - self.now) if steps else static(r, t) * (1.0 if steps is None and not
-                                                                                     self.planner.coordinated else 3.0)
+                # [수정 2026-12-15] 작업 지시 58: 다른 로봇을 보지 않는
+                # 플래너(static 그대로) 분기 삭제. 쓰는 플래너가 없음(T-123)
+                steps = self.planner.plan(self.graph, req, self._table(r))
+                cache[k] = (steps[-1].arrive - self.now if steps
+                            else static(r, t) * 3.0)
             return cache[k]
         fn = eta if self.scheduler.uses_eta else static  # ETA 배정기면 eta
         # [수정 2026-11-20] T-47: 팔 없는 로봇의 SERVE·COLLECT 는 큰 비용
@@ -1651,7 +1653,8 @@ class FleetCore:
                     tb.itineraries.append([(n, self.now), (n, self.now + 5.0)])
             # 시각이 있는 계획: 남은 계획 + 지금 점유(1.5초) + 이동 궤적
             # (itineraries, 궤적 기반 계획기용)
-            elif o.route and self.planner.coordinated and o.route[0].arrive > 0:
+            # [수정 2026-12-15] 작업 지시 58: 플래너 조율 여부 조건 삭제
+            elif o.route and o.route[0].arrive > 0:
                 rem = o.route[max(o.idx, 0):]
                 hold = self._hold_estimate(o, at_goal=True)
                 tb.add_plan(o.id, rem, last_hold=hold)
@@ -1713,7 +1716,9 @@ class FleetCore:
             return INF
         return 4.0
 
-    def _start_move(self, r, goal, mode, replan=False, blocked=frozenset(), allow_flip=True):
+    # [수정 2026-12-15] 작업 지시 58: 인자 blocked 삭제. 조율하지 않는
+    # 플래너의 재계획에서만 값을 넘겼고 그 플래너를 지웠음(T-123)
+    def _start_move(self, r, goal, mode, replan=False, allow_flip=True):
         """로봇 r 의 goal 까지 경로를 계획해 채택한다.
 
         순서: 함께 계획(CCBS) -> 방금 못 간 노드 피하기 -> 기본 계획 ->
@@ -1725,7 +1730,6 @@ class FleetCore:
             goal: 목적 지점(노드 또는 지점 이름).
             mode: NORMAL, GUIDE, YIELD.
             replan: 진행 중 경로의 재계획(기록 REPLAN, _adopt 참고).
-            blocked: 계획에서 뺄 노드(조율하지 않는 재계획).
             allow_flip: 함께 계획·우선순위 뒤집기 허용.
 
         Returns:
@@ -1760,13 +1764,15 @@ class FleetCore:
         # 목적지 도착 뒤 점유: park 로 복귀면 계속, 아니면 5초
         hold = INF if (r.returning and goal == r.park) else 5.0
         req = PlanRequest(r.id, start, goal, t0, speed, goal_hold=hold,
-                          blocked=blocked, overhead=ov)
+                          overhead=ov)
         c0 = time.perf_counter()  # 계획 시간(plan_ms) 측정
         steps = None
         # 함께 계획하는 계획기(CCBS): 움직이는 다른 로봇과 함께 계획
-        if self.planner.joint and allow_flip and not blocked:
+        # [수정 2026-12-15] 작업 지시 58: 아래 조건들에서 blocked 와 플래너
+        # 조율 여부 삭제(늘 같은 값)
+        if self.planner.joint and allow_flip:
             steps = self._plan_joint(r, req)
-        if steps is None and not blocked and r.avoid_node and self.now < r.avoid_until \
+        if steps is None and r.avoid_node and self.now < r.avoid_until \
                 and r.avoid_node not in (goal, start):
             # the robot just failed to reach this node (obstacle, Nav2 gave up): look for a way round it first
             steps = self.planner.plan(self.graph, PlanRequest(r.id, start, goal, t0, speed, goal_hold=hold,
@@ -1779,13 +1785,14 @@ class FleetCore:
         # 우선순위를 뒤집지 않음. 그러면 서로 끝없이 자리를 바꿈
         quiet = bool(self.graph.map_id) and r.task is None and mode != 'YIELD'
         # 먼 우회이거나 계획이 없으면 길을 막은 유휴 로봇을 비키고 다시 계획
-        if self.prefer_yield and self.planner.coordinated and not blocked and mode != 'YIELD' and not quiet \
+        if self.prefer_yield and mode != 'YIELD' and not quiet \
                 and (steps is None or self._long_way(steps, start, goal)) and self._make_way(r, start, goal):
             # an idle robot stood in the way and is stepping aside now: plan again, the short way is opening up
             steps = self.planner.plan(self.graph, req, self._table(r)) or steps
         # 우회 대신 기다리거나 물러서기(_yield_instead)
-        if steps is not None and self.prefer_yield and self.planner.coordinated and not self.planner.joint \
-                and not blocked and not r.heading and mode != 'YIELD' and not quiet:
+        if steps is not None and self.prefer_yield \
+                and not self.planner.joint \
+                and not r.heading and mode != 'YIELD' and not quiet:
             alt = self._yield_instead(r, req, steps, goal, mode)
             if alt == 'RETREAT':                      # stepped aside; the move continues from the side spot
                 self.m['plan_calls'] += 1
@@ -1794,7 +1801,7 @@ class FleetCore:
             steps = alt or steps
         # [수정 2026-11-17] T-24: 마주 본 두 로봇이 1초마다 서로 뒤집어
         # 아무도 출발하지 못했음. 뒤집힌 쪽은 FLIP_HOLD 동안 되뒤집지 못함
-        if steps is None and self.planner.coordinated and allow_flip \
+        if steps is None and allow_flip \
                 and not quiet and self.now >= r.no_flip_until:
             steps = self.planner.plan(
                 self.graph, req, self._table(r, optimistic=True))
@@ -1839,7 +1846,7 @@ class FleetCore:
         # [수정 2026-11-18] W8-3: 계획 성공이면 실패 묶음을 지움
         r.plan_fail = None
         # [수정 2026-11-17] T-23: 계획에 든 대기와 양보하지 않은 이유를 기록
-        self._log_plan_notes(r, steps, start, goal, mode, blocked)
+        self._log_plan_notes(r, steps, start, goal, mode)
         self._adopt(r, steps, goal, mode, replan)
         return True
 
@@ -1869,7 +1876,7 @@ class FleetCore:
         return ''
 
     def _log_plan_notes(self, r: Robot, steps: list, start: str, goal: str,
-                        mode: str, blocked: frozenset) -> None:
+                        mode: str) -> None:
         """채택한 계획의 대기(PLAN_WAIT)와 우회 이유(YIELD_SKIP)를 기록함.
 
         Args:
@@ -1878,12 +1885,12 @@ class FleetCore:
             start: 출발 노드.
             goal: 목적 노드.
             mode: 주행 모드.
-            blocked: 계획에서 뺀 노드(조율하지 않는 재계획).
         """
         if len(steps) < 2 or mode == 'YIELD':
             return
         task_id = r.task.id if r.task else ''
-        if self.planner.coordinated and steps[0].arrive > 0:
+        # [수정 2026-12-15] 작업 지시 58: 플래너 조율 여부 조건 삭제
+        if steps[0].arrive > 0:
             waits = [(i, s.depart - s.arrive) for i, s in enumerate(steps[:-1])
                      if s.depart - s.arrive > 1.0]
             if waits:
@@ -1905,11 +1912,11 @@ class FleetCore:
             return
         limit = max(short * self.yield_detour_ratio,
                     short + self.yield_detour_min)
-        if blocked:
-            why = 'uncoordinated_replan'
-        elif not self.prefer_yield:
+        # [수정 2026-12-15] 작업 지시 58: 조율하지 않는 재계획 사유 삭제(그런
+        # 재계획이 없음)
+        if not self.prefer_yield:
             why = 'prefer_yield_off'
-        elif not self.planner.coordinated or self.planner.joint:
+        elif self.planner.joint:
             why = 'planner_without_yield'
         elif length <= limit:
             why = 'below_threshold'
@@ -2388,7 +2395,8 @@ class FleetCore:
         if r.idx >= len(r.route) - 1:  # 마지막 노드: 허가할 구간 없음
             return
         # 시각이 있는 계획: 출발 시각 전에는 허가하지 않음
-        timed = self.planner.coordinated and r.route[0].arrive > 0
+        # [수정 2026-12-15] 작업 지시 58: 플래너 조율 여부 조건 삭제
+        timed = r.route[0].arrive > 0
         cur = r.route[r.idx]
         if timed:
             if self.now < cur.depart - 0.05:
@@ -2518,11 +2526,10 @@ class FleetCore:
         if mutual and not stuck and self._rank(r) > self._rank(o) and \
                 self.now - r.wait_since < 2.5 * self.stall_timeout:
             return
-        # 비조율 계획기는 다른 로봇이 잡은 노드를 빼고 다시 계획
-        blocked = frozenset(n for x in self.robots.values() if x.id != r.id for n in x.held)
+        # [수정 2026-12-15] 작업 지시 58: 다른 로봇이 잡은 노드를 빼고 다시
+        # 계획하던 분기 삭제(조율하지 않는 플래너 전용이었음, T-123)
         self.m['replans'] += 1
-        ok = self._start_move(r, r.goal, r.mode, replan=True,
-                              blocked=blocked if not self.planner.coordinated else frozenset())
+        ok = self._start_move(r, r.goal, r.mode, replan=True)
         # 새 계획의 첫 구간이 비어 있으면 끝
         if ok and r.route and len(r.route) > 1 and self._blocker(r.route[1].node, r.id) is None:
             return
@@ -2654,16 +2661,16 @@ class FleetCore:
             self.io.cancel_route(r.id)
         self.m['retreats'] += 1
         r.plan_version += 1
-        timed = self.planner.coordinated
+        # [수정 2026-12-15] 작업 지시 58: 시각 없는(0.0) 물러나기 경로 삭제.
+        # 모든 플래너가 시각을 계획함
         t, steps = self.now, []
         for a, b in zip(path, path[1:] + [None]):
             # [수정 2026-11-18] W6: 물러나는 구간에도 구간 지연 포함
             dt = (self.plan_overhead + self.graph.dist(a, b) / self.speed
                   if b else 4.0)
-            steps.append(Step(a, t if timed else 0.0, t if timed else 0.0))
+            steps.append(Step(a, t, t))
             t += dt
-        if timed:
-            steps[-1].depart = t
+        steps[-1].depart = t
         r.route, r.idx, r.granted = steps, 0, 0
         r.wait_since, r.blocked_by = None, ''
         # [수정 2026-11-17] T-26: 비켜 준 유휴 로봇이 원래 노드로 돌아감.

@@ -16,7 +16,7 @@ class SippPlanner(PathPlanner):
     """우선순위 SIPP 플래너(PLANNERS['sipp']). 기본 계획기는 ccbs."""
 
     name = 'sipp'
-    coordinated = True
+    # [수정 2026-12-15] 작업 지시 58: coordinated 속성 삭제(base.py 참고)
     description = '우선순위 SIPP (연속 시간, 안전 구간 탐색)'
 
     # [수정 2026-12-09] start_limit 추가: CCBS 하위 탐색에서 출발 노드
