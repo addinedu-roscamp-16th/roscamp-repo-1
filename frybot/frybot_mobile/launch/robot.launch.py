@@ -18,6 +18,8 @@ The central PC runs
   drivers:=false   the Pinky drivers are already running in this namespace
   drivers:=pinky_pro   use the external pinky_bringup (bringup_robot.launch.xml) as before 2026-11-17
   ai_host:=<ip>    AI server (camera stream stand-in), default: 127.0.0.1
+  guest_follow_check:=false     [수정 2026-12-16] 작업 지시 67: 기본 true.
+      안내 중 손님이 따라오는지 보지 않고 테이블까지 감(시험용)
   guest_track_required:=false   [수정 2026-11-17] G4: 기본 true. 손님 추적 값이 없어도 안내를 출발(시험용)
   serving_arm:=real   [수정 2026-11-20] 팔 작업을 서빙 팔의 실물 구동부
       (/<robot>/serving_arm/arm_job, 팔 Pi 의 serving_arm.launch.py)로 넘김.
@@ -33,10 +35,12 @@ The central PC runs
       [수정 2026-11-25] MT-7: 노드 기본값 0.5 -> 0.3 s
       0 이하는 감시를 끔(경고 로그), 2 s 를 넘거나 숫자가 아니면 런치가 멈춤.
       robot_remote 는 --arg cmd_vel_timeout:=0.3 또는 등록부 launch_args
-  expression:=true   [수정 2026-12-15] 작업 지시 59: 기본 false. LCD 표정
-      (pinky_emotion)·LED(pinky_led) 서버와, /voice_event 를 받아 이들을
-      부르는 robot_expression(frybot_voice)을 띄움. 로봇에 없는 패키지는
+  expression:=true   [수정 2026-12-15] 작업 지시 59: 기본 false. LED 서버
+      (pinky_led)와, /voice_event 를 받아 LCD·LED 를 바꾸는
+      robot_expression(frybot_voice)을 띄움. 로봇에 없는 패키지는
       로그만 남기고 건너뜀(주행 기동은 그대로). 실기기 확인 필요
+      [수정 2026-12-16] 작업 지시 63: emotion_server(pinky_emotion)는 띄우지
+      않음. LCD 는 robot_expression 이 필요할 때만 직접 그림
   imu:=false   [수정 2026-12-15] 작업 지시 60: 기본 true(사용자 결정
       2026-12-15). 드라이버와 함께 pinky_imu 를 띄워 IMU(BNO055) 값을
       /<robot>/imu_raw 로 냄(기록용, 주행·위치 추정에는 쓰지 않음).
@@ -63,7 +67,7 @@ from frybot_mobile.navigator import serving_arm_sim_node
 
 # [수정 2026-12-15] 작업 지시 59: 신규
 def expression_actions(rid: str) -> list:
-    """표정·LED 서버와 robot_expression 노드(expression:=true 일 때).
+    """LED 서버와 robot_expression 노드(expression:=true 일 때).
 
     없는 패키지를 그대로 띄우면 런치 전체가 멈추므로, 설치된 것만 넣는다.
 
@@ -75,7 +79,8 @@ def expression_actions(rid: str) -> list:
     """
     acts = []
     for package, executable, params in (
-            ('pinky_emotion', 'emotion_server', {}),
+            # [수정 2026-12-16] 작업 지시 63: emotion_server 삭제. 늘 그려
+            # CPU 를 쓰고, LCD 는 한 프로그램(robot_expression)만 써야 함
             ('pinky_led', 'led_server', {}),
             ('frybot_voice', 'robot_expression', {'robot_id': rid})):
         try:
@@ -317,6 +322,9 @@ def setup(context):
                                   # 출발하지 않음(사람 옆에서 후진하는 동작)
                                   'guest_track_required':
                                       g('guest_track_required') == 'true',
+                                  # [수정 2026-12-16] 작업 지시 67: 동행 확인
+                                  'guest_follow_check':
+                                      g('guest_follow_check') == 'true',
                                   # [수정 2026-11-20] 서빙 팔 실물 연결
                                   'serving_arm': g('serving_arm'),
                                   # [수정 2026-11-20] T-49: 초기 자세가 없으면
@@ -359,6 +367,8 @@ def generate_launch_description():
             # [수정 2026-11-18] T-37: 모터·라이다 직렬 포트
             ('motor_port', '/dev/ttyAMA5'), ('lidar_port', '/dev/ttyS0'),
             ('guest_track_required', 'true'),
+            # [수정 2026-12-16] 작업 지시 67: false 면 동행 확인을 통째로 끔
+            ('guest_follow_check', 'true'),
             # [수정 2026-11-20] '' = 서빙 팔 대역, real = 실물 구동부로 넘김
             ('serving_arm', ''),
             # [수정 2026-11-20] T-49: 기동 때 자동 위치 추정(true 기본)

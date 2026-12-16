@@ -24,6 +24,9 @@ UIs:  http://localhost:8080 (reception / table / admin)   http://localhost:8090 
   occupancy_lab_url 기본 http://127.0.0.1:5174)로 보냄. occupancy_lab 은
   따로 띄움(tools/occupancy_lab/run_lab.sh 2). 시뮬 손님은 카메라에 보이지
   않음(착석 뒤 '사람 없음'으로 이용 종료될 수 있음)
+  [수정 2026-12-15] 작업 지시 55: occupancy_source:=oneview 면 송신기가
+  occupancy_lab 대신 OneView 융합 판정(C920 + 천장 카메라,
+  occupancy_oneview_url 기본 http://127.0.0.1:5185)을 읽음. 기본 lab
 
 [수정 2026-12-15] 작업 지시 59: voice(기본 true, 이전 false, 사용자 결정
   2026-12-15)면 관제의 단계별 안내 /voice_event 와 이 PC 의 voice_player 를
@@ -385,6 +388,9 @@ def measured_nodes(map_id, robots, g, st):
                           'auto_home': g('auto_home') == 'true',
                           # [수정 2026-11-18] W6: 계획 구간 지연(초)
                           'plan_overhead': float(g('plan_overhead')),
+                          # [수정 2026-12-16] 작업 지시 66: 화면 동안 섬(초)
+                          'guide_start_hold': float(g('guide_start_hold')),
+                          'guide_arrive_hold': float(g('guide_arrive_hold')),
                           # [수정 2026-11-20] T-47: SERVE·COLLECT 를 받을
                           # 로봇(쉼표, 비면 모든 로봇)
                           'serving_robots': g('serving_robots'),
@@ -551,11 +557,20 @@ def occupancy_camera_nodes(g) -> list:
     """
     if g('occupancy_camera') != 'true':
         return []
-    return [LogInfo(msg='자리 점유: tools/occupancy_lab/run_lab.sh 2 를 따로 '
-                        f"띄우세요(포트 5174, {g('occupancy_lab_url')})"),
+    # [수정 2026-12-15] 작업 지시 55: 송신기 입력 선택(occupancy_source)
+    if g('occupancy_source') == 'oneview':
+        msg = ('자리 점유(C920 + 천장 카메라): tools/occupancy_lab/oneview/'
+               'scripts/table_pose_server.py 를 따로 띄우세요('
+               f"{g('occupancy_oneview_url')})")
+    else:
+        msg = ('자리 점유: tools/occupancy_lab/run_lab.sh 2 를 따로 '
+               f"띄우세요(포트 5174, {g('occupancy_lab_url')})")
+    return [LogInfo(msg=msg),
             Node(package='frybot_ai', executable='occupancy_lab_sender',
                  output='screen',
-                 arguments=['--lab-url', g('occupancy_lab_url'),
+                 arguments=['--source', g('occupancy_source'),
+                            '--lab-url', g('occupancy_lab_url'),
+                            '--oneview-url', g('occupancy_oneview_url'),
                             '--central-url',
                             'http://127.0.0.1:8100/ai/result'])]
 
@@ -623,6 +638,9 @@ def setup(context):
                           # 되어 가상 매장은 예전 값(끔)을 명시
                           'auto_home': False,
                           # [수정 2026-11-18] W6: 계획 구간 지연(초)
+                          # [수정 2026-12-16] 작업 지시 66: 화면 동안 섬(초)
+                          'guide_start_hold': float(g('guide_start_hold')),
+                          'guide_arrive_hold': float(g('guide_arrive_hold')),
                           'plan_overhead': float(g('plan_overhead'))}]),
         # [수정 2026-11-18] P1: web_service 기본이 실기기 값(관리자 명령은
         # 관제 PC 만)이 되어 시뮬은 예전 값을 명시
@@ -725,6 +743,9 @@ def generate_launch_description():
             # [수정 2026-11-18] W6: 계획의 구간 지연(초). 경량 시뮬의 로봇은
             # 지연 없이 움직이므로 0.0
             ('plan_overhead', '0.0'),
+            # [수정 2026-12-16] 작업 지시 66: 안내 시작의 happy, 자리 도착
+            # 문구를 보이는 동안 서 있는 시간(초). 0 이면 바로 움직임
+            ('guide_start_hold', '3.5'), ('guide_arrive_hold', '2.0'),
             # [수정 2026-11-20] '' = 서빙 팔 대역, real = 팔 작업을
             # /<로봇>/serving_arm/arm_job 으로 넘김(가짜 서버로 시험)
             ('serving_arm', ''),
@@ -747,5 +768,9 @@ def generate_launch_description():
             # occupancy_show·occupancy_show_geometry)는 occupancy_cam 과
             # 함께 지움
             ('sim_occupancy', 'true'), ('occupancy_camera', 'false'),
-            ('occupancy_lab_url', 'http://127.0.0.1:5174')]
+            ('occupancy_lab_url', 'http://127.0.0.1:5174'),
+            # [수정 2026-12-15] 작업 지시 55: 송신기 입력(lab·oneview),
+            # OneView 융합 판정 주소
+            ('occupancy_source', 'lab'),
+            ('occupancy_oneview_url', 'http://127.0.0.1:5185')]
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in args] + [OpaqueFunction(function=setup)])

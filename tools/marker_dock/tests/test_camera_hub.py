@@ -19,7 +19,12 @@ MD = os.path.dirname(HERE)
 sys.path.insert(0, MD)
 import camera_hub  # noqa: E402
 
-GT = os.path.join(MD, '..', '..', 'frybot', 'frybot_ai', 'frybot_ai', 'guest_tracker.py')
+# [수정 2026-12-16] 작업 지시 64: 팀 저장소(frybot/)와 우리 작업 공간
+# (src/frybot/) 어느 쪽에서도 찾게 함(전에는 여기서 이 시험을 건너뜀)
+_ROOT = os.path.join(MD, '..', '..')
+_SRC = 'src' if os.path.isdir(os.path.join(_ROOT, 'src', 'frybot')) else ''
+GT = os.path.join(_ROOT, _SRC, 'frybot', 'frybot_ai', 'frybot_ai',
+                  'guest_tracker.py')
 
 
 def load_split_jpegs():

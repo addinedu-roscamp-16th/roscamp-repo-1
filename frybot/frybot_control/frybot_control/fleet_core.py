@@ -164,9 +164,13 @@ class Task:
     created: float = 0.0  # 접수 시각(관제 시계, 초)
     state: str = 'PENDING'          # PENDING IN_PROGRESS DONE SUSPENDED CANCELED
     robot_id: str = ''  # 맡은 로봇('' = 미배정)
-    # 단계 목록: ('move', 지점, 모드), ('arm', 작업, 초), ('event', 이름)
+    # 단계 목록: ('move', 지점, 모드), ('arm', 작업, 초), ('event', 이름),
+    # ('hold', 이름, 초)
     phases: list = field(default_factory=list)
     pi: int = 0  # 지금 수행할 phases 번호
+    # [수정 2026-12-16] 작업 지시 66: hold 단계에서 더 서 있을 시간(초,
+    # -1 = 서 있는 중이 아님). 보류·끊김 동안은 줄지 않음
+    hold_left: float = -1.0
     carrying: bool = False  # 음식·식기를 싣고 있음
     assigned_at: float = 0.0  # 마지막 배정 시각
     finished_at: float = 0.0  # 완료 시각
@@ -444,6 +448,11 @@ class FleetCore:
         cook_arm_base: 조리 팔 대기 자세(도) {팔: 관절 6개}. None 이면
             COOK_ARM_BASE_DEG(T-109).
         cook_arm_tol: 대기 자세 닿음 기준(도, T-109).
+        guide_start_hold: 안내 시작(AT_START) 뒤 출발 전에 서 있는 시간(초).
+            0 이면 바로 출발. 기본 0 은 오프라인 도구용이고 task_manager
+            기본은 3.5(작업 지시 66).
+        guide_arrive_hold: 자리 도착(ARRIVED) 뒤 임무를 끝내기 전에 서 있는
+            시간(초). 기본 0, task_manager 기본은 2.0(작업 지시 66).
 
     [수정 2026-12-11] 작업 지시 47 C-10(T-109): 인자 cook_cell 삭제. 볶음밥은
     늘 양팔 조리 셀 공정.
@@ -470,8 +479,13 @@ class FleetCore:
                  block_wait=10.0, block_detour_max=2,
                  block_retry_sec=20.0,
                  cell_cook_sec=100.0, cook_arm_base=None,
-                 cook_arm_tol=COOK_ARM_BASE_TOL):
+                 cook_arm_tol=COOK_ARM_BASE_TOL,
+                 guide_start_hold=0.0, guide_arrive_hold=0.0):
         self.io = io  # 출력: 경로·허가·팔 작업·로그
+        # [수정 2026-12-16] 작업 지시 66: 로봇 화면(happy, 도착 문구)을 보여
+        # 주는 동안 서 있는 시간(초)
+        self.guide_start_hold = guide_start_hold
+        self.guide_arrive_hold = guide_arrive_hold
         # [수정 2026-12-01] 실측 지도 매장 시뮬: COOK 을 받을지(기본 거절)
         self.cooking = cooking
         # [수정 2026-12-11] 작업 지시 47 C-10(T-109): cook_cell 스위치 삭제
@@ -719,8 +733,14 @@ class FleetCore:
         """임무 종류별 단계 목록(phases)을 만든다(지점 이름 사용)."""
         tbl = f'T{t.table_id}:serve'                 # serving / collecting point(s) of the table
         if t.type == 'GUIDE':
-            return [('move', 'ENTRANCE', 'NORMAL'), ('event', 'AT_START'), ('move', f'T{t.table_id}:guide', 'GUIDE'),
-                    ('event', 'ARRIVED')]
+            # [수정 2026-12-16] 작업 지시 66: 이벤트(화면·음성)는 도착 즉시
+            # 내고, 그 뒤 정한 시간만큼 선 다음 움직임(0 이면 예전과 같음)
+            phases = [('move', 'ENTRANCE', 'NORMAL'), ('event', 'AT_START'),
+                      ('hold', 'GUIDE_START', self.guide_start_hold),
+                      ('move', f'T{t.table_id}:guide', 'GUIDE'),
+                      ('event', 'ARRIVED'),
+                      ('hold', 'GUIDE_ARRIVE', self.guide_arrive_hold)]
+            return [ph for ph in phases if ph[0] != 'hold' or ph[2] > 0]
         if t.type == 'SERVE':
             pickup = MENU[t.menu]['pickup']
             return [('move', pickup, 'NORMAL'), ('arm', 'LOAD', 3.0), ('event', 'LOADED'),
@@ -770,6 +790,7 @@ class FleetCore:
         self._log_battery()
         self._schedule()  # 대기 임무 배정·재배정
         for r in self.robots.values():
+            self._hold_tick(r, dt)  # [수정 2026-12-16] 작업 지시 66
             # 재계획 요청: 보류 임무·양보 대기 중이 아니면 다시 계획하고,
             # 실패하면 서 있는 로봇은 물러섬
             held_task = bool(r.task and r.task.state == 'SUSPENDED')
@@ -1278,6 +1299,7 @@ class FleetCore:
     def _assign(self, t, r):
         """임무 t 를 로봇 r 에 배정하고 첫 단계를 시작한다."""
         t.robot_id, t.state, t.assigned_at, t.pi = r.id, 'IN_PROGRESS', self.now, 0
+        t.hold_left = -1.0  # [수정 2026-12-16] 작업 지시 66
         r.task, r.returning = t, False
         # [수정 2026-12-01] T-69: 새 임무가 미룬 복귀를 대신함
         r.return_wait = ''
@@ -1375,8 +1397,9 @@ class FleetCore:
         """로봇 r 의 임무를 진행할 수 있는 데까지 진행한다.
 
         event 단계는 바로 처리하고, move 는 경로를 계획한 뒤, arm 은 팔
-        작업을 보낸 뒤 돌아온다(끝나면 _arrived·on_arm_result 가 다시
-        부름). 단계를 모두 마치면 임무를 DONE 으로 하고 복귀시킨다.
+        작업을 보낸 뒤, hold 는 남은 시간을 정한 뒤 돌아온다(끝나면
+        _arrived·on_arm_result·_hold_tick 이 다시 부름). 단계를 모두 마치면
+        임무를 DONE 으로 하고 복귀시킨다.
         """
         t = r.task
         while t and t.state == 'IN_PROGRESS':
@@ -1433,6 +1456,37 @@ class FleetCore:
                 self.io.arm_job(r.id, t.id, ph[1], ph[2], {'table_id': t.table_id, 'menu': t.menu})
                 self.io.log('ARM_START', task_id=t.id, robot_id=r.id, zone_id=r.node, result=ph[1])
                 return
+            # [수정 2026-12-16] 작업 지시 66: 화면을 보여 주는 동안 섬. 보류
+            # 뒤 재개하면 남은 시간부터 이어 감
+            if ph[0] == 'hold':
+                if t.hold_left < 0:
+                    t.hold_left = ph[2]
+                    self.io.log('HOLD_START', task_id=t.id, robot_id=r.id,
+                                zone_id=r.node, result=ph[1],
+                                reason=f'sec={ph[2]:g}')
+                return
+
+    # [수정 2026-12-16] 작업 지시 66: 신규
+    def _hold_tick(self, r: Robot, dt: float) -> None:
+        """서 있는(hold) 단계의 남은 시간을 줄이고, 다 되면 다음 단계로 넘긴다.
+
+        임무가 보류됐거나 로봇이 끊겼거나 정지 중이면 줄이지 않는다.
+
+        Args:
+            r: 로봇.
+            dt: 지난 tick 부터의 시간(초).
+        """
+        t = r.task
+        if (t is None or t.hold_left < 0 or t.state != 'IN_PROGRESS'
+                or not r.online or r.estop):
+            return
+        # 먼저 확인하고 줄임: tick 사이에 시작해도 정한 시간보다 짧지 않게
+        if t.hold_left > 1e-6:
+            t.hold_left = max(0.0, t.hold_left - dt)
+            return
+        t.hold_left = -1.0
+        t.pi += 1
+        self._run_phase(r)
 
     def _table_side(self, r, table):
         """Service node of a table that can be approached from several sides: the nearest one for this robot, with a
@@ -1703,6 +1757,12 @@ class FleetCore:
             # 뒤 로봇이 막다른 자리까지 들어와 둘 다 멈췄음(W5)
             if t and t.type == 'MOVE' and t.pi + 1 >= len(t.phases):
                 return INF
+            # [수정 2026-12-16] 작업 지시 66: 이벤트 뒤에 서 있을 시간
+            for ph in t.phases[t.pi + 1:] if t else ():
+                if ph[0] == 'move':
+                    break
+                if ph[0] == 'hold':
+                    return max(4.0, ph[2] + 2.0)
             return 4.0
         if o.arm_busy:
             return max(1.0, o.arm_until - self.now) + 2.0
@@ -1714,6 +1774,9 @@ class FleetCore:
         if not o.online or (not o.route and o.task is not None
                             and o.task.state == 'SUSPENDED'):
             return INF
+        # [수정 2026-12-16] 작업 지시 66: 화면을 보여 주며 서 있는 중
+        if o.task is not None and o.task.hold_left >= 0:
+            return max(4.0, o.task.hold_left + 2.0)
         return 4.0
 
     # [수정 2026-12-15] 작업 지시 58: 인자 blocked 삭제. 조율하지 않는
@@ -3890,6 +3953,11 @@ class FleetCore:
                     return False, 'only a suspended AMR task can be reassigned'
                 if t.carrying:
                     return False, 'food/dishes already loaded on the AMR: cannot hand over, remake required'
+                # [수정 2026-12-16] 작업 지시 66: 도착 문구를 보이던 중 보류된
+                # 안내는 손님이 이미 자리에 있으므로 처음부터 다시 하지 않음
+                if ('event', 'ARRIVED') in t.phases[:t.pi]:
+                    return False, ('손님이 이미 자리에 도착함: 재시도'
+                                   '(RETRY_TASK)나 취소(CANCEL_TASK)를 하세요.')
                 old = self.robots.get(t.robot_id)
                 if old:
                     old.task = None

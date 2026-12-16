@@ -68,7 +68,7 @@ from frybot_control.map_catalog import require_map_id
 from frybot_control.map_catalog import dock_backwards as map_dock_backwards
 from frybot_interfaces.action import ArmJob, NavigateRoute
 from frybot_interfaces.msg import ArmStatus, FleetHeartbeat, GuestTrack
-from frybot_interfaces.msg import RobotStatus, TrafficGrant
+from frybot_interfaces.msg import RobotStatus, TrafficGrant, Waypoint
 
 from .arm_common import JOINTS, REST, CameraStreamer, arm_pose
 # [수정 2026-11-20] T-49: 기동 때 자동 위치 추정과 마지막 자세 저장
@@ -199,6 +199,9 @@ class MobileController(Node):
         # guest_track_stale: 이 시간(초)보다 오래된 값은 "놓침"으로 봄
         self.track_required = p('guest_track_required', False).value
         self.track_stale = p('guest_track_stale', 1.5).value
+        # [수정 2026-12-16] 작업 지시 67: false 면 안내 중 동행 확인을 하지
+        # 않음(추적 값이 어떻게 오든 계속 감)
+        self.follow_check = p('guest_follow_check', True).value
         self.track = None            # (visit_id, visible, distance, 수신 시각)
         self.guide_goal = None       # 진행 중인 안내 경로의 목표 핸들
         self.track_warned = False  # 추적 없음 경고를 한 번만 냄
@@ -357,7 +360,7 @@ class MobileController(Node):
         self.docks = {(round(d['x'], 3), round(d['y'], 3)): d for d in docks().values()}
         # [프로토A+ 2026-12-10] 조리대 마커 도킹 연결(환경변수 MARKER_DOCK=1 일 때만). 경로가 [.., A1|B1, D1_IN, D1_STOP]
         # 로 끝나고 A1|B1 에 도착하면, 나머지 구간(D1_IN, D1_STOP, 후진 도킹) 대신 사용자의 마커 도킹 프로그램
-        # (aruco_dock_counter.py, /dock/cmd 에 'dock 29', /dock/state 로 결과)을 실행한다. 아니면 원래 동작.
+        # (aruco_dock_counter.py, /<로봇>/dock/cmd 에 'dock 29', /<로봇>/dock/state 로 결과)을 실행한다. 아니면 원래 동작.
         # [수정 2026-12-15] 팀 저장소 반영(Hyunwoo0908, PR #27):
         #   마커 도킹 기본 켜짐(MARKER_DOCK 기본 0 → 1)
         # 기본 켜짐. MARKER_DOCK=0 으로 끈다
@@ -379,8 +382,13 @@ class MobileController(Node):
         self.md_chg_yaw = math.radians(float(os.environ.get('MARKER_DOCK_CHARGER_YAW_DEG', '0')))
         self.md_turn_timeout = float(os.environ.get('MARKER_DOCK_TURN_TIMEOUT', '20'))
         if self.md_on:
-            self.md_pub = self.create_publisher(String, '/dock/cmd', 10)
-            self.create_subscription(String, '/dock/state', self._md_cb, 10, callback_group=cb)
+            # [수정 2026-12-16] 작업 지시 64, T-127: 전역 /dock/cmd·state 를
+            # 로봇별로 나눔(전에는 명령 하나에 여러 로봇이 함께 움직였음)
+            self.md_pub = self.create_publisher(
+                String, f'/{self.rid}/dock/cmd', 10)
+            self.create_subscription(
+                String, f'/{self.rid}/dock/state', self._md_cb, 10,
+                callback_group=cb)
             self.get_logger().info(f'{self.rid}: marker dock hook ON (marker {self.md_id}, from {sorted(self.md_from)} '
                                    f'-> {self.md_last}, timeout {self.md_timeout:.0f} s)')
         # [수정 2026-11-26] 후진 도킹(사용자 결정 방안 다: 모든 도크 후진).
@@ -870,6 +878,19 @@ class MobileController(Node):
                                    'treating the route as arrived')
             reached = self.reached = 0
             self.node_id, self.drive_error = route[0].node_id, False
+        # [수정 2026-12-16] 작업 지시 67 보충 6: 조리대도 같은 예외. 마커로
+        # 도킹한 자리가 D1_STOP 에서 9 cm 라 같은 자리의 다음 임무가
+        # DOCK_NO_ENTRY 로 보류됐음(실기기 20261216_05)
+        if (len(route) == 1 and reached < 0 and self.md_on
+                and self.drive != 'kinematic' and not guide and not yielding
+                and self._md_counter_parked(route[0])):
+            off = math.hypot(route[0].x - self.x, route[0].y - self.y)
+            self.get_logger().info(
+                f'{self.rid}: already parked at {route[0].node_id} (back to '
+                f'the wall, {off * 1000:.0f} mm from the node): treating the '
+                'route as arrived')
+            reached = self.reached = 0
+            self.node_id, self.drive_error = route[0].node_id, False
         if len(route) == 1 and reached < 0:
             off = math.hypot(route[0].x - self.x, route[0].y - self.y)
             if (self.docks.get((round(route[0].x, 3), round(route[0].y, 3)))
@@ -996,12 +1017,17 @@ class MobileController(Node):
                 if (tgt == len(route) - 2 and route[-1].node_id == self.md_last
                         and route[tgt - 1].node_id in self.md_from):
                     md_id = self.md_id
+                    # [수정 2026-12-16] 작업 지시 67 보충 5: 조리대도 먼저 벽
+                    # 쪽으로 맞춤(전에는 도착한 방향 그대로 시작. 실기기
+                    # 20261216_01 에서 12도 틀어져 시작해 앞 벽을 놓침,
+                    # 각도가 원인인지는 확인 필요)
+                    md_face = self._md_counter_yaw(route[-1])
                 elif (tgt == len(route) - 1 and route[-1].node_id in self.md_chg
                         and route[tgt - 1].node_id == self.md_chg[route[-1].node_id][0]
                         and math.hypot(route[tgt - 1].x - self.x, route[tgt - 1].y - self.y) < 0.15):
                     md_id, md_face = self.md_chg[route[-1].node_id][1], self.md_chg_yaw
             if md_id is not None and self._md_ready(gh):
-                if md_face is not None:                           # 충전대: 먼저 벽 쪽으로 돌림
+                if md_face is not None:                           # 먼저 벽 쪽으로 돌림
                     why = self._md_turn(gh, md_face, dt)
                     if why == 'STOPPED':
                         continue
@@ -1044,7 +1070,8 @@ class MobileController(Node):
                     return res
             # [수정 2026-11-17] UR-03: 동행 확인을 추적 토픽 기준으로 바꿈
             # (_guest_away). 멈춤·재출발 거리와 시간 초과는 그대로
-            if guide and tgt > 0:
+            # [수정 2026-12-16] 작업 지시 67: follow_check 가 꺼지면 건너뜀
+            if guide and tgt > 0 and self.follow_check:
                 limit = self.resume_dist if self.nav_state == 'PAUSED_GUEST' else self.follow_dist
                 if self._guest_away(goal.visit_id, limit):        # SR-007: guest fell behind -> stop and wait
                     self._stop()
@@ -1518,9 +1545,9 @@ class MobileController(Node):
         self.md_state = m.data
 
     # [수정 2026-12-15] 팀 저장소 반영(Hyunwoo0908, PR #27):
-    #   신규. /dock/cmd 를 듣는 도킹 프로그램이 있는지 확인
+    #   신규. /<로봇>/dock/cmd 를 듣는 도킹 프로그램이 있는지 확인
     def _md_ready(self, gh) -> bool:
-        """도킹 프로그램(/dock/cmd 를 듣는 쪽)이 켜져 있는가.
+        """도킹 프로그램(/<로봇>/dock/cmd 를 듣는 쪽)이 켜져 있는가.
 
         없으면 도킹을 건너뛰고 원래 이동으로 간다.
         """
@@ -1533,7 +1560,7 @@ class MobileController(Node):
             self.md_skip_gh = gh
             self.get_logger().warn(
                 f'{self.rid}: marker dock program is not running '
-                f'(no /dock/cmd listener): skipping marker dock, '
+                f'(no /{self.rid}/dock/cmd listener): skipping marker dock, '
                 f'using the normal route to {self.md_last}')
         return False
 
@@ -1584,6 +1611,46 @@ class MobileController(Node):
             return 'STOPPED'
         finally:
             self._stop()                                        # 어떤 이유로 끝나도(예외 포함) 반드시 정지
+
+    # [수정 2026-12-16] 작업 지시 67 보충 5: 신규. 조리대 도킹 시작 방향
+    def _md_counter_yaw(self, node: Waypoint) -> float | None:
+        """조리대 도크에서 벽 쪽을 보는 맵 방향을 지도에서 구한다.
+
+        Args:
+            node: 경로의 마지막 노드(조리대 도크).
+
+        Returns:
+            방향(rad). 벽에 등을 대는 도크(dock_backwards)는 도크 yaw 의
+            반대. 지도에 도크 자세가 없으면 None(돌리지 않음).
+        """
+        dock = self.docks.get((round(node.x, 3), round(node.y, 3)))
+        if dock is None:
+            return None
+        return wrap(dock['yaw'] + (math.pi if self.dock_backwards else 0.0))
+
+    # [수정 2026-12-16] 작업 지시 67 보충 6: 신규. 다시 켠 뒤에도 되도록
+    # 도킹했다는 기억 없이 지금 자세만 봄
+    def _md_counter_parked(self, node: Waypoint) -> bool:
+        """조리대 도크에 벽을 등지고 이미 서 있는 자세인지 본다.
+
+        Args:
+            node: 경로의 노드.
+
+        Returns:
+            node 가 조리대 도크이고, 벽을 등진 방향에서 30도 안, 노드에서
+            벽 쪽으로 -4 ~ +12 cm, 옆으로 9 cm 안이면 True. D1_IN 은 벽
+            쪽 -11 cm 라 들지 않음.
+        """
+        if node.node_id != self.md_last:
+            return False
+        wall = self._md_counter_yaw(node)
+        if wall is None:
+            return False
+        dx, dy = self.x - node.x, self.y - node.y
+        toward = dx * math.cos(wall) + dy * math.sin(wall)
+        side = -dx * math.sin(wall) + dy * math.cos(wall)
+        return (abs(wrap(self.yaw - wall - math.pi)) <= math.radians(30)
+                and -0.04 <= toward <= 0.12 and abs(side) <= 0.09)
 
     def _md_turn(self, gh, face, dt) -> str:
         """제자리에서 맵 방향 face(rad)로 돌린다. '' = 완료, 'STOPPED' = 비상정지·취소, 그 밖은 실패 사유."""

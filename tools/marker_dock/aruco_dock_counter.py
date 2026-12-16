@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """마커 도킹 - 조리대 + 충전대 (Pinky 에서 실행). 원래 aruco_dock.py 는 고치지 않고 불러다 쓴다.
 
-  python3 ~/pinky_reverse/aruco_dock_counter.py
+  ROBOT_ID=pinky2 python3 ~/pinky_reverse/aruco_dock_counter.py
+
+[수정 2026-12-16] 작업 지시 64: ROBOT_ID 를 주면 scan·odom·cmd_vel·
+us_sensor/range·dock 토픽이 모두 그 로봇 것으로 이어진다(직접 준 -r 이 우선).
+주지 않으면 전역 토픽이라 다른 로봇의 명령에도 움직인다(경고를 냄).
 
 같은 폴더(~/pinky_reverse)에 원래 aruco_dock.py 가 있어야 한다. 명령·상태는 원래와 같다.
-  /dock/cmd  "dock 29" (조리대), "dock 1" (충전대), "undock", "stop"      /dock/state  DONE ... / FAIL ...
+  /<로봇>/dock/cmd  "dock 29" (조리대), "dock 1" (충전대), "undock", "stop"      /<로봇>/dock/state  DONE ... / FAIL ...
 
 마커: AprilTag 36h11, 25 mm.  조리대 마커 번호 29 (바꾸려면 COUNTER_ID=번호 python3 ...)
 
@@ -27,14 +31,21 @@
 
 공통: LiDAR 로 '앞 벽'을 찾을 때 로봇 바로 앞(좌우 5.5 cm) 점만 쓴다 (aruco_dock_wall.py 와 같은 방식).
 회전 안전장치: 회전 중 몸이 3 cm 넘게 밀리면, 시간이 초과되면, /odom 이 끊기면 멈추고 FAIL.
-카메라: CAMERA_STREAM=1 이면 이 프로세스가 카메라를 항상 쥐고 같은 영상을 8554 포트로 손님 추적에 송출한다 (camera_hub.py, 팀 camera_streamer 는 띄우지 말 것).
+카메라: CAMERA_HUB=1 이면 따로 띄운 camera_hub.py 의 화면을 공유 메모리로
+  받는다(2026-12-16, 손님 추적과 함께 쓸 때 권장. shared_frames.py 필요).
+  허브가 없거나 화면이 1초 넘게 오래되면 움직이기 전에 FAIL, 마커를 보며
+  가던 중이면 바로 멈추고 FAIL.
+  CAMERA_STREAM=1 (예전 방식) 이면 이 프로세스가 카메라를 항상 쥐고 같은 영상을 8554 포트로 손님 추적에 송출한다 (camera_hub.py, 팀 camera_streamer 는 띄우지 말 것).
   기본 0 = 예전 동작. 자세한 환경변수는 camera_hub.py 머리말.
 시험용: COUNTER_FLIP=0 python3 ... 이면 회전 없이 앞면 14 cm 정지까지만 하고 출차는 원래대로(후진).
 검증: 도킹·회전·출차 기본 동작은 실물 시험을 했다. 시작 범위·번호 없는 dock·돌기 전 거리 확인·출차 거부는 가짜 로봇 모형 시험만 했고 실물은 아직.
 """
 import math
 import os
+import re
 import sys
+import time
+import types
 
 import numpy as np
 
@@ -72,6 +83,16 @@ HOME_STOP = float(os.environ.get('HOME_STOP_CM', '4.5')) / 100.0   # 충전대(H
 COUNTER_SET = dict(stop_dist=COUNTER_STOP)
 CAMERA_STREAM = os.environ.get('CAMERA_STREAM', '0') == '1'   # 1 이면 카메라 허브(항상 켬 + 8554 송출). 0 이면 예전 동작
 HUB = {'hub': None}                                           # main() 이 허브를 만들면 여기에 둔다
+# [수정 2026-12-16] 작업 지시 64: 따로 띄운 camera_hub.py 의 화면을 받음
+CAMERA_HUB = os.environ.get('CAMERA_HUB', '0') == '1'
+FRAME_MAX_AGE = 0.5    # 이보다 오래된 화면으로는 마커를 찾지 않음 [s]
+CAMERA_LOST_SEC = 1.0  # 이보다 오래되면 카메라가 죽은 것으로 봄 [s]
+RESTING = ('IDLE', 'DONE', 'UNDOCKED', 'FAIL')
+# 마커를 보며 가는 상태. FINAL 부터는 원래도 LiDAR 만으로 이어 갈 수 있음
+NEED_CAMERA = ('SEARCH', 'MEASURE', 'TURN', 'SHIFT', 'APPROACH')
+# 로봇별로 나누는 토픽(aruco_dock.py 가 쓰는 전역 이름)
+TOPICS = ('/scan', '/odom', '/cmd_vel', '/dock/cmd', '/dock/state',
+          '/us_sensor/range')
 
 
 def wrap(a):
@@ -334,12 +355,127 @@ def install(mod):
                 return
             node.cam_ok = hub.frame_age() < 1.0
             hub.set_docking(node.state not in ('IDLE', 'DONE', 'UNDOCKED', 'FAIL'))
-        if HUB['hub'] is not None:
+        # [수정 2026-12-16] 작업 지시 64: 따로 띄운 허브를 쓰는 중
+        if isinstance(HUB['hub'], SharedCamera):
+            watch_shared_camera(node, HUB['hub'])
+        elif HUB['hub'] is not None:
             node.create_timer(0.5, hub_watch)
+        warn_global_topics(node)
         return node
 
     mod.fit_wall = fit_wall_ahead
     mod.build_node = build_node
+
+
+# [수정 2026-12-16] 작업 지시 64: 아래 넷은 신규
+class SharedCamera:
+    """따로 띄운 camera_hub.py 의 화면. 허브가 없어도 만들 수 있다."""
+
+    def __init__(self):
+        """공유 메모리를 읽을 준비만 한다."""
+        import shared_frames
+        # 화면은 카메라 스레드가, 나이·도킹 표시는 ROS 스레드가 씀.
+        # 허브가 다시 떠 바꿔 연결할 때 서로 섞이지 않게 따로 둠
+        self.reader = shared_frames.FrameReader()
+        self.status = shared_frames.FrameReader()
+        self.active = lambda: False  # 지금 화면이 필요한지
+
+    def frame_age(self) -> float:
+        """최신 화면이 몇 초 전 것인지(없으면 무한대)."""
+        return self.status.age()
+
+    def stop(self) -> None:
+        """허브에 도킹이 끝났음을 알린다(카메라는 허브 것)."""
+        self.status.set_docking(False)
+
+    def proxy_class(self) -> type:
+        """aruco_dock.camera_loop 이 pinkylib.Camera 대신 쓸 클래스."""
+        shared = self
+
+        class ProxyCamera:
+            """pinkylib.Camera 와 같은 start·get_frame·close."""
+
+            def start(self, width=None, height=None):
+                """허브가 이미 열어 둠. 여기서 실패하면 다시 이어지지 않음."""
+
+            def get_frame(self):
+                """새 화면. 쉬는 중이거나 1초 안에 안 오면 RuntimeError."""
+                if not shared.active():
+                    time.sleep(0.1)
+                    raise RuntimeError('대기 중: 화면을 읽지 않음')
+                end = time.monotonic() + CAMERA_LOST_SEC
+                while time.monotonic() < end:
+                    frame = shared.reader.read(FRAME_MAX_AGE)
+                    if frame is not None:
+                        return frame
+                    time.sleep(0.01)
+                raise RuntimeError('카메라 허브의 새 화면이 없음')
+
+            def close(self):
+                """카메라는 허브가 닫는다."""
+
+        return ProxyCamera
+
+
+def watch_shared_camera(node, shared: SharedCamera) -> None:
+    """허브 화면이 끊기면 도킹을 시작하지 않거나 멈추게 한다.
+
+    Args:
+        node: aruco_dock 노드(조리대 기능을 더한 것).
+        shared: 허브 화면.
+    """
+    # cam_ok 를 물을 때마다 재서, dock 명령이 옛 판단으로 시작하지 않게 함.
+    # 원본이 cam_ok = True 로 쓰는 것은 무시
+    type(node).cam_ok = property(
+        lambda _: shared.frame_age() < CAMERA_LOST_SEC, lambda _, value: None)
+    shared.active = lambda: not IDLE_SAVE or node.state not in RESTING
+
+    def watch():
+        if node.state in NEED_CAMERA and not node.cam_ok:
+            node.finish('FAIL', '카메라 허브 화면이 끊김')
+        shared.status.set_docking(node.state not in RESTING)
+    node.create_timer(0.1, watch)
+
+
+def robot_remaps(robot_id: str) -> list[str]:
+    """로봇 이름으로 토픽을 잇는 ROS 인자. 이름이 없으면 빈 목록.
+
+    Args:
+        robot_id: 예: pinky2.
+
+    Raises:
+        ValueError: 토픽 이름에 쓸 수 없는 로봇 이름.
+    """
+    if not robot_id:
+        return []
+    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', robot_id):
+        raise ValueError(f'ROBOT_ID 가 잘못됨: {robot_id!r} (예: pinky2)')
+    args = ['--ros-args']
+    for topic in TOPICS:
+        args += ['-r', f'{topic}:=/{robot_id}{topic}']
+    return args
+
+
+def warn_global_topics(node) -> None:
+    """로봇 이름 없는 전역 토픽을 쓰면 눈에 띄게 알린다."""
+    names = [t for t in TOPICS if node.resolve_topic_name(t) == t]
+    if names:
+        node.get_logger().error(
+            '!!! 전역 토픽을 씀: ' + ', '.join(names) + ' !!! 다른 로봇의 '
+            '명령·센서가 섞일 수 있고, 관제의 도킹 명령(/<로봇>/dock/cmd)은 '
+            '받지 못합니다. ROBOT_ID=pinky2 처럼 로봇 이름을 주세요')
+
+
+def start_shared_camera() -> SharedCamera:
+    """CAMERA_HUB=1: pinkylib 자리에 허브 화면을 읽는 대역을 넣는다."""
+    shared = SharedCamera()
+    # 카메라 라이브러리를 이 프로세스에 올리지 않게 모듈째 대신함
+    # (aruco_dock 은 pinkylib 에서 Camera 만 씀)
+    module = types.ModuleType('pinkylib')
+    module.Camera = shared.proxy_class()
+    sys.modules['pinkylib'] = module
+    HUB['hub'] = shared
+    return shared
 
 
 def start_camera_hub():
@@ -355,7 +491,17 @@ def start_camera_hub():
 
 def main():
     install(aruco_dock)
-    if CAMERA_STREAM:
+    # [수정 2026-12-16] 작업 지시 64: 로봇 이름 하나로 토픽을 이음. 이름
+    # 바꾸기는 먼저 나온 것이 이기므로, 직접 준 -r 이 우선하게 맨 뒤에 붙임
+    try:
+        sys.argv += robot_remaps(os.environ.get('ROBOT_ID', '').strip())
+    except ValueError as e:
+        sys.exit(str(e))
+    if CAMERA_HUB:
+        start_shared_camera()
+        note = ' (CAMERA_STREAM=1 은 무시)' if CAMERA_STREAM else ''
+        print(f'[카메라] camera_hub.py 의 화면을 받아 씀{note}', flush=True)
+    elif CAMERA_STREAM:
         start_camera_hub()
         print('[카메라] 허브 사용: 카메라를 항상 켜 두고 손님 추적으로 송출 (끄려면 CAMERA_STREAM=0)', flush=True)
     # 실물 마커 기본값 (뒤에 직접 준 --ros-args 값이 있으면 그 값이 우선)
@@ -367,7 +513,7 @@ def main():
         aruco_dock.main()
     finally:
         if HUB['hub'] is not None:
-            HUB['hub'].stop()      # 카메라를 닫는다
+            HUB['hub'].stop()      # 예전 방식이면 카메라를 닫는다
 
 
 if __name__ == '__main__':

@@ -573,6 +573,11 @@ class Restaurant:
             # [수정 2026-12-11] 작업 지시 48 D(T-114): 테이블 바꾸기 확인
             # (RETABLED, _retable_event) 삭제. 관제가 테이블을 바꾸지 않음
             t = self.tables[v['table']]
+            # [수정 2026-12-16] 작업 지시 66: 도착 뒤 로봇이 잠시 서 있는 동안
+            # 보류·재개·취소돼도 이미 앉은 손님의 방문·테이블은 그대로 둠
+            if v['seated'] and st in ('SUSPENDED', 'RESUMED', 'REASSIGNED',
+                                      'CANCELED'):
+                return
             if st == 'ASSIGNED':
                 v['robot'] = e['robot_id']
             elif st == 'AT_START':
