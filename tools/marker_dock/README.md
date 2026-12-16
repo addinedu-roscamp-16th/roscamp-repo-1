@@ -23,10 +23,21 @@ cd tools/marker_dock && python3 aruco_dock_counter.py --ros-args -r /scan:=/pink
 ```
 도킹 프로그램은 도킹·출차 중이 아닐 때 마커 인식을 쉬게 한다(`IDLE_SAVE=0` 이면 항상 인식).
 ### 카메라 허브 (선택, 기본 꺼짐)
-`CAMERA_STREAM=1 python3 aruco_dock_counter.py ...` 로 켜면 도킹 프로그램이 전면 카메라를 항상 쥐고, 같은 영상을 TCP 8554 로 손님 추적(guest_tracker)에 송출한다(`camera_hub.py`). 도킹은 JPEG 를 거치지 않은 원본 프레임을 쓴다. **이때 팀 `camera_streamer` 는 띄우지 않는다**(카메라·포트 충돌). 기본 0 이면 예전과 완전히 같다(되돌리기: 변수를 빼고 다시 실행).
+로봇에서 도킹 프로그램을 아래처럼 `CAMERA_STREAM=1` 을 붙여 켠다(로봇 이름 `pinky3` 와 폴더는 자기 환경에 맞게 바꾼다).
+```bash
+cd ~/pinky_reverse && CAMERA_STREAM=1 python3 aruco_dock_counter.py --ros-args -r /scan:=/pinky3/scan -r /odom:=/pinky3/odom -r /cmd_vel:=/pinky3/cmd_vel
+```
+이렇게 켜면 도킹 프로그램이 전면 카메라를 항상 쥐고, 같은 영상을 TCP 8554 로 손님 추적(guest_tracker)에 송출한다(`camera_hub.py`). 도킹은 JPEG 를 거치지 않은 원본 프레임을 쓴다. **이때 팀 `camera_streamer` 는 띄우지 않는다**(카메라·포트 충돌). 기본 0 이면 예전과 완전히 같다(되돌리기: 변수를 빼고 다시 실행).
 환경변수: `CAMERA_STREAM_PORT`(8554) `CAMERA_STREAM_BIND`(0.0.0.0) `CAMERA_STREAM_FPS`(15) `CAMERA_STREAM_FPS_DOCKING`(기본 같은 값, 0=도킹 중 송출 중지) `CAMERA_STREAM_QUALITY`(70) `CAMERA_STREAM_MAX_CLIENTS`(1, 새 접속이 옛 접속을 끊음) `CAMERA_STREAM_ROTATE`(기본 180; none/180/cw/ccw, 그 외 값은 경고 후 180. 관제 PC 로 보내는 영상만 돌리고 도킹용 프레임은 돌리지 않음) `CAMERA_RETRY_SEC`(2) `CAMERA_CAPTURE_MAX_FPS`(30).
 손님 추적이 접속하지 않으면 JPEG 인코딩을 하지 않는다. 허브 켠 동안 카메라가 죽으면 dock 은 움직이기 전에 FAIL 한다.
-검증: 가짜 카메라 스텁 시험만 했다(`python3 -m unittest discover -s tests`). 실제 pinkylib 카메라의 색 순서·방향·화각·CPU 는 **미확인**(실물 시험 필요).
+PC 의 손님 추적(guest_tracker)은 이 영상을 받도록 `--camera` 로 로봇의 8554 에 연결한다. 2026-12-16 시험에서 쓴 형식(`<로봇주소>` 는 자기 로봇 주소):
+```
+--camera pinky3=<로봇주소>:8554@180
+```
+검증:
+- 가짜 카메라 스텁 시험(`python3 -m unittest discover -s tests`, 16건 통과, 실물 아님).
+- **실물(2026-12-16, pinky3 한 대, 관제 포함 전체 임무):** 허브 영상이 PC 손님 추적으로 들어가 사람(3D 프린터 모형·사람 손)에 번호가 붙었고, 같은 실행에서 조리대 29 마커 도킹과 충전대 H3 주차가 동작했다. 임무 중 `camera disconnected` 는 뜨지 않았다(사용자 보고). 손님 추적이 안내 중 번호를 놓치는 경우는 있었고(팀 고정 방식과 안내 시작 때 로봇 회전 영향으로 보이나 확정 아님) 허브 때문이라는 근거는 없다.
+- **미확인:** 로봇 CPU 부담, 도킹 중 송출 fps, 기존 `rpicam-vid` 영상과의 정량 비교, 영상 방향(허브 기본 회전 180 과 `@180` 을 함께 쓴 상태로 시험했으므로 PC 화면이 거꾸로 보이면 둘 중 하나를 조정).
 
 로봇 프로그램(①)을 다시 켜면 도킹 프로그램도 같이 다시 켜는 것을 권한다(위치 기준이 바뀜).
 도킹 뒤 "도킹함" 기억은 도킹 자리에서 50 cm 넘게 벗어나면 바로 지워진다(연달아 임무 가능).
@@ -70,7 +81,7 @@ cd tools/marker_dock && python3 aruco_dock_counter.py --ros-args -r /scan:=/pink
 - 독립 QA(코드 읽기·스텁 시험) 2회: 조건부 통과. 지적된 결함은 수정했고 마지막 수정분은 재검토하지 않았다.
 
 ### 알려진 한계·주의
-- **카메라 충돌(미확인):** 팀의 손님 추적용 카메라 스트리머(`camera_streamer.launch.py`, rpicam-vid)와 도킹 프로그램은 같은 카메라를 쓴다. 한쪽이 열고 있으면 다른 쪽이 열리지 않는다. 시험은 `guest_track_required:=false`(손님 추적 끔)로만 했다. 팀 협의 필요.
+- **카메라 충돌(2026-12-15 실물 확인):** 팀의 손님 추적용 카메라 스트리머(`camera_streamer.launch.py`, rpicam-vid)와 도킹 프로그램은 같은 카메라를 쓴다. 한쪽이 열고 있으면 다른 쪽이 열리지 않는다(순서 3가지 중 2가지에서 충돌). 그래서 `CAMERA_STREAM=1` 로 허브를 켠 동안에는 팀 `camera_streamer` 를 **켜지 않는다.** 허브를 쓰지 않을 때(`CAMERA_STREAM` 기본 0)는 두 프로그램을 동시에 켜지 않는다.
 - 도킹 프로그램은 로봇 실행 명령에 들어 있지 않아 **수동으로 켠다.** 꺼져 있으면 조리대·충전대 모두 팀 원래 방식이다.
 - pinky3 한 대, 각 1~3회 결과다. 다른 로봇(몸체·트레이 차이)은 확인하지 않았다.
 - 후진 출차 중 위치를 잃거나 관제 신호가 1초 넘게 끊기면 후진을 멈추고 경로를 포기한다(`BACK_OUT_FAILED`).
