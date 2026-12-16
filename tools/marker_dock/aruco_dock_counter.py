@@ -27,6 +27,8 @@
 
 공통: LiDAR 로 '앞 벽'을 찾을 때 로봇 바로 앞(좌우 5.5 cm) 점만 쓴다 (aruco_dock_wall.py 와 같은 방식).
 회전 안전장치: 회전 중 몸이 3 cm 넘게 밀리면, 시간이 초과되면, /odom 이 끊기면 멈추고 FAIL.
+카메라: CAMERA_STREAM=1 이면 이 프로세스가 카메라를 항상 쥐고 같은 영상을 8554 포트로 손님 추적에 송출한다 (camera_hub.py, 팀 camera_streamer 는 띄우지 말 것).
+  기본 0 = 예전 동작. 자세한 환경변수는 camera_hub.py 머리말.
 시험용: COUNTER_FLIP=0 python3 ... 이면 회전 없이 앞면 14 cm 정지까지만 하고 출차는 원래대로(후진).
 검증: 도킹·회전·출차 기본 동작은 실물 시험을 했다. 시작 범위·번호 없는 dock·돌기 전 거리 확인·출차 거부는 가짜 로봇 모형 시험만 했고 실물은 아직.
 """
@@ -66,7 +68,10 @@ FLIP_TOL_DEG = 1.0
 FLIP_LAG = 0.15         # 정지 명령이 늦게 먹는 시간 [s] (회전 시험 때와 같은 값)
 FLIP_MAX_DRIFT = 0.03   # 회전 중 허용 밀림 [m]
 FLIP_TIMEOUT = 25.0
+HOME_STOP = float(os.environ.get('HOME_STOP_CM', '4.5')) / 100.0   # 충전대(H1~H3) 주차 정지 거리 [m]
 COUNTER_SET = dict(stop_dist=COUNTER_STOP)
+CAMERA_STREAM = os.environ.get('CAMERA_STREAM', '0') == '1'   # 1 이면 카메라 허브(항상 켬 + 8554 송출). 0 이면 예전 동작
+HUB = {'hub': None}                                           # main() 이 허브를 만들면 여기에 둔다
 
 
 def wrap(a):
@@ -136,6 +141,8 @@ def install(mod):
     def build_node():
         import time
         node = orig_build()
+        if abs(node.stop_dist - 0.03) < 1e-9:      # 원본 기본값 그대로일 때만(-p 로 직접 준 값은 존중)
+            node.stop_dist = HOME_STOP                 # 충전대 주차 정지 거리 (12-16 실물 시험: 3 cm 는 벽에 닿음)
         normal = {k: getattr(node, k) for k in COUNTER_SET}
         mode = {'counter': False, 'flipped': False, 'undocking': False}
 
@@ -318,20 +325,49 @@ def install(mod):
                 mode['flipped'] = False
                 node.get_logger().info('도킹 자리에서 50 cm 넘게 벗어남: 새 도킹 허용')
         node.create_timer(0.2, flip_watch)
+
+        def hub_watch():
+            # 카메라 허브를 쓰는 중이면: 카메라가 죽으면 cam_ok 를 내려 dock 이 움직이기 전에 FAIL 하게 하고,
+            # 도킹·출차 중에는 송출 fps 를 낮춘다 (CAMERA_STREAM_FPS_DOCKING, 기본은 같은 값)
+            hub = HUB['hub']
+            if hub is None:
+                return
+            node.cam_ok = hub.frame_age() < 1.0
+            hub.set_docking(node.state not in ('IDLE', 'DONE', 'UNDOCKED', 'FAIL'))
+        if HUB['hub'] is not None:
+            node.create_timer(0.5, hub_watch)
         return node
 
     mod.fit_wall = fit_wall_ahead
     mod.build_node = build_node
 
 
+def start_camera_hub():
+    """CAMERA_STREAM=1 이면 허브를 켜고 pinkylib.Camera 를 대역으로 바꾼다 (aruco_dock.camera_loop 가 함수 안에서 불러 쓰므로 원본은 그대로)."""
+    import camera_hub
+    import pinkylib
+    hub = camera_hub.CameraHub(camera_hub.real_camera_factory(), width=640, height=480)   # 원래 크기는 aruco_dock.py:188
+    hub.start()
+    pinkylib.Camera = hub.proxy_class()
+    HUB['hub'] = hub
+    return hub
+
+
 def main():
     install(aruco_dock)
+    if CAMERA_STREAM:
+        start_camera_hub()
+        print('[카메라] 허브 사용: 카메라를 항상 켜 두고 손님 추적으로 송출 (끄려면 CAMERA_STREAM=0)', flush=True)
     # 실물 마커 기본값 (뒤에 직접 준 --ros-args 값이 있으면 그 값이 우선)
     sys.argv[1:1] = ['--ros-args', '-p', 'dictionary:=APRILTAG_36h11', '-p', 'marker_size:=0.025', '--']
     print(f'[마커] AprilTag 36h11, 25 mm. 조리대 마커: {COUNTER_ID}번 (시작 앞면-벽 {COUNTER_MIN_START * 100:.1f}~{COUNTER_MAX_START * 100:.1f} cm, 멀면 {COUNTER_ENTRY_GAP * 100:.0f} cm 까지 들어가 마커를 찾음) '
           f'(앞면 {COUNTER_STOP * 100:.0f} cm 정지 -> 180도 회전, 출차는 앞으로 {COUNTER_EXIT * 100:.0f} cm). '
           '그 밖의 번호는 충전대(원래 동작).', flush=True)
-    aruco_dock.main()
+    try:
+        aruco_dock.main()
+    finally:
+        if HUB['hub'] is not None:
+            HUB['hub'].stop()      # 카메라를 닫는다
 
 
 if __name__ == '__main__':

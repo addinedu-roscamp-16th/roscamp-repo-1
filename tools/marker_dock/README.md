@@ -22,6 +22,12 @@ ros2 launch frybot_mobile robot.launch.py robot_id:=pinky3 ...
 cd tools/marker_dock && python3 aruco_dock_counter.py --ros-args -r /scan:=/pinky3/scan -r /odom:=/pinky3/odom -r /cmd_vel:=/pinky3/cmd_vel
 ```
 도킹 프로그램은 도킹·출차 중이 아닐 때 마커 인식을 쉬게 한다(`IDLE_SAVE=0` 이면 항상 인식).
+### 카메라 허브 (선택, 기본 꺼짐)
+`CAMERA_STREAM=1 python3 aruco_dock_counter.py ...` 로 켜면 도킹 프로그램이 전면 카메라를 항상 쥐고, 같은 영상을 TCP 8554 로 손님 추적(guest_tracker)에 송출한다(`camera_hub.py`). 도킹은 JPEG 를 거치지 않은 원본 프레임을 쓴다. **이때 팀 `camera_streamer` 는 띄우지 않는다**(카메라·포트 충돌). 기본 0 이면 예전과 완전히 같다(되돌리기: 변수를 빼고 다시 실행).
+환경변수: `CAMERA_STREAM_PORT`(8554) `CAMERA_STREAM_BIND`(0.0.0.0) `CAMERA_STREAM_FPS`(15) `CAMERA_STREAM_FPS_DOCKING`(기본 같은 값, 0=도킹 중 송출 중지) `CAMERA_STREAM_QUALITY`(70) `CAMERA_STREAM_MAX_CLIENTS`(1, 새 접속이 옛 접속을 끊음) `CAMERA_STREAM_ROTATE`(기본 180; none/180/cw/ccw, 그 외 값은 경고 후 180. 관제 PC 로 보내는 영상만 돌리고 도킹용 프레임은 돌리지 않음) `CAMERA_RETRY_SEC`(2) `CAMERA_CAPTURE_MAX_FPS`(30).
+손님 추적이 접속하지 않으면 JPEG 인코딩을 하지 않는다. 허브 켠 동안 카메라가 죽으면 dock 은 움직이기 전에 FAIL 한다.
+검증: 가짜 카메라 스텁 시험만 했다(`python3 -m unittest discover -s tests`). 실제 pinkylib 카메라의 색 순서·방향·화각·CPU 는 **미확인**(실물 시험 필요).
+
 로봇 프로그램(①)을 다시 켜면 도킹 프로그램도 같이 다시 켜는 것을 권한다(위치 기준이 바뀜).
 도킹 뒤 "도킹함" 기억은 도킹 자리에서 50 cm 넘게 벗어나면 바로 지워진다(연달아 임무 가능).
 
