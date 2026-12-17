@@ -150,14 +150,60 @@ def fleet_rviz_config(robot_ids, hide_displays: bool = False):
     return path
 
 
-def start_poses(arg, map_id):
-    """'pinky1:A2,pinky3:W3:90' -> {'pinky1': 'x y yaw', ...}: where each robot stands at start, as a roadmap node
-    and an optional heading in degrees (0 = +x of the map). Given to AMCL as the initial pose."""
+# [수정 2026-12-16] 작업 지시 67: 값이 비면 홈에서 벽을 보는 자세(사용자
+# 결정). 'auto' 는 예전 빈 값과 같음(로봇이 스스로 위치를 찾음)
+def home_poses(map_id: str, robot_ids: list, reg: dict) -> dict:
+    """각 로봇이 자기 홈에서 벽을 보고 선 자세를 만든다.
+
+    Args:
+        map_id: 지도 이름.
+        robot_ids: 이번 런치에 든 로봇 이름.
+        reg: 등록부. 로봇 항목의 initial_pose(launch_args 안도)가 있으면 그
+            값이 우선이라 만들지 않는다.
+
+    Returns:
+        {로봇: 'x y yaw'}(m, m, rad).
+
+    Raises:
+        ValueError: 홈이 없거나 벽 쪽을 정할 수 없을 때(Graph.home_yaw).
+    """
+    from frybot_control.layout import Graph
+    graph, out = Graph(map_id), {}
+    for rid in robot_ids:
+        cfg = reg.get(rid) or {}
+        if (cfg.get('initial_pose')
+                or (cfg.get('launch_args') or {}).get('initial_pose')):
+            continue
+        x, y = graph.nodes[graph.home_of(rid)]
+        out[rid] = f'{x:.3f} {y:.3f} {graph.home_yaw(rid):.3f}'
+    return out
+
+
+def start_poses(arg, map_id, robot_ids=(), reg=None):
+    """런치 인자 poses 를 로봇별 시작 자세(AMCL 초기 자세)로 바꾼다.
+
+    Args:
+        arg: 'pinky1:A2,pinky3:W3:90'(로봇:노드[:방향(도, 0 = +x)]). 적지
+            않은 로봇은 스스로 위치를 찾음. '' 는 홈에서 벽을 보는 자세
+            (home_poses), 'auto' 는 모두 스스로 찾음.
+        map_id: 지도 이름.
+        robot_ids: 이번 런치에 든 로봇(arg 가 빌 때만 씀).
+        reg: 등록부(arg 가 빌 때만 씀).
+
+    Returns:
+        {로봇: 'x y yaw'}(m, m, rad).
+
+    Raises:
+        ValueError: 형식이 틀리거나 지도에 없는 노드일 때.
+    """
+    if not arg.strip():
+        return home_poses(map_id, robot_ids, reg or {})
+    if arg.strip() == 'auto':
+        return {}
     import math
     from frybot_control.layout import Graph
     out = {}
-    # poses 가 비면 지도를 읽지 않음(아래 루프도 건너뜀)
-    graph = Graph(map_id) if arg.strip() else None
+    graph = Graph(map_id)
     for item in arg.split(','):
         if not item.strip():
             continue

@@ -5,7 +5,9 @@
 
 /voice_event(std_msgs/String)의 data 는 JSON 한 줄이다:
     {"event": 안내 이름, "robot_id": 로봇('' = 매장 공통), "speak": 소리 여부}
-안내 이름은 frybot_voice/audio/phrases.tsv 의 이름이거나 idle(표정만 기본).
+안내 이름은 frybot_voice/audio/phrases.tsv 의 이름이거나, 소리 없이 LCD·LED 만
+바꾸는 idle(대기)·guide_resume(멈췄던 안내를 이어 감).
+[수정 2026-12-16] 작업 지시 63: guide_resume 추가.
 """
 import json
 
@@ -25,8 +27,8 @@ TASK_VOICE = {
     ('SERVE', 'DONE'): ('go_home', True),
     ('COLLECT', 'DONE'): ('go_home', True),
 }
-# 임무 종류와 관계없는 상태. 풀린 뒤 로봇에 오류 표정·빨강이 남지 않게
-# RESUMED·CANCELED 는 기본 표정으로(소리 없음)
+# 임무 종류와 관계없는 상태. 풀린 뒤 로봇에 오류의 빨강이 남지 않게
+# RESUMED·CANCELED 는 대기로(소리 없음). 안내 중 RESUMED 는 guide_resume
 STATE_VOICE = {
     'SUSPENDED': ('error_stop', True),
     'RESUMED': ('idle', False),
@@ -57,6 +59,9 @@ class VoiceEvents:
         """되풀이를 막을 시간(초)을 정한다."""
         self._repeat_sec = repeat_sec
         self._last: dict[str, tuple] = {}  # 로봇 -> (마지막 안내, 시각)
+        # [수정 2026-12-16] 작업 지시 63: 손님을 만나(AT_START) 안내 중이거나
+        # 그 안내가 보류된 로봇. 재개 때 문구를 다시 띄울지 정함
+        self._guiding: set[str] = set()
 
     def from_task(self, task_type: str, state: str, robot_id: str,
                   now: float) -> str | None:
@@ -72,6 +77,14 @@ class VoiceEvents:
             /voice_event 에 낼 문자열. 낼 것이 없으면 None.
         """
         found = TASK_VOICE.get((task_type, state)) or STATE_VOICE.get(state)
+        # [수정 2026-12-16] 작업 지시 63: 안내 중 재개면 문구를 다시 띄움
+        if task_type == 'GUIDE':
+            if state == 'AT_START':
+                self._guiding.add(robot_id)
+            elif state == 'RESUMED' and robot_id in self._guiding:
+                found = ('guide_resume', False)
+            elif state in ('ASSIGNED', 'ARRIVED', 'DONE', 'CANCELED'):
+                self._guiding.discard(robot_id)
         if found is None:
             return None
         event, speak = found
@@ -80,7 +93,9 @@ class VoiceEvents:
         return self._once(event, robot_id, speak, now)
 
     def from_log(self, row: dict, now: float) -> str | None:
-        """관제 실행 로그(/frybot/event_log)의 안내: 배터리 낮음 복귀.
+        """관제 실행 로그(/frybot/event_log)의 안내.
+
+        배터리 낮음 복귀와, 안내를 빼앗겨(REASSIGN) 돌아가는 로봇.
 
         Args:
             row: 로그 한 줄(event, robot_id, reason 등).
@@ -89,10 +104,18 @@ class VoiceEvents:
         Returns:
             /voice_event 에 낼 문자열. 낼 것이 없으면 None.
         """
-        if (row.get('event') != 'RETURN_HOME'
-                or not str(row.get('reason', '')).startswith('low_battery')):
+        if row.get('event') != 'RETURN_HOME':
             return None
-        return self._once('battery_low', row.get('robot_id', ''), True, now)
+        robot_id, reason = row.get('robot_id', ''), str(row.get('reason', ''))
+        # [수정 2026-12-16] 작업 지시 63: REASSIGNED 이벤트에는 놓은 로봇
+        # 이름이 없음. 보류 안내를 못 받은(끊겼던) 로봇에 문구가 남지 않게 함
+        if reason.startswith('released=reassigned') \
+                and robot_id in self._guiding:
+            self._guiding.discard(robot_id)
+            return self._once('idle', robot_id, False, now)
+        if not reason.startswith('low_battery'):
+            return None
+        return self._once('battery_low', robot_id, True, now)
 
     def _once(self, event, robot_id, speak, now):
         last = self._last.get(robot_id)

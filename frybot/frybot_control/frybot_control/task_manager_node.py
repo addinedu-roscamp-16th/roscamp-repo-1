@@ -99,6 +99,13 @@ class TaskManager(Node, FleetIO):
                               # [수정 2026-12-01] 실측 지도에서도 COOK 을
                               # 받음(매장 시뮬만 켬, 기본 거절)
                               cooking=p('cooking', False).value,
+                              # [수정 2026-12-16] 작업 지시 66: 안내 시작의
+                              # happy, 자리 도착 문구를 보이는 동안 서 있는
+                              # 시간(초, 0 이면 바로 움직임)
+                              guide_start_hold=p(
+                                  'guide_start_hold', 3.5).value,
+                              guide_arrive_hold=p(
+                                  'guide_arrive_hold', 2.0).value,
                               # [수정 2026-12-11] 작업 지시 47 C-10(T-109):
                               # 파라미터 cook_cell 삭제(볶음밥은 늘 양팔 셀
                               # 공정). C-1: 조리 팔 대기 자세·닿음 기준

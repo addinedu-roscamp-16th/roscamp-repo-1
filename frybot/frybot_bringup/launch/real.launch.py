@@ -13,6 +13,11 @@ Ctrl-C stops both sides.
   robots:=pinky1,pinky3   exactly these robots
   poses:=pinky1:A2,pinky3:W3   where each robot stands at start (roadmap node, optional :heading in degrees,
                    0 = +x): given to AMCL as the initial pose, so no RViz "2D Pose Estimate" is needed
+                   [수정 2026-12-16] 작업 지시 67: 비우면(기본) 각 로봇이 자기
+                   홈(roadmap homes)에서 벽을 보고 선 것으로 시작. 등록부
+                   initial_pose 가 있는 로봇은 그 값. 실제 자리가 다르면 틀린
+                   위치로 시작하므로 poses 를 주거나 poses:=auto(스캔으로
+                   스스로 찾음, 예전 기본)
   remote:=false    do not touch the robots: start robot.launch.py on each Pinky by hand, as before
   rviz:=false      do not open the fleet RViz view. [수정 2026-11-17] 기본값을 true 로 바꿈: 실행할 때마다
                    런치에 든 모든 로봇의 전역·지역 코스트맵이 켜진 RViz 가 함께 뜸
@@ -77,10 +82,19 @@ Ctrl-C stops both sides.
       쓰려면 occupancy_guide:=true 를 함께 줌. 예전 occupancy_device·
       occupancy_show·occupancy_show_geometry 인자는 지움(판정 화면은
       occupancy_lab 의 /live)
+  occupancy_source:=oneview  [수정 2026-12-15] 작업 지시 55: 기본 lab.
+      oneview 면 위 송신기가 occupancy_lab(C920) 대신 OneView 융합 판정
+      (C920 + 천장 카메라, occupancy_oneview_url 기본
+      http://127.0.0.1:5185)을 읽음. 둘 중 하나만 보냄. OneView 는 따로
+      띄움(tools/occupancy_lab/oneview/scripts/table_pose_server.py, 5174 의
+      /preview/C920·/preview/LKZC 영상이 있어야 함). 실기기 확인 필요
   guest_track_required:=false  [수정 2026-12-01] 작업 지시 21: 비우면(기본)
       로봇 런치 기본값(true: 손님 추적 값이 없으면 안내 구간을 출발하지
       않음). false 면 원격 기동한 로봇에 guest_track_required:=false 를 넘김
       (손님 추적 입력 없이 안내 시험)
+  guest_follow_check:=false  [수정 2026-12-16] 작업 지시 67: 기본 true. false
+      면 추적 값이 어떻게 오든(안 보임·오래됨·멂) 안내가 멈추지 않음. 비상
+      정지·장애물·통행 허가는 그대로(시험용)
   cooking:=true  [수정 2026-12-01] 작업 지시 20: 기본 false(예전과 같음).
       true 면 관제의 조리(COOK) 접수를 켜고(task_manager cooking, 볶음밥은
       양팔 조리 셀 공정), 관제 PC 에 Master Controller 를 띄움([수정
@@ -185,6 +199,9 @@ def setup(context):
                           'auto_home': g('auto_home') == 'true',
                           # [수정 2026-11-18] W6: 계획 구간 지연(초)
                           'plan_overhead': float(g('plan_overhead')),
+                          # [수정 2026-12-16] 작업 지시 66: 화면 동안 섬(초)
+                          'guide_start_hold': float(g('guide_start_hold')),
+                          'guide_arrive_hold': float(g('guide_arrive_hold')),
                           # [수정 2026-11-20] T-47: 서빙 팔을 올린 로봇
                           'serving_robots': serving,
                           # [수정 2026-12-01] 작업 지시 20: COOK 접수와
@@ -219,13 +236,21 @@ def setup(context):
     # 송신기. occupancy_lab(자체 venv·브라우저 설정)은 런치가 띄우지 않음
     if g('occupancy_camera') == 'true':
         if store:
+            # [수정 2026-12-15] 작업 지시 55: 송신기 입력 선택
+            if g('occupancy_source') == 'oneview':
+                msg = ('자리 점유(C920 + 천장 카메라): tools/occupancy_lab/'
+                       'oneview/scripts/table_pose_server.py 를 따로 '
+                       f"띄우세요({g('occupancy_oneview_url')})")
+            else:
+                msg = ('자리 점유: tools/occupancy_lab/run_lab.sh 2 를 '
+                       f"따로 띄우세요(포트 5174, {g('occupancy_lab_url')})")
             nodes += [
-                LogInfo(msg='자리 점유: tools/occupancy_lab/run_lab.sh 2 를 '
-                            '따로 띄우세요(포트 5174, '
-                            f"{g('occupancy_lab_url')})"),
+                LogInfo(msg=msg),
                 Node(package='frybot_ai', executable='occupancy_lab_sender',
                      output='screen',
-                     arguments=['--lab-url', g('occupancy_lab_url'),
+                     arguments=['--source', g('occupancy_source'),
+                                '--lab-url', g('occupancy_lab_url'),
+                                '--oneview-url', g('occupancy_oneview_url'),
                                 '--central-url',
                                 f"http://127.0.0.1:{g('ai_http_port')}"
                                 '/ai/result'])]
@@ -248,7 +273,12 @@ def setup(context):
     if g('remote') != 'false':
         nodes += registry_notice(g('robots_file'))
     # [수정 2026-11-19] T-40: 출발 위치를 한 번만 계산해 아래 두 곳에서 씀
-    poses = start_poses(g('poses'), map_id)
+    # [수정 2026-12-16] 작업 지시 67: 비우면 홈에서 벽을 보는 자세
+    poses = start_poses(g('poses'), map_id, robots, reg)
+    if not g('poses').strip() and poses:
+        nodes.append(LogInfo(msg='시작 자세(x y yaw): 홈에서 벽 쪽 '
+                             f'{poses}. 실제 자리가 다르면 poses:= 로 주거나 '
+                             'poses:=auto'))
     if reg:                                    # robot side of every registered robot, over SSH
         # [수정 2026-11-18] map:= 인자를 지움(사용자 결정). 다른 yaml 을
         # 끼우면 roadmap.json 과 지도 이미지가 어긋남. 필요하면 maps/ 에
@@ -261,6 +291,9 @@ def setup(context):
         if g('guest_track_required') in ('true', 'false'):
             extra.append(
                 f"guest_track_required:={g('guest_track_required')}")
+        # [수정 2026-12-16] 작업 지시 67: 동행 확인을 통째로 끔(끌 때만 넘김)
+        if g('guest_follow_check') == 'false':
+            extra.append('guest_follow_check:=false')
         # [수정 2026-12-15] 작업 지시 59: 로봇의 표정·LED. 패키지가 없는
         # 로봇은 건너뛰므로(robot.launch.py) 기동에 영향 없음
         if g('voice') == 'true':
@@ -346,6 +379,9 @@ def generate_launch_description():
             # [수정 2026-11-18] W6: 계획의 구간 지연(초). 기본 0.0. 보정값
             # (plan_overhead:=2.27 speed:=0.135)은 실기기 확인 필요
             ('plan_overhead', '0.0'),
+            # [수정 2026-12-16] 작업 지시 66: 안내 시작의 happy, 자리 도착
+            # 문구를 보이는 동안 서 있는 시간(초). 0 이면 바로 움직임
+            ('guide_start_hold', '3.5'), ('guide_arrive_hold', '2.0'),
             # [수정 2026-11-20] T-47: SERVE·COLLECT 를 받을 로봇(쉼표).
             # 비우면 등록부 arms 의 mount, all 이면 모든 로봇
             ('serving_robots', ''),
@@ -360,6 +396,8 @@ def generate_launch_description():
             # [수정 2026-12-01] 작업 지시 21: 매장 기능(기본 꺼짐), 로봇의
             # 손님 추적 요구(비우면 로봇 런치 기본값)
             ('store', 'false'), ('guest_track_required', ''),
+            # [수정 2026-12-16] 작업 지시 67: 안내 중 손님 동행 확인(기본 켬)
+            ('guest_follow_check', 'true'),
             # [수정 2026-12-05] 작업 지시 28 10.3: 자리 점유(TABLE_OCCUPANCY)
             ('occupancy_guide', 'false'), ('occupancy_gate', 'false'),
             ('occupancy_valid_sec', '5.0'),
@@ -369,6 +407,10 @@ def generate_launch_description():
             # 화면 인자(occupancy_device·occupancy_show·
             # occupancy_show_geometry)는 occupancy_cam 과 함께 지움
             ('occupancy_camera', 'false'),
-            ('occupancy_lab_url', 'http://127.0.0.1:5174')]
+            ('occupancy_lab_url', 'http://127.0.0.1:5174'),
+            # [수정 2026-12-15] 작업 지시 55: 송신기 입력(lab·oneview),
+            # OneView 융합 판정 주소
+            ('occupancy_source', 'lab'),
+            ('occupancy_oneview_url', 'http://127.0.0.1:5185')]
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in args] +
                              [OpaqueFunction(function=setup)])

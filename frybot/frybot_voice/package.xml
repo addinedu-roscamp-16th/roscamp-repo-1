@@ -6,6 +6,9 @@
   <maintainer email="dev@example.com">frybot</maintainer>
   <license>Apache-2.0</license>
   <exec_depend>ament_index_python</exec_depend>
+  <!-- [수정 2026-12-16] 작업 지시 63: LCD 그림 읽기. pinky_emotion 은
+       없어도 돌아가게 되어 있어 적지 않음 -->
+  <exec_depend>python3-pil</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>tf2_ros</exec_depend>

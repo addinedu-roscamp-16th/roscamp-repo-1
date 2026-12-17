@@ -44,7 +44,7 @@ class RmfTaskScheduler(MinCostScheduler):
         """(node, seconds) where and when a busy robot is expected to finish its current task.
 
         남은 move 단계는 그래프 최단 거리 / 속도(GUIDE 는 안내 속도),
-        arm 단계는 작업 시간으로 더한다(통로 대기는 넣지 않음). 지금
+        arm·hold 단계는 그 시간으로 더한다(통로 대기는 넣지 않음). 지금
         하는 팔 작업은 arm_until 까지 남은 시간으로 이미 셌으므로 뺀다.
         """
         c, g = self.core, self.core.graph
@@ -60,6 +60,11 @@ class RmfTaskScheduler(MinCostScheduler):
                 cur = goal
             elif ph[0] == 'arm' and not (r.arm_busy and ph is task.phases[task.pi]):
                 t += ph[2]
+            # [수정 2026-12-16] 작업 지시 66: 서 있는 단계(지금 서 있으면
+            # 남은 시간)
+            elif ph[0] == 'hold':
+                now_ = ph is task.phases[task.pi] and task.hold_left >= 0
+                t += task.hold_left if now_ else ph[2]
         return cur, t
 
     def assign(self, tasks, robots, cost, now):
@@ -94,13 +99,19 @@ class RmfTaskScheduler(MinCostScheduler):
         # 임무마다 "id, 첫 지점, 대기, 마지막 지점, 대기, 0(최소 시작 시각),
         # 높은 우선순위(priority 3 이상이면 1)". 대기는 그 move 바로 뒤
         # arm 단계의 작업 시간
+        # [수정 2026-12-16] 작업 지시 66: 다음 move 전의 hold 시간도 넣음
         for t in tasks:
             moves = [(i, ph) for i, ph in enumerate(t.phases) if ph[0] == 'move']
             # [수정 2026-12-05] 작업 지시 29 Q-6: E731 → def, B023 은 지금
             # 반복의 t 를 기본 인자로 묶음(같은 반복 안에서만 불러 동작 같음)
             def wait(i, t=t):
-                return sum(ph[2] for ph in t.phases[i + 1:i + 2]
-                           if ph[0] == 'arm')
+                sec = 0.0
+                for ph in t.phases[i + 1:]:
+                    if ph[0] == 'move':
+                        break
+                    if ph[0] in ('arm', 'hold'):
+                        sec += ph[2]
+                return sec
             (i0, first), (i1, last) = moves[0], moves[-1]
             lines.append(f'{t.id} {srv.index[g.resolve(first[1])]} {wait(i0)} {srv.index[g.resolve(last[1])]} {wait(i1)} '
                          f'0 {1 if t.priority >= 3 else 0}')

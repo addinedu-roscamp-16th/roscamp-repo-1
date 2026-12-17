@@ -498,10 +498,14 @@ class MockFleet(FleetIO):
             r: 관제 코어의 로봇.
 
         Returns:
-            INTENDED(계획상 출발 시각 전, 비켜 선 뒤 상대를 기다림, 팔 작업)
+            INTENDED(계획상 출발 시각 전, 비켜 선 뒤 상대를 기다림, 팔 작업,
+            안내 화면을 보이며 섬)
             또는 UNPLANNED(락 대기, 경로·예정 없음, 계획 실패 뒤 재시도 대기).
         """
         if r.arm_busy:
+            return INTENDED
+        # [수정 2026-12-16] 작업 지시 66: 안내 화면을 보이며 서 있는 단계
+        if r.task is not None and r.task.hold_left >= 0:
             return INTENDED
         if r.pending_goal and r.yield_to:
             return INTENDED

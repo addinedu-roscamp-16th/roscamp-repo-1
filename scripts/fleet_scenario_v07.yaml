@@ -1,0 +1,23 @@
+# [수정 2026-12-16] 작업 지시 67: 신규. 세 대 20분 시나리오(scripts/fleet_run.py)
+map_id: test_map_v07
+robots: [pinky1, pinky2, pinky3]
+scenario:
+  duration: 1200.0        # 새 임무를 내는 시간(초)
+  tables: [4, 1, 6, 2, 5, 3]   # 처음 안내할 순서. 비면 다시 안내함
+  max_tasks: 3            # 동시에 두는 임무 수(로봇 수와 같게)
+  max_tables: 4           # 손님이 있는 테이블 수의 상한
+  meal_sec: 20.0          # 서빙이 끝난 뒤 회수를 낼 때까지(초)
+  submit_gap: 2.0         # 임무를 내는 최소 간격(초)
+  finish_timeout: 600.0   # 남은 임무와 홈 복귀를 기다리는 시간(초)
+safety:                   # 근거는 fleet_scenario.SafetyLimits
+  temp_stop: 85.0         # ℃
+  # [수정 2026-12-16] 작업 지시 67: 2 -> 5(사용자 결정), 2초는 알림만
+  status_warn: 2.0        # 상태 보고가 끊긴 시간(초): 알림만
+  status_gap: 5.0         # 상태 보고가 끊긴 시간(초): 전체 정지
+  min_distance: 0.14      # 로봇 중심 사이 거리(m)
+  probe_gap: 30.0         # 온도 기록이 끊긴 시간(초): 새 임무만 멈춤
+real:
+  ssid: ax6000m_003_5G
+  robots_file: ~/.config/frybot/robots_ax6000.yaml
+  domain_id: 73
+  robot_dir: ~/pinky_reverse   # 로봇의 camera_hub.py, aruco_dock_counter.py

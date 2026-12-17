@@ -105,7 +105,7 @@ ros2 launch frybot_arm cooking.launch.py
 | `serving_arm` | 없음 | `real`이면 서빙 팔 작업을 `/<로봇>/serving_arm/arm_job`으로 넘김 |
 | `serving_robots` | 없음 | SERVE·COLLECT를 맡길 로봇(쉼표) |
 | `cook_time_scale` | `20` | 조리 시간 축소 |
-| `voice` | `true` | 단계별 음성 안내를 이 PC 스피커로 냄. 실기기는 로봇의 LCD 표정·LED(`expression:=true`)도 켬(실기기 확인 필요). 끄기: `voice:=false` |
+| `voice` | `true` | 단계별 음성 안내를 이 PC 스피커로 냄. 실기기는 로봇의 LCD·LED(`expression:=true`)도 켬. LCD 는 안내 시작·서빙 완료 때 happy 1회, 안내 중 "저를 따라와주세요!", 자리 도착 때 "좋은 시간 보내세요!" 2초, 평소 꺼짐(2026-12-16, 실기기 확인 필요). 끄기: `voice:=false`(안내 때 로봇이 서 있는 시간은 따로 `guide_start_hold:=0 guide_arrive_hold:=0`) |
 | `imu` | `true` | 실기기 전용. 로봇이 IMU 값(`/<로봇>/imu_raw`)을 냄. 기록용(실기기 확인 필요). 끄기: `imu:=false` |
 
 전체 인자는 `frybot/README.md`의 "런치 인자" 표에 있습니다.
@@ -137,7 +137,7 @@ chmod 600 ~/.config/frybot/robots.yaml      # 그다음 주소·계정을 채움
 ### 기동
 
 ```bash
-# 등록된 로봇 전부. 초기 자세 없이 띄우면 로봇이 라이다 스캔으로 자기 자세를 찾음
+# 등록된 로봇 전부. poses 를 빼면 등록부의 초기 자세, 없으면 홈에서 벽을 보는 자세(2026-12-16)
 ros2 launch frybot_bringup real.launch.py map_id:=test_map_v05
 # 로봇과 출발 자세 지정 (로봇:노드[:방향(도)])
 ros2 launch frybot_bringup real.launch.py map_id:=test_map_v05 robots:=pinky1,pinky2 poses:=pinky1:W1:<방향>,pinky2:W2:<방향>
@@ -148,7 +148,7 @@ ros2 launch frybot_bringup fleet_rviz.launch.py robots:=pinky1,pinky2,pinky3
 ```
 
 - `map_id`는 필수이고 실측 지도여야 합니다. PC와 Pinky가 같은 `map_id`를 써야 합니다.
-- `poses`는 로봇이 실제로 서 있는 자리에 맞춥니다. 0도는 +x, 180도는 -x입니다. 생략하면 `auto_localize`가 스캔으로 자세를 찾고(로그 `auto localisation OK`·`OK_SAVED`·`OK_HOME`·`OK_CAMERA`), 실패하면(`AMBIGUOUS`·`NO_MATCH`) RViz의 **2D Pose Estimate**로 정합니다.
+- `poses`는 로봇이 실제로 서 있는 자리에 맞춥니다. 0도는 +x, 180도는 -x입니다. 비우면 등록부에 초기 자세가 없는 로봇만 홈에서 벽을 보는 자세로 시작하고, 등록부에 있으면 그 값(`launch_args.initial_pose`가 `initial_pose`보다 우선)을 씁니다. `로봇:노드:방향`으로 적은 로봇은 그 값이 등록부보다 우선하고, 방향을 빼면 0°입니다. 목록에서 빠진 로봇과 `poses:=auto`의 로봇은 등록부 값을 쓰고, 그것도 없으면 실측 지도·Nav2·TF에서 `auto_localize`가 켜져 있을 때 라이다 스캔으로 찾습니다. (2026-12-16 변경) 스캔이 성공하면(로그 `auto localisation OK`·`OK_SAVED`·`OK_HOME`·`OK_CAMERA`) 그대로 쓰고, 실패하면(`AMBIGUOUS`·`NO_MATCH`) RViz의 **2D Pose Estimate**로 정합니다.
 - 실측 지도 6번은 1 cm 판 `map_id:=test_map_v06b`를 권장합니다(2026-11-28, T-61). Nav2 AMCL 설정 `sigma_hit: 0.05`(`frybot_mobile/config/nav2_store.yaml`, 이전 Nav2 기본 0.2)와 함께 쓰며, 실기기 두 대 30분 왕복에서 주행 중 위치 치우침이 4~9 cm에서 약 2 cm로 줄었습니다. 이 설정은 로봇 쪽 파일이라 3장의 배포 명령으로 로봇에도 반영해야 합니다. 예전으로 되돌리려면 `map_id:=test_map_v06`으로 띄우고 `sigma_hit` 줄을 지운 뒤 다시 배포합니다. 지도에 없는 물체에 더 민감해지는지는 실기기 확인 필요입니다.
 - `auto_home` 기본은 `false`입니다(2026-11-20부터). 연결된 로봇은 지금 자리에서 대기합니다. `auto_home:=true`면 위치가 잡힌 로봇이 출발 노드로 한 번 움직입니다.
 - 관제 PC의 천장 카메라 노드(`ceiling_locator`)가 기본으로 뜹니다. 카메라가 없으면 `ceiling_camera:=false`를 붙입니다(로봇도 카메라 판정을 기다리지 않음).

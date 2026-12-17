@@ -369,6 +369,27 @@ class Graph:
             raise ValueError(f'no home spot for {rid}: add one to layout.HOME_SPOTS')
         return self.alias[HOME_SPOTS[i]]
 
+    # [수정 2026-12-16] 작업 지시 67: 신규. 시작 자세 기본값(벽 쪽)
+    def home_yaw(self, rid: str) -> float:
+        """홈에 선 로봇이 벽을 보는 방향(앞 지점에서 홈으로 가는 방향).
+
+        Args:
+            rid: 로봇 이름(pinkyN).
+
+        Returns:
+            지도 방향(rad, 0 = +x).
+
+        Raises:
+            ValueError: 홈이 없거나, 홈이 막다른 곳이 아니어서(이웃이
+                하나가 아님) 벽 쪽을 정할 수 없을 때.
+        """
+        home = self.home_of(rid)
+        if len(self.adj[home]) != 1:
+            raise ValueError(f'{self.map_id}: {home} 는 막다른 곳이 아니라 '
+                             '벽 쪽 방향을 정할 수 없습니다')
+        (fx, fy), (hx, hy) = self.nodes[self.adj[home][0][0]], self.nodes[home]
+        return math.atan2(hy - fy, hx - fx)
+
     def resolve(self, name):
         """지점 이름(alias)을 노드 이름으로 바꾼다. 노드 이름은 그대로 둔다."""
         return self.alias.get(name, name)

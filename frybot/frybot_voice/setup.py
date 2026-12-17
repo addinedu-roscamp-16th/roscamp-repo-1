@@ -10,6 +10,9 @@ setup(
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
         ('share/' + package_name + '/audio', glob('audio/*.mp3') + ['audio/phrases.tsv']),
+        # [수정 2026-12-16] 작업 지시 63: LCD 그림(lcd/make_images.py 로 만듦)
+        ('share/' + package_name + '/lcd',
+         glob('lcd/*.gif') + glob('lcd/*.png')),
         ('share/' + package_name + '/config', glob('config/*.yaml')),
         ('share/' + package_name + '/launch', glob('launch/*.py')),
     ],
