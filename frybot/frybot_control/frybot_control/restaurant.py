@@ -117,6 +117,8 @@ class Restaurant:
         # 목록 [시각, 임무 인자, 콜백]과 거절 알람(열쇠 -> incident)
         self.task_retry = []
         self.reject_alarm = {}
+        # [수정 2026-12-17] 작업 지시 72: 조리 중에 서빙을 먼저 만든 음식 id
+        self.serve_early = set()
         self.seq = dict(visit=0, order=0, item=0)  # 마지막으로 쓴 번호
         self.now = 0.0  # 업무 시각(unix 초). tick() 이 갱신
         for t in self.tables.values():
@@ -539,6 +541,16 @@ class Restaurant:
         return out
 
     # ------------------------------------------------------------ events from the task manager
+    # [수정 2026-12-17] 작업 지시 72: on_task_event 에서 떼어 냄(내용은 같음)
+    def _persist_task(self, e: dict) -> None:
+        """임무 이벤트를 DB 의 임무 상태로 남긴다."""
+        self.io.persist('task', dict(
+            task_id=e['task_id'], task_type=e['task_type'], state=e['state'],
+            robot_id=e['robot_id'], visit_id=e['visit_id'],
+            order_id=e['order_id'], item_id=e['item_id'],
+            table_id=e['table_id'], reason=e.get('reason', ''),
+            updated_at=self.now))
+
     def on_task_event(self, e):
         """관제의 임무 이벤트(/fms/task_events)로 업무 상태를 갱신한다.
 
@@ -547,15 +559,21 @@ class Restaurant:
                 visit_id, order_id, item_id, table_id, reason).
         """
         ty, st = e['task_type'], e['state']
-        self.io.persist('task', dict(task_id=e['task_id'], task_type=ty, state=st, robot_id=e['robot_id'],
-                                     visit_id=e['visit_id'], order_id=e['order_id'], item_id=e['item_id'],
-                                     table_id=e['table_id'], reason=e.get('reason', ''), updated_at=self.now))
+        # [수정 2026-12-17] 작업 지시 72: 미리 알림일 뿐 임무 상태가 아니므로
+        # DB 의 임무 상태로 남기지 않음
+        if st != 'READY_SOON':
+            self._persist_task(e)
         # 임무 보류: 관리자 알람(incident)으로 남김
         if st == 'SUSPENDED':
+            # [수정 2026-12-17] 작업 지시 78(T-139): 이미 보류된 임무가 사고로
+            # 바뀌면(INCIDENT, I/F 승인 전) 앞 알람은 넘긴 것으로
+            if e.get('reason') == 'INCIDENT':
+                self.incidents = [i for i in self.incidents if i['resolved']
+                                  or i['task'] != e['task_id']]
             self.incidents.append(dict(t=self.now, task=e['task_id'], robot=e['robot_id'], type=ty,
                                        reason=e.get('reason', ''), order=e['order_id'], visit=e['visit_id'],
                                        table=e['table_id'], resolved=''))
-            self.io.persist('incident', dict(source='ADMIN_STOP' if e.get('reason') in ('E_STOP', 'PAUSED') else 'DEVICE_ERROR',
+            self.io.persist('incident', dict(source='ADMIN_STOP' if e.get('reason') in ('E_STOP', 'PAUSED', 'INCIDENT') else 'DEVICE_ERROR',
                                              robot_id=e['robot_id'], task_id=e['task_id'], order_id=e['order_id'],
                                              error_code=e.get('reason', ''), failed_state=ty, occurred_at=self.now))
             self.io.log('ALERT', task_id=e['task_id'], robot_id=e['robot_id'], visit_id=e['visit_id'],
@@ -621,18 +639,41 @@ class Restaurant:
         if not it:
             return
         o = self.orders[it['order']]
+        # [수정 2026-12-17] 작업 지시 72: 조리 중에 만든 서빙(serve_early)은
+        # 조리와 함께 보류될 수 있어, 이미 보류면 돌아갈 상태를 덮지 않음
+        early = ty == 'SERVE' and it['id'] in self.serve_early
         if st == 'SUSPENDED':
-            it['hold_from'], it['state'] = it['state'], 'ON_HOLD'
+            if it['state'] != 'ON_HOLD':
+                it['hold_from'], it['state'] = it['state'], 'ON_HOLD'
         elif st in ('RESUMED', 'REASSIGNED') and it['state'] == 'ON_HOLD':
             it['state'] = it['hold_from'] or 'QUEUED'
+        elif st == 'CANCELED' and early and it['state'] != 'CANCELED':
+            # 조리 중에 서빙만 취소: 음식은 계속 만들고, 완성되면 서빙을 다시
+            # 요청함
+            self.serve_early.discard(it['id'])
+            it['serve_task'] = ''
+            if it['state'] == 'ON_HOLD':
+                it['state'] = it['hold_from'] or 'COOKING'
         elif st == 'CANCELED':
             it['state'] = 'CANCELED'
         elif ty == 'COOK' and st == 'COOKING':
             it['state'] = 'COOKING'
+        # [수정 2026-12-17] 작업 지시 72: 완성 serve_lead_sec 초 전이면 서빙
+        # 임무를 먼저 만듦(관제가 로봇을 조리대 옆에 세워 둠. 기본 꺼짐)
+        elif ty == 'COOK' and st == 'READY_SOON':
+            if it['state'] == 'COOKING' and it['id'] not in self.serve_early:
+                self.serve_early.add(it['id'])
+                self._submit_serve(it, o)
         elif ty == 'COOK' and st == 'READY':
-            it.update(state='READY', ready=self.now)
-            self.io.submit_task(lambda tid, it=it: it.update(serve_task=tid), task_type='SERVE', visit_id=o['visit'],
-                                order_id=o['id'], item_id=it['id'], table_id=o['table'], menu=it['menu'])
+            it['ready'] = self.now
+            if it['state'] == 'ON_HOLD':  # 먼저 보낸 서빙이 보류 중
+                it['hold_from'] = 'READY'
+            else:
+                it['state'] = 'READY'
+            if it['id'] in self.serve_early:
+                self.serve_early.discard(it['id'])  # 이미 만든 서빙이 받음
+            else:
+                self._submit_serve(it, o)
         # [수정 2026-11-18] W2: v4 에 맞춰 적재(LOADED)와 테이블 이동 시작
         # (SERVING)을 나눔. 전에는 적재 이벤트에서 바로 SERVING 이었음
         elif ty == 'SERVE' and st == 'LOADED':
@@ -646,6 +687,14 @@ class Restaurant:
                         reason=f"order_to_delivery={self.now - o['created']:.1f} ready_to_delivery={self.now - it['ready']:.1f}")
         self._save_item(it)
         self._recompute_order(o)
+
+    # [수정 2026-12-17] 작업 지시 72: 신규(on_task_event 에서 떼어 냄)
+    def _submit_serve(self, it: dict, o: dict) -> None:
+        """음식 항목 it(주문 o)의 서빙 임무를 관제에 요청한다."""
+        self.io.submit_task(
+            lambda tid, it=it: it.update(serve_task=tid), task_type='SERVE',
+            visit_id=o['visit'], order_id=o['id'], item_id=it['id'],
+            table_id=o['table'], menu=it['menu'])
 
     # 음식 항목들의 상태로 주문 상태를 다시 정함(바뀌면 저장)
     def _recompute_order(self, o):
@@ -695,6 +744,11 @@ class Restaurant:
         vid, tid = int(kw.get('visit_id', 0)), int(kw.get('table_id', 0))
         iid = int(kw.get('item_id', 0))
         key = (ty, vid, iid, tid)
+        # [수정 2026-12-17] 작업 지시 72: 조리 중에 먼저 요청한 서빙의 거절은
+        # 알리지 않고, 완성됐을 때 다시 요청함
+        if ty == 'SERVE' and iid in self.serve_early:
+            self.serve_early.discard(iid)
+            return
         first = key not in self.reject_alarm
         if first:
             self.io.log('TASK_REJECT', visit_id=vid,

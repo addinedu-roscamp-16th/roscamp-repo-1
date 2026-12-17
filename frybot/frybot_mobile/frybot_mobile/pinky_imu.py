@@ -8,6 +8,7 @@ robot.launch.py 가 드라이버와 함께 띄운다(기본 켜짐, 끄기 imu:=
 # [수정 2026-12-15] 작업 지시 60: 새 파일(pinky_pro 의 pinky_imu_bno055 참고)
 import collections
 from collections.abc import Callable
+import math
 import time
 
 import rclpy
@@ -22,6 +23,10 @@ from frybot_mobile import bno055
 # 오도메트리(30 Hz)와 같으면 회전각 비교·기록에 충분함(실기기 CPU 확인 필요)
 RATE_DEFAULT = 30.0  # Hz
 RATE_MAX = 100.0  # Hz, 센서 융합 주기
+# [수정 2026-12-17] 작업 지시 82(T-140): 충돌 감지를 켜면(read_rate > rate) 튄
+# 값을 바로 다시 읽어 확인하고, 발행 사이에 지나간 충격을 다음 발행에 실음
+REREADS = 2  # 튄 값 하나에 다시 읽는 횟수
+HOLD_ACC = 3.0  # m/s^2, 기준에서 이보다 벗어난 값만 실음(추정)
 RETRY_SEC = 10.0  # 초기화 실패 뒤 다시 시도하는 간격
 LOST_SEC = 1.0  # 읽기가 이만큼 이어서 실패하면 다시 초기화
 REPORT_SEC = 30.0  # 버린 비율을 로그에 남기는 간격
@@ -65,6 +70,14 @@ class PinkyImu(Node):
                 f'rate {rate} is out of (0, {RATE_MAX}], using {RATE_DEFAULT}')
             rate = RATE_DEFAULT
         self._rate = rate
+        # [수정 2026-12-17] 작업 지시 82(T-140): 읽는 속도(Hz). 0 이면 rate 와
+        # 같음(예전 동작). imu_raw 는 늘 rate 로 냄
+        read = self.declare_parameter('read_rate', 0.0).value
+        self._read_rate = min(max(read, rate), RATE_MAX)
+        self._fast = self._read_rate > rate
+        self._base = bno055.Baseline()
+        self._peak = None  # (벗어난 크기, 시각, 값): 다음 발행에 실을 충격
+        self._next_pub = 0.0  # time.monotonic 기준
         self._bus = None
         self._next_try = 0.0  # time.monotonic 기준
         self._failures = 0  # 이어서 실패한 읽기 수
@@ -74,7 +87,7 @@ class PinkyImu(Node):
         self._counts = collections.Counter()  # 'ok' 또는 버린 이유 -> 횟수
         self._next_report = 0.0  # time.monotonic 기준
         self._publisher = self.create_publisher(Imu, 'imu_raw', 10)
-        self.create_timer(1.0 / rate, self.tick)
+        self.create_timer(1.0 / self._read_rate, self.tick)
 
     def tick(self) -> None:
         """한 주기: 연결돼 있으면 읽어 발행하고, 아니면 연결을 시도한다."""
@@ -84,17 +97,21 @@ class PinkyImu(Node):
             return
         stamp = self.get_clock().now()
         try:
-            sample = self._filter.check(
-                bno055.read(self._bus, self._address))
+            sample = self._read()
         except (OSError, ValueError) as error:
             self._failures += 1
             self._count(getattr(error, 'reason', 'i2c'))
-            if self._failures >= self._rate * LOST_SEC:
+            if self._failures >= self._read_rate * LOST_SEC:
                 self.get_logger().warning('IMU lost, initializing again')
                 self.close()
             return
         self._failures = 0
         self._count('ok')
+        if self._fast:
+            picked = self._pick(stamp, sample)
+            if picked is None:
+                return
+            stamp, sample = picked
         msg = Imu()
         msg.header.stamp = stamp.to_msg()
         msg.header.frame_id = self._frame_id
@@ -108,6 +125,49 @@ class PinkyImu(Node):
          msg.orientation.w) = sample.orientation
         msg.orientation_covariance = COVARIANCE
         self._publisher.publish(msg)
+
+    # [수정 2026-12-17] 작업 지시 82(T-140): 신규
+    def _read(self) -> bno055.ImuSample:
+        """한 번 읽는다. 빨리 읽을 때는 튄 값을 바로 다시 읽어 본다.
+
+        센서 값은 10 ms 마다 바뀌고 한 번 읽는 데 약 3 ms 걸리므로, 실제
+        충격이면 다시 읽어도 거의 같고 깨진 값이면 다르다.
+
+        Raises:
+            OSError: I2C 읽기 실패.
+            ValueError: 깨진 값이거나, 다시 읽은 값과 맞지 않을 때.
+        """
+        for left in range(REREADS if self._fast else 0, -1, -1):
+            try:
+                return self._filter.check(
+                    bno055.read(self._bus, self._address))
+            except bno055.BadDataError as error:
+                if error.reason != 'jump' or not left:
+                    raise
+        raise AssertionError('unreachable')
+
+    # [수정 2026-12-17] 작업 지시 82(T-140): 신규
+    def _pick(self, stamp, sample: bno055.ImuSample) -> tuple | None:
+        """이번에 낼 값을 고른다.
+
+        Args:
+            stamp: 읽은 시각(노드 시계).
+            sample: 읽은 값.
+
+        Returns:
+            (시각, 값). 발행할 때가 아니면 None. 지난 발행 뒤 HOLD_ACC 넘게
+            벗어난 값이 있었으면 그중 가장 큰 값, 아니면 방금 읽은 값.
+        """
+        now = time.monotonic()
+        off = self._base.off(sample.acceleration, now)
+        size = math.hypot(*off) if off else 0.0
+        if size > HOLD_ACC and (self._peak is None or size > self._peak[0]):
+            self._peak = (size, stamp, sample)
+        if now < self._next_pub:
+            return None
+        self._next_pub = max(self._next_pub + 1.0 / self._rate, now)
+        peak, self._peak = self._peak, None
+        return peak[1:] if peak else (stamp, sample)
 
     def _count(self, result: str) -> None:
         """읽기 결과를 세고 REPORT_SEC 마다 버린 비율을 남긴다.
@@ -142,6 +202,7 @@ class PinkyImu(Node):
                 throttle_duration_sec=60.0)
             return
         self._filter = bno055.JumpFilter()
+        self._base, self._peak = bno055.Baseline(), None
         self._counts.clear()
         self._next_report = time.monotonic() + REPORT_SEC
         self.get_logger().info(

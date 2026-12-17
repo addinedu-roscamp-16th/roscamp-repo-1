@@ -1,16 +1,26 @@
 """/voice_event 해석, LCD·LED, voice_player, server_bridge(작업 지시 59·63)."""
 from collections import deque
 import json
+import os
 from pathlib import Path
+import signal
+import subprocess
 import sys
+import threading
+import time
 import types
 
+from frybot_interfaces.msg import FleetHeartbeat
 from frybot_voice import expressions
 from frybot_voice import lcd_screen
 from frybot_voice import robot_expression
 from frybot_voice import server_bridge
+from frybot_voice import tts
 from frybot_voice import voice_player
 import pytest
+import rclpy
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.parameter import Parameter
 from std_msgs.msg import String
 
 AUDIO = Path(__file__).parents[1] / 'audio'
@@ -119,7 +129,8 @@ def _node():
     log = _logger()
     n.__dict__.update(
         robot_id='pinky1', hold_sec=3.0, hold_until=0.0, waiting=None,
-        calls={}, warned=set(), led=_Client(), log=log)
+        calls={}, warned=set(), led=_Client(), log=log,
+        fms_timeout=3.0, beats=None, heard=False, alive_at=None, lost=False)
     n.get_logger = lambda: log
     n.create_timer = lambda sec, func: _Timer()
     n.screen = lcd_screen.LcdScreen(n, LCD_DIR, expressions.TIMED_STILLS)
@@ -328,6 +339,113 @@ def test_led_without_server_only_warns_once(node, clock):
     assert not node.led.sent and len(node.log.logs) == 1
 
 
+# [수정 2026-12-17] 작업 지시 68, T-130: 관제 생존 신호가 끊기면 LCD 끔
+def _beat_then_lose(node, clock, sec=3.1):
+    node.on_heartbeat(None)
+    clock[0] += sec
+    node.on_timer()
+
+
+def test_text_turns_off_when_fms_is_lost(node, clock):
+    """3초까지는 두고, 넘기면 끈다. LED 는 부르지 않고 로그는 한 번."""
+    node.on_event(_msg('guide_resume'))
+    sent = len(node.led.sent)
+    _beat_then_lose(node, clock, 2.9)
+    assert _seen(node) == [TEXT, 'light 1']
+    clock[0] += 0.2
+    for _ in range(5):
+        node.on_timer()
+        clock[0] += 3.1
+    assert _seen(node) == [TEXT, 'light 1', *OFF]
+    assert len(node.led.sent) == sent and len(node.log.logs) == 1
+
+
+def test_fms_loss_stops_playing_and_drops_waiting(node, clock):
+    """재생 중이면 끊고, 미뤄 둔 화면도 다시 이어진 뒤 나오지 않는다."""
+    node.on_event(_msg('serve_arrive'))
+    node.on_event(_msg('guide_resume'))
+    _beat_then_lose(node, clock)
+    assert _seen(node) == [*HAPPY, *OFF]
+    assert not node.screen.timer.running
+    node.on_heartbeat(None)
+    node.on_timer()
+    node.screen.on_timer()
+    assert _seen(node) == [*HAPPY, *OFF]
+
+
+def test_without_heartbeat_text_stays(node, clock):
+    """생존 신호를 받은 적이 없으면 예전처럼 문구가 남는다."""
+    node.on_event(_msg('guide_resume'))
+    clock[0] += 60.0
+    node.on_timer()
+    assert _seen(node) == [TEXT, 'light 1'] and not node.log.logs
+
+
+def test_new_event_shows_after_fms_returns(node, clock):
+    """다시 이어진 뒤의 새 안내는 보이고, 또 끊기면 로그도 다시 남는다."""
+    _beat_then_lose(node, clock)
+    node.on_heartbeat(None)
+    node.on_event(_msg('guide_resume'))
+    node.on_timer()
+    assert _seen(node) == [TEXT, 'light 1']
+    _beat_then_lose(node, clock)
+    assert _seen(node) == [TEXT, 'light 1', *OFF]
+    assert len([x for x in node.log.logs if '생존' in x]) == 2
+
+
+def test_event_before_returning_heartbeat(node, clock):
+    """생존 신호보다 먼저 온 안내는 보이되, 신호가 안 오면 꺼진다."""
+    _beat_then_lose(node, clock)
+    node.on_event(_msg('guide_resume'))
+    node.on_timer()
+    assert _seen(node) == [TEXT, 'light 1']
+    clock[0] += 3.1
+    node.on_timer()
+    assert _seen(node) == [TEXT, 'light 1', *OFF]
+    assert len(node.log.logs) == 1
+
+
+def test_fms_timeout_zero_disables_watch(node, clock):
+    """0 이면 끊겨도 문구를 그대로 둔다."""
+    node.fms_timeout = 0.0
+    node.on_event(_msg('guide_resume'))
+    _beat_then_lose(node, clock, 60.0)
+    assert _seen(node) == [TEXT, 'light 1'] and not node.log.logs
+
+
+def test_real_node_reads_heartbeat_in_timer(monkeypatch):
+    """실제 구독을 타이머에서 읽는다: 오는 동안 유지, 끊기면 끈다."""
+    _use_lcd(monkeypatch, _Lcd)
+    rclpy.init(domain_id=87)  # 켜져 있을 수 있는 관제와 섞이지 않게
+    executor = SingleThreadedExecutor()
+    try:
+        n = robot_expression.RobotExpression(
+            parameter_overrides=[Parameter('fms_timeout', value=0.6)])
+        sender = rclpy.create_node('fms_test_pub')
+        pub = sender.create_publisher(FleetHeartbeat, '/fms/heartbeat', 10)
+        executor.add_node(n)
+
+        def run(sec, until, beat):
+            end = time.monotonic() + sec
+            while time.monotonic() < end and not until():
+                if beat:
+                    pub.publish(FleetHeartbeat())
+                executor.spin_once(timeout_sec=0.05)
+
+        run(10.0, lambda: n.heard, True)
+        assert n.heard
+        n.on_event(_msg('guide_resume'))
+        run(1.5, lambda: False, True)
+        assert n.screen.lit
+        run(5.0, lambda: not n.screen.lit, False)
+        assert not n.screen.lit and n.lost
+        n.destroy_node()
+        sender.destroy_node()
+    finally:
+        executor.shutdown()
+        rclpy.try_shutdown()
+
+
 def _no_gpio():
     raise RuntimeError('GPIO 없음')
 
@@ -458,6 +576,180 @@ def test_player_json_and_plain(player):
     player.say(String(data='문장'))
     assert [e for e, _ in player.pending_audio] == [
         'error_stop', 'serve_take', 'welcome']
+
+
+# [수정 2026-12-17] 작업 지시 68, T-130: 합성은 작업 스레드에서
+class _Tts:
+    """합성이 gate 를 기다리는 TTS 대역. 재생은 바로 끝난다."""
+
+    def __init__(self):
+        self.gate, self.played, self.threads = threading.Event(), [], []
+        self.playing = False
+
+    def synth(self, text):
+        self.threads.append(threading.current_thread().name)
+        if text == '빨리':
+            return text
+        self.gate.wait(5.0)
+        if text == '실패':
+            raise OSError('인터넷 없음')
+        return text
+
+    def play(self, path):
+        assert threading.current_thread() is threading.main_thread()
+        self.played.append(getattr(path, 'stem', path))
+        return types.SimpleNamespace(
+            poll=lambda: None if self.playing else 0)
+
+
+@pytest.fixture
+def speaker(player):
+    """느린 TTS 대역을 단 voice_player 대역."""
+    log = _logger()
+    player.__dict__.update(
+        tts=_Tts(), phrases={'welcome': '문장'}, audio_dir=AUDIO,
+        playback=None, job=None, job_until=0.0, synth_timeout=20.0, log=log)
+    player.get_logger = lambda: log
+    yield player
+    player.tts.gate.set()
+
+
+def _run(player, count):
+    """재생·실패가 count 건이 될 때까지 타이머를 돌린다."""
+    end = time.monotonic() + 5.0
+    while len(player.tts.played) + len(player.log.logs) < count:
+        assert time.monotonic() < end
+        player.play_next()
+        time.sleep(0.001)
+
+
+def test_slow_synth_does_not_block_and_keeps_order(speaker):
+    """합성 중에도 안내를 받고, 녹음 안내도 앞지르지 않는다."""
+    speaker.say(String(data='첫째'))
+    start = time.monotonic()
+    speaker.play_next()
+    speaker.say(String(data='welcome'))
+    speaker.say(String(data='셋째'))
+    for _ in range(5):
+        speaker.play_next()
+    assert time.monotonic() - start < 1.0
+    assert not speaker.tts.played and len(speaker.pending_audio) == 2
+    speaker.tts.gate.set()
+    _run(speaker, 3)
+    assert speaker.tts.played == ['첫째', 'welcome', '셋째']
+    assert speaker.tts.threads == [voice_player.SYNTH_THREAD] * 2
+
+
+def test_next_waits_for_playback(speaker):
+    """재생이 끝나기 전에는 다음 안내를 꺼내지 않는다."""
+    speaker.tts.playing = True
+    speaker.say(String(data='welcome'))
+    speaker.say(String(data='빨리'))
+    for _ in range(3):
+        speaker.play_next()
+    assert speaker.tts.played == ['welcome'] and speaker.job is None
+    speaker.tts.playing = False
+    _run(speaker, 2)
+    assert speaker.tts.played == ['welcome', '빨리']
+
+
+# [수정 2026-12-17] 작업 지시 78(T-139): 신규
+def test_restart_voice_goes_first_and_reports_start(speaker):
+    """재출발 안내는 맨 앞에서 재생하고, 시작하면 관제에 알린다."""
+    sent = []
+    speaker.phrases['restart_move'] = '다시 움직입니다.'
+    speaker.pub_started = types.SimpleNamespace(
+        publish=lambda m: sent.append(m.data))
+    speaker.tts.playing = True
+    speaker.say(_msg('welcome', 'pinky1'))
+    speaker.play_next()
+    speaker.say(_msg('error_stop', 'pinky1'))
+    speaker.say(_msg('restart_move', ''))
+    assert not sent and speaker.pending_audio[0][0] == 'restart_move'
+    speaker.tts.playing = False
+    speaker.play_next()
+    assert speaker.tts.played[-1] == 'restart_move'
+    assert sent == ['restart_move']
+
+
+def test_failed_synth_skips_only_that_one(speaker):
+    """합성이 실패하면 그 안내만 건너뛴다."""
+    speaker.tts.gate.set()
+    for text in ('실패', '다음'):
+        speaker.say(String(data=text))
+    _run(speaker, 2)
+    assert speaker.tts.played == ['다음'] and len(speaker.log.logs) == 1
+
+
+def test_endless_synth_times_out(speaker):
+    """제한 시간을 넘기면 버리고 다음으로. 늦은 결과는 재생하지 않는다."""
+    speaker.synth_timeout = 0.05
+    speaker.say(String(data='끝없음'))
+    speaker.say(String(data='빨리'))
+    _run(speaker, 2)
+    speaker.tts.gate.set()
+    time.sleep(0.05)
+    speaker.play_next()
+    assert speaker.tts.played == ['빨리'] and len(speaker.log.logs) == 1
+
+
+def test_failed_synth_leaves_no_part_file(monkeypatch, tmp_path):
+    """실패한 합성의 임시 파일을 지우고, 성공하면 저장본만 남긴다."""
+    def half(text, path):
+        Path(path).write_bytes(b'x')
+        raise OSError('edge')
+
+    def no_gtts(venv):
+        raise ImportError('gtts')
+    monkeypatch.setattr(tts, '_edge_tts_save', half)
+    monkeypatch.setattr(tts, '_import_gtts', no_gtts)
+    maker = tts.KoreanTTS(cache_dir=str(tmp_path))
+    with pytest.raises(ImportError):
+        maker.synth('문장')
+    assert not list(tmp_path.iterdir())
+    monkeypatch.setattr(tts, '_edge_tts_save',
+                        lambda text, path: Path(path).write_bytes(b'x'))
+    saved = Path(maker.synth('문장'))
+    assert list(tmp_path.iterdir()) == [saved]
+
+
+# 합성이 asyncio 의 이름 찾기(DNS) 스레드에서 20초 멈춘 상황으로 종료를 봄
+EXIT_SCRIPT = """
+import asyncio, time
+from frybot_voice import voice_player
+
+def stuck(self, text):
+    print('SYNTH', flush=True)
+    async def lookup():
+        await asyncio.get_running_loop().run_in_executor(
+            None, time.sleep, 20)
+    asyncio.run(lookup())
+
+voice_player.KoreanTTS.synth = stuck
+make = voice_player.VoicePlayer.__init__
+def init(self):
+    make(self)
+    self.pending_audio.append(('x', 'x'))
+voice_player.VoicePlayer.__init__ = init
+voice_player.main()
+"""
+
+
+@pytest.mark.parametrize('sig', [signal.SIGINT, signal.SIGTERM])
+def test_exit_while_synthesizing(sig):
+    """합성이 멈춰 있어도 Ctrl-C·런치 종료에 바로 끝난다."""
+    proc = subprocess.Popen([sys.executable, '-c', EXIT_SCRIPT],
+                            stdout=subprocess.PIPE, text=True,
+                            env=dict(os.environ, ROS_DOMAIN_ID='87'))
+    try:
+        assert proc.stdout.readline().strip() == 'SYNTH'
+        start = time.monotonic()
+        proc.send_signal(sig)
+        assert proc.wait(timeout=10) == 0
+        assert time.monotonic() - start < 3.0
+    finally:
+        proc.kill()
+        proc.wait()
 
 
 def test_bridge_ignores_bad_input():

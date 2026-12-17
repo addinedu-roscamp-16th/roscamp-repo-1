@@ -7,12 +7,17 @@
 
 [수정 2026-12-16] 작업 지시 63: set_emotion(emotion_server) 호출 대신 LCD 를
 직접 그림(lcd_screen). LCD 를 쓰는 다른 프로그램과 함께 띄우지 않는다.
+
+[수정 2026-12-17] 작업 지시 68, T-130: 관제 생존 신호(/fms/heartbeat)가
+끊기면 LCD 를 끈다. LED 는 그대로 둔다.
 """
 from pathlib import Path
 import time
 
 from ament_index_python.packages import get_package_share_directory
+from frybot_interfaces.msg import FleetHeartbeat
 import rclpy
+from rclpy.callback_groups import CallbackGroup
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import String
@@ -26,11 +31,28 @@ except ImportError:  # pinky_interfaces 가 없는 PC
     SetLed = None
 
 
+# [수정 2026-12-17] 작업 지시 68, T-130: 5 Hz 생존 신호마다 실행기가 깨면
+# 대기 CPU 가 두 배가 됨(PC 0.8 -> 1.8 %). 이미 도는 0.2초 타이머에서 읽음
+class _PolledGroup(CallbackGroup):
+    """실행기가 기다리지 않는 묶음. 메시지는 타이머가 직접 꺼낸다."""
+
+    def can_execute(self, entity) -> bool:
+        """실행기의 대기 목록에 넣지 않게 한다."""
+        return False
+
+    def beginning_execution(self, entity) -> bool:
+        """실행기가 부르지 못하게 한다."""
+        return False
+
+    def ending_execution(self, entity) -> None:
+        """할 일 없음."""
+
+
 class RobotExpression(Node):
     """자기 로봇의 안내를 표정·LED 로 보여 준다."""
 
     def __init__(self, **kwargs):
-        """파라미터 robot_id, hold_sec 를 읽고 구독·클라이언트를 만든다."""
+        """파라미터를 읽고 구독·클라이언트를 만든다."""
         super().__init__('robot_expression', **kwargs)
         self.robot_id = self.declare_parameter('robot_id', 'pinky1').value
         # 도착 바로 뒤에 복귀가 이어져도 앞 LED 색이 보이게 하는 시간(초)
@@ -50,6 +72,18 @@ class RobotExpression(Node):
         else:
             self.led = self.create_client(SetLed, 'set_led')
         self.create_subscription(String, '/voice_event', self.on_event, 10)
+        # [수정 2026-12-17] 작업 지시 68, T-130: 생존 신호가 이 시간(초) 넘게
+        # 끊기면 LCD 를 끔. 0 이하면 감시하지 않음. frybot_mobile 의 FmsWatch
+        # 는 음성 패키지가 주행 패키지에 기대게 되어 쓰지 않고 작게 새로 씀
+        self.fms_timeout = self.declare_parameter('fms_timeout', 3.0).value
+        self.heard = False  # 생존 신호를 한 번이라도 받았는지
+        self.alive_at = None  # 마지막 관제 신호 시각. None 이면 볼 것 없음
+        self.lost = False  # 끊김 로그를 이미 남겼는지
+        self.beats = None
+        if self.fms_timeout > 0:
+            self.beats = self.create_subscription(
+                FleetHeartbeat, '/fms/heartbeat', self.on_heartbeat, 1,
+                callback_group=_PolledGroup())
         self.create_timer(0.2, self.on_timer)
 
     def on_event(self, msg: String) -> None:
@@ -58,6 +92,11 @@ class RobotExpression(Node):
         if (item is None or item.robot_id != self.robot_id
                 or item.event not in expressions.EXPRESSIONS):
             return
+        # [수정 2026-12-17] 작업 지시 68, T-130: 안내도 관제가 보낸 신호로 봄.
+        # 다시 이어질 때 생존 신호보다 먼저 온 안내도 보이고, 생존 신호가
+        # 끝내 안 오면 그 화면도 시간이 지나 꺼짐
+        if self.heard:
+            self.alive_at = time.monotonic()
         # 오류는 바로 보이고, 나머지는 마지막 것만 남김
         error = item.event == 'error_stop'
         clip, still, _ = expressions.EXPRESSIONS[item.event]
@@ -67,8 +106,32 @@ class RobotExpression(Node):
         else:
             self.waiting = item.event
 
+    # [수정 2026-12-17] 작업 지시 68, T-130: 신규
+    def on_heartbeat(self, _msg: FleetHeartbeat) -> None:
+        """관제 생존 신호를 받은 시각을 남긴다."""
+        self.heard, self.lost = True, False
+        self.alive_at = time.monotonic()
+
+    def _check_fms(self) -> None:
+        """관제가 끊겼으면 재생 중이거나 미뤄 둔 화면까지 버리고 끈다."""
+        if self.beats is not None:
+            with self.beats.handle:
+                got = self.beats.handle.take_message(FleetHeartbeat, False)
+            if got is not None:
+                self.on_heartbeat(got[0])
+        if (self.fms_timeout <= 0 or self.alive_at is None
+                or time.monotonic() - self.alive_at <= self.fms_timeout):
+            return
+        self.alive_at = None
+        self.screen.show(None, None, now=True)
+        if not self.lost:
+            self.lost = True
+            self.get_logger().warning(
+                f'관제 생존 신호가 {self.fms_timeout:g}초 넘게 끊김: LCD 를 끔')
+
     def on_timer(self) -> None:
-        """미뤄 둔 안내를 유지 시간이 끝나면 보인다."""
+        """관제 끊김을 보고, 미뤄 둔 안내를 유지 시간이 끝나면 보인다."""
+        self._check_fms()
         if self.waiting and time.monotonic() >= self.hold_until:
             self.show(self.waiting)
 

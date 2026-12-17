@@ -28,7 +28,7 @@ from nav_msgs.msg import Odometry
 from sensor_msgs.msg import JointState
 from tf2_ros import TransformBroadcaster
 from tf_transformations import quaternion_from_euler
-from std_msgs.msg import Float32
+from std_msgs.msg import Bool, Float32
 
 from rclpy.executors import ExternalShutdownException
 # [수정 2026-11-26] T-62: 종료 중 publish 가 내는 RCLError 를 받으려고 가져옴
@@ -68,6 +68,11 @@ LOW_BATTERY_THRESHOLD = 6.8
 # 끊긴 뒤 더 가는 거리 약 5 -> 3.3~3.7 cm(0.08 m/s). 런치 인자로 바꿀 수 있음
 CMD_VEL_TIMEOUT_DEFAULT = 0.3  # s
 
+# [수정 2026-12-17] 작업 지시 71(T-134): 제어기가 내는 주행 허용 신호(10 Hz)
+DRIVE_OK_TOPIC = 'drive_ok'
+# 막힌 동안 오던 속도 명령이 이만큼(s) 조용하면 새 명령으로 봄
+STREAM_QUIET = 0.3
+
 class Pinky(Node):
     """다이나믹셀 바퀴 두 개를 구동하고 바퀴 오도메트리를 내는 노드.
 
@@ -75,6 +80,14 @@ class Pinky(Node):
     하나라도 실패하면 생성자가 일찍 return 해 토픽·타이머 없이 남는다.
     is_initialized 는 그 성공 여부지만 다른 곳에서 읽지 않는다.
     """
+
+    # [수정 2026-12-17] 작업 지시 71(T-134): 주행 허용 문의 상태
+    drive_ok_timeout = 0.0     # drive_ok 끊김 시간(s). 0 이하면 문 없음
+    _gate_open = False         # 지금 0 이 아닌 명령을 보내도 되는지
+    _gate_latch = False        # 막힌 동안 오던 명령이 아직 이어지는지
+    _gate_tick = None          # 문을 마지막으로 확인한 시각(monotonic)
+    _ok, _ok_time = False, None  # 마지막 drive_ok 값과 받은 시각
+    _stream_time = 0.0         # 마지막 cmd_vel 을 받은 시각(버린 것 포함)
 
     def __init__(self):
         super().__init__('pinky_driver')
@@ -140,6 +153,19 @@ class Pinky(Node):
         self._stop_pending = False   # 0 이 아닌 명령을 보냈고 아직 세우지 않음
         self._zero_failed = False    # 0 속도 명령의 전송이 실패함
 
+        # [수정 2026-12-17] 작업 지시 71(T-134): 제어기가 죽거나 굳어도 Nav2·
+        # 도킹 프로그램의 cmd_vel 이 이어지면 cmd_vel_timeout 이 걸리지 않음.
+        # drive_ok 가 true 로 이어질 때만 0 이 아닌 명령을 보냄. 노드 기본은
+        # 0(끔, bringup.launch 의 수동 조종), robot.launch 가 켬
+        self.drive_ok_timeout = self.declare_parameter(
+            'drive_ok_timeout', 0.0).value
+        if self.drive_ok_timeout > 0:
+            # 깊이 1: 밀린 옛 true 를 차례로 읽지 않음
+            self.create_subscription(Bool, DRIVE_OK_TOPIC, self._on_drive_ok, 1)
+            self.get_logger().info(
+                f'{DRIVE_OK_TOPIC} 를 받을 때까지 바퀴를 막음'
+                f'(끊김 {self.drive_ok_timeout:g}초)')
+
         # 오도메트리·바퀴 관절값 발행, cmd_vel 구독, TF 송신,
         # 30 Hz 타이머(명령 감시 + 엔코더 읽기 + 발행)
         self.odom_pub = self.create_publisher(Odometry, ODOM_PUB_TOPIC_NAME, 10)
@@ -197,6 +223,9 @@ class Pinky(Node):
         # 표시하고, 0 RPM 전송이 성공했을 때만 지움. 0 명령 전송이 실패하면
         # 다음 주기(30 Hz)에 _watch_cmd_vel 이 바로 다시 보냄
         moving = abs(rpm_l) > 1e-6 or abs(rpm_r) > 1e-6
+        # [수정 2026-12-17] 작업 지시 71(T-134): 막혀 있으면 버림
+        if self.drive_ok_timeout > 0 and not self._gate_pass(moving):
+            return
         self._cmd_time = time.monotonic()
         if moving:
             self._stop_pending, self._zero_failed = True, False
@@ -206,6 +235,76 @@ class Pinky(Node):
                 self._zero_failed = True
         elif not moving:
             self._stop_pending = self._zero_failed = False
+
+    # [수정 2026-12-17] 작업 지시 71(T-134): 아래 셋은 신규(주행 허용 문)
+    def _on_drive_ok(self, msg: Bool) -> None:
+        """제어기의 주행 허용 신호를 받는다.
+
+        Args:
+            msg: True 면 움직여도 됨.
+        """
+        self._ok, self._ok_time = msg.data, time.monotonic()
+        self._set_gate(msg.data, '제어기가 정지를 알림')
+
+    def _gate_pass(self, moving: bool) -> bool:
+        """받은 속도 명령을 모터로 보내도 되는지.
+
+        막힌 동안 0 이 아닌 명령이 이어졌으면, 문이 열린 뒤에도 0 명령이
+        오거나 잠깐 조용해질 때까지 버린다(옛 명령으로 갑자기 움직이지 않게).
+
+        Args:
+            moving: 0 이 아닌 명령인지.
+
+        Returns:
+            보내도 되면 True. 0 명령은 늘 True.
+        """
+        now = time.monotonic()
+        quiet, self._stream_time = now - self._stream_time, now
+        if not moving:
+            self._gate_latch = False
+            return True
+        if not self._gate_open:
+            self._gate_latch = True
+            return False
+        if self._gate_latch and quiet <= STREAM_QUIET:
+            self.get_logger().warn(
+                '막힌 동안 오던 속도 명령이 이어져 버림(0 이 오거나 끊기면 '
+                '다시 받음)', throttle_duration_sec=5.0)
+            return False
+        self._gate_latch = False
+        return True
+
+    def _watch_gate(self) -> None:
+        """drive_ok 가 끊겼는지 본다(30 Hz)."""
+        if self.drive_ok_timeout <= 0:
+            return
+        now = time.monotonic()
+        late = self._gate_tick is not None and now - self._gate_tick > 0.15
+        self._gate_tick = now
+        # 이 노드가 늦게 돈 것이면 밀린 drive_ok 를 먼저 읽게 한 번 미룸
+        if late or self._ok_time is None:
+            return
+        if self._ok and now - self._ok_time > self.drive_ok_timeout:
+            self._set_gate(False, f'{now - self._ok_time:.2f}초 끊김')
+
+    def _set_gate(self, is_open: bool, why: str) -> None:
+        """문을 여닫고, 바뀔 때만 로그를 남긴다.
+
+        Args:
+            is_open: 열면 True.
+            why: 막는 이유(로그용).
+        """
+        if is_open == self._gate_open:
+            return
+        self._gate_open = is_open
+        if is_open:
+            self.get_logger().info(f'{DRIVE_OK_TOPIC} 받음: 바퀴 막음을 풂')
+            return
+        self.get_logger().warn(f'{DRIVE_OK_TOPIC} {why}: 바퀴를 막고 세움')
+        if self._stop_pending:
+            # 0 전송이 될 때까지 _watch_cmd_vel 이 30 Hz 로 다시 보냄
+            self._zero_failed = True
+            self._watch_cmd_vel()
 
     # [수정 2026-11-17] 신규 (A1): 속도 명령 시간 초과 감시
     def _watch_cmd_vel(self) -> None:
@@ -236,6 +335,7 @@ class Pinky(Node):
         맨 앞에서 _watch_cmd_vel 로 명령 시간 초과를 감시한다. 모터 읽기에
         실패하면 그 주기를 건너뛴다(last_time 을 갱신하지 않음).
         """
+        self._watch_gate()  # [수정 2026-12-17] 작업 지시 71(T-134)
         self._watch_cmd_vel()
         current_time = self.get_clock().now()
         dt = (current_time - self.last_time).nanoseconds / 1e9

@@ -70,6 +70,9 @@ COUNTER_FAR = float(os.environ.get('COUNTER_FAR_CM', '40')) / 100.0             
 IDLE_SAVE = os.environ.get('IDLE_SAVE', '1') != '0'                                # 0 이면 대기 중에도 마커 인식 (예전 동작)
 COUNTER_CREEP_V = 0.05                                                         # 들어가는 속도 [m/s]
 COUNTER_SWEEP_DEG = float(os.environ.get('COUNTER_SWEEP_DEG', '60'))            # 마커를 찾으려고 좌우로 도는 각도
+# [수정 2026-12-17] 작업 지시 72: 0.5 m 였음. 대기 줄이 생기면 로봇이
+# 도킹 자리에서 35 cm 인 A1, 28 cm 인 N1 만 갔다가 다시 와서 거절됐음
+COUNTER_REDOCK = float(os.environ.get('COUNTER_REDOCK_CM', '20')) / 100.0
 COUNTER_MIN_FLIP_GAP = float(os.environ.get('COUNTER_MIN_FLIP_GAP_CM', '12')) / 100.0   # 돌기 전 앞면-벽 최소 [m]
 NOMARKER_GRACE = 1.0    # 시작 직후 마커가 아직 안 잡혔을 때 기다리는 시간 [s]
 FLIP_DEG = 180.0
@@ -97,6 +100,18 @@ TOPICS = ('/scan', '/odom', '/cmd_vel', '/dock/cmd', '/dock/state',
 
 def wrap(a):
     return math.atan2(math.sin(a), math.cos(a))
+
+
+# [수정 2026-12-17] 작업 지시 72: 신규(두 곳의 같은 계산을 모음)
+def left_dock(odom: tuple | None, dock: tuple | None) -> bool:
+    """회전까지 끝낸 자리에서 COUNTER_REDOCK 넘게 벗어났는지.
+
+    Args:
+        odom: 지금 자세 (x, y, yaw). 없으면 None.
+        dock: 회전을 끝낸 자리 (x, y, ...). 없으면 None.
+    """
+    return bool(odom and dock) and math.hypot(
+        odom[0] - dock[0], odom[1] - dock[1]) > COUNTER_REDOCK
 
 
 def make_flip(node, orig_finish, now_fn):
@@ -251,8 +266,10 @@ def install(mod):
             if node.t_start != st['t']:         # 새 dock 명령이 옴
                 st.update(t=node.t_start, phase='measure', until=0.0, swept=False)
                 fp = mode.get('flip_pose')
-                if mode['flipped'] and fp and node.odom and math.hypot(node.odom[0] - fp[0], node.odom[1] - fp[1]) > 0.5:
-                    mode['flipped'] = False     # 도킹 자리에서 50 cm 넘게 옮겨졌음(팀 출차·사람이 옮김): 새 도킹 허용
+                # 도킹 자리에서 COUNTER_REDOCK 넘게 옮겨졌으면(팀 출차·
+                # 사람이 옮김) 새 도킹 허용
+                if mode['flipped'] and left_dock(node.odom, fp):
+                    mode['flipped'] = False
                 if mode['flipped']:
                     # 회전까지 끝난 도킹 자리에서 또 dock: 앞이 벽이 아니라 테이블일 수 있어 움직이지 않는다.
                     # 마지막 번호는 조리대로 되돌려, 이어서 오는 undock 이 후진 출차로 가지 않게 한다.
@@ -339,12 +356,15 @@ def install(mod):
         node.create_timer(0.05, flip_tick)
 
         def flip_watch():
-            # 도킹 자리에서 50 cm 넘게 벗어난 적이 있으면 다음 dock 을 허용한다.
-            # (dock 명령 때 한 번만 재면, A1 처럼 도킹 자리에서 50 cm 안인 곳에서 오는 팀 임무가 거절됨)
+            # 도킹 자리에서 COUNTER_REDOCK(20 cm) 넘게 벗어난 적이 있으면
+            # 다음 dock 을 허용한다. dock 명령 때 한 번만 재면 13 cm 앞인
+            # D1_IN 에 다시 온 로봇이 거절된다.
             fp = mode.get('flip_pose')
-            if mode['flipped'] and fp and node.odom and math.hypot(node.odom[0] - fp[0], node.odom[1] - fp[1]) > 0.5:
+            if mode['flipped'] and left_dock(node.odom, fp):
                 mode['flipped'] = False
-                node.get_logger().info('도킹 자리에서 50 cm 넘게 벗어남: 새 도킹 허용')
+                node.get_logger().info(
+                    f'도킹 자리에서 {COUNTER_REDOCK * 100:.0f} cm 넘게 '
+                    '벗어남: 새 도킹 허용')
         node.create_timer(0.2, flip_watch)
 
         def hub_watch():

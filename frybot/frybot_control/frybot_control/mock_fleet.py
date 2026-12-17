@@ -10,7 +10,7 @@ fleet_bench(offline_bench.py)와 replay_run(replay_run.py)이 같이 씀.
 
 함께 세는 지표
     min_sep         로봇 중심 간 최소 거리(m)
-    close_time      두 로봇이 SAFE_DIST 미만으로 있던 시간(초)
+    close_time      두 로봇이 graph.safe_dist 미만으로 있던 시간(초)
     stall30         임무가 있는데 30초 넘게 움직이지 않은 횟수(참고용)
     unplanned30     계획에 없는 정지가 30초 넘게 이어진 횟수
                     ([수정 2026-11-18] W7: 통과 기준. 락 대기, 경로·예정 없음,
@@ -44,7 +44,6 @@ import random
 from . import fleet_core as _fleet_core
 from .fleet_core import FleetCore
 from .fleet_core import FleetIO
-from .layout import SAFE_DIST
 
 # 임무 중 정지를 stall30·unplanned30·intended30 으로 세는 기준(초)
 STALL_SEC = 30.0
@@ -446,12 +445,13 @@ class MockFleet(FleetIO):
             if bot.delayed:
                 self.start_delay_sum += self.dt
             self.report(bot)
-        # 로봇 간 최소 거리와 SAFE_DIST 미만으로 있던 시간
+        # 로봇 간 최소 거리와 지도별 안전 거리 미만으로 있던 시간
+        # [수정 2026-12-17] 작업 지시 70: SAFE_DIST -> graph.safe_dist
         closest = 9.9
         for a, b in itertools.combinations(self.bots.values(), 2):
             closest = min(closest, math.hypot(a.x - b.x, a.y - b.y))
         self.min_sep = min(self.min_sep, closest)
-        if closest < SAFE_DIST - 1e-6:
+        if closest < self.core.graph.safe_dist - 1e-6:
             self.close_time += self.dt
         # 진행 중인 임무가 있는데 움직이지 않은 로봇의 정지 시간을 셈.
         # 움직였거나 임무가 없으면 0 으로 되돌림

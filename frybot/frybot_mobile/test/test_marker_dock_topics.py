@@ -24,6 +24,8 @@ class _World:
 
     def __init__(self) -> None:
         self.ctl = mcm.MobileController()
+        # [수정 2026-12-17] T-133: 시뮬 대역이 듣지 않게 뺌(여기서는 직접 둠)
+        self.ctl.destroy_subscription(self.ctl.sim.sub_dock)
         self.node = rclpy.create_node('fake_docks')
         self.heard = {k: [] for k in PREFIX}
         self.state, self.subs = {}, {}
@@ -42,6 +44,11 @@ class _World:
                 String, f'{PREFIX[k]}/dock/cmd',
                 lambda m, k=k: self.heard[k].append(m.data), 10)
         time.sleep(1.0)
+        # [수정 2026-12-17] 작업 지시 71(T-134): 새로 켠 제어기가 남은 도킹을
+        # 세우려고 자기 프로그램에만 stop 을 한 번 보냄
+        assert self.heard == {'pinky1': ['stop'] * ('pinky1' in names),
+                              'pinky3': [], 'old': []}
+        self.heard['pinky1'].clear()
 
     def say(self, name: str, text: str) -> None:
         """대역이 상태를 낸다."""
@@ -76,7 +83,11 @@ def world(monkeypatch):
     monkeypatch.setenv('MARKER_DOCK', '1')
     monkeypatch.setenv('FRYBOT_MAP_ID', 'test_map_v07')
     rclpy.init(args=['--ros-args', '-p', 'robot_id:=pinky1',
-                     '-p', 'drive:=kinematic'], domain_id=78)
+                     '-p', 'drive:=kinematic',
+                     # [수정 2026-12-17] 작업 지시 69: 관제·위치 추정이
+                     # 없는 시험이라 끊김을 보지 않음
+                     '-p', 'fms_timeout:=0.0', '-p', 'tf_stale_sec:=0.0'],
+               domain_id=78)
     w = _World()
     yield w
     w.close()
@@ -115,6 +126,12 @@ def test_stop_goes_to_its_own_docking_program(world, why):
     assert out == ['STOPPED']
     assert world.heard == {
         'pinky1': ['dock 5', 'stop'], 'pinky3': [], 'old': []}
+
+
+# [수정 2026-12-17] T-133
+def test_chargers_come_from_the_map(world):
+    """충전소는 지도의 홈이면서 도크인 노드이고 조리대는 들지 않는다."""
+    assert world.ctl.chargers == {'H1', 'H2', 'H3'}
 
 
 def test_old_docking_program_counts_as_not_running(world):

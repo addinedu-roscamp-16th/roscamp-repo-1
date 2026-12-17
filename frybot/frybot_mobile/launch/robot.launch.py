@@ -20,6 +20,12 @@ The central PC runs
   ai_host:=<ip>    AI server (camera stream stand-in), default: 127.0.0.1
   guest_follow_check:=false     [수정 2026-12-16] 작업 지시 67: 기본 true.
       안내 중 손님이 따라오는지 보지 않고 테이블까지 감(시험용)
+  collision:=off|log|stop       [수정 2026-12-17] 작업 지시 82(T-140): 기본
+      log. IMU 를 100 Hz 로 읽어 외부 충격을 판정함. log 는 로그에만 남김,
+      stop 은 그 자리에 서고 관제가 사고로 등록함, off 는 예전 동작(30 Hz)
+  person_stop:=true             [수정 2026-12-17] 작업 지시 76(T-137): 기본
+      false. 안내가 아닌 임무로 전진할 때 사람이 보이고 앞이 가까우면
+      감속·정지(real.launch.py 의 같은 인자가 넘김)
   guest_track_required:=false   [수정 2026-11-17] G4: 기본 true. 손님 추적 값이 없어도 안내를 출발(시험용)
   serving_arm:=real   [수정 2026-11-20] 팔 작업을 서빙 팔의 실물 구동부
       (/<robot>/serving_arm/arm_job, 팔 Pi 의 serving_arm.launch.py)로 넘김.
@@ -136,6 +142,43 @@ def cmd_timeout_params(text: str) -> dict:
         raise ValueError(f'cmd_vel_timeout:={value} 는 상한 '
                          f'{CMD_VEL_TIMEOUT_MAX} s 를 넘습니다')
     return {'cmd_vel_timeout': value}
+
+
+# [수정 2026-12-17] 작업 지시 71(T-134): 주행 허용 신호(drive_ok, 10 Hz)의 끊김
+# 시간(s). 로봇 안 녹화에서 30 Hz 발행이 드물게 0.84 초까지 비어 0.5 는 헛정지가
+# 생김. 0.08 m/s 에서 0.8 초면 약 6.4 cm
+DRIVE_OK_TIMEOUT_DEFAULT = 0.8
+DRIVE_OK_TIMEOUT_MIN = 0.3
+DRIVE_OK_TIMEOUT_MAX = 1.0
+
+
+# [수정 2026-12-17] 작업 지시 71(T-134): 신규
+def drive_ok_timeout(text: str) -> float:
+    """drive_ok_timeout 런치 인자를 검사한다.
+
+    Args:
+        text: 런치 인자 문자열(s). 비우면 DRIVE_OK_TIMEOUT_DEFAULT.
+
+    Returns:
+        끊김 시간(s). 0 이면 끔(관제 없이 하는 바퀴 시험용).
+
+    Raises:
+        ValueError: 숫자가 아니거나 허용 범위를 벗어날 때.
+    """
+    if not text.strip():
+        return DRIVE_OK_TIMEOUT_DEFAULT
+    try:
+        value = float(text)
+    except ValueError:
+        raise ValueError(f'drive_ok_timeout:={text!r} 는 숫자가 아닙니다(s)'
+                         ) from None
+    if value == 0:
+        return 0.0
+    if not DRIVE_OK_TIMEOUT_MIN <= value <= DRIVE_OK_TIMEOUT_MAX:
+        raise ValueError(
+            f'drive_ok_timeout:={value} 는 0(끔) 또는 {DRIVE_OK_TIMEOUT_MIN}~'
+            f'{DRIVE_OK_TIMEOUT_MAX} s 여야 합니다')
+    return value
 
 
 # [수정 2026-11-24] 신규 (MT-4): 로봇별 바퀴 반지름·간격 런치 인자 검사
@@ -292,18 +335,37 @@ def setup(context):
     elif timeout:
         acts.append(LogInfo(msg=(
             f"[{rid}] cmd_vel_timeout ignored: drivers:={g('drivers')}")))
+    # [수정 2026-12-17] 작업 지시 71(T-134): 매장 기동은 drive_ok 문을 켬
+    gate = drive_ok_timeout(g('drive_ok_timeout'))
+    if g('drivers') == 'true' and gate > 0:
+        msg = f'drive_ok 문 켬({gate:g}초 끊기면 바퀴를 막음)'
+    else:
+        msg = ('경고: drive_ok 문 없음(제어기가 죽거나 굳어도 바퀴가 계속 '
+               f"돌 수 있음, drivers:={g('drivers')})")
+    acts.append(LogInfo(msg=f'[{rid}] {msg}'))
     if g('drivers') != 'false':
         # the drivers have no namespace argument: push the namespace and give the robot its own TF topics, so that
         # several robots can share one ROS domain (frames stay plain: odom, base_footprint, rplidar_link)
         acts.append(GroupAction([
             PushRosNamespace(rid), SetRemap('/tf', 'tf'), SetRemap('/tf_static', 'tf_static')] +
             driver_actions(g('drivers'), g('motor_port'), g('lidar_port'),
-                           wheel, timeout)))
+                           wheel, {**timeout, 'drive_ok_timeout': gate})))
         # [수정 2026-12-15] 작업 지시 60: IMU 값 발행(기본 켬). 센서·smbus2 가
         # 없으면 이 노드만 재시도하거나 끝나고 다른 노드는 그대로임
         if g('imu') == 'true':
             acts.append(Node(package='frybot_mobile', executable='pinky_imu',
-                             namespace=rid, output='screen'))
+                             namespace=rid, output='screen',
+                             # [수정 2026-12-17] 작업 지시 82(T-140): 충돌
+                             # 감지를 쓰면 빨리 읽음(발행은 그대로 30 Hz)
+                             parameters=[{'read_rate': (
+                                 0.0 if g('collision') == 'off'
+                                 else 100.0)}]))
+    # [수정 2026-12-17] 작업 지시 82(T-140)
+    if g('collision') == 'stop' and (g('imu') != 'true'
+                                     or g('drivers') == 'false'):
+        acts.append(LogInfo(msg=f'[{rid}] 경고: collision:=stop 이지만 이 '
+                                '런치가 IMU 를 띄우지 않아 충돌을 못 볼 수 '
+                                '있음'))
     # Nav2 스택: 실기기 모드(map_server + AMCL 포함)
     acts.append(IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(get_package_share_directory('frybot_mobile'), 'launch',
@@ -325,6 +387,14 @@ def setup(context):
                                   # [수정 2026-12-16] 작업 지시 67: 동행 확인
                                   'guest_follow_check':
                                       g('guest_follow_check') == 'true',
+                                  # [수정 2026-12-17] 작업 지시 76(T-137):
+                                  # 안내가 아닐 때 사람 감속·정지
+                                  'person_stop': g('person_stop') == 'true',
+                                  # [수정 2026-12-17] 작업 지시 82(T-140)
+                                  'collision_mode': g('collision'),
+                                  # [수정 2026-12-17] 작업 지시 71(T-134)
+                                  'drive_ok_timeout':
+                                      gate or DRIVE_OK_TIMEOUT_DEFAULT,
                                   # [수정 2026-11-20] 서빙 팔 실물 연결
                                   'serving_arm': g('serving_arm'),
                                   # [수정 2026-11-20] T-49: 초기 자세가 없으면
@@ -369,6 +439,10 @@ def generate_launch_description():
             ('guest_track_required', 'true'),
             # [수정 2026-12-16] 작업 지시 67: false 면 동행 확인을 통째로 끔
             ('guest_follow_check', 'true'),
+            # [수정 2026-12-17] 작업 지시 76(T-137): 사람 감속·정지(기본 끔)
+            ('person_stop', 'false'),
+            # [수정 2026-12-17] 작업 지시 82(T-140): 외부 충돌 감지
+            ('collision', 'log'),
             # [수정 2026-11-20] '' = 서빙 팔 대역, real = 실물 구동부로 넘김
             ('serving_arm', ''),
             # [수정 2026-11-20] T-49: 기동 때 자동 위치 추정(true 기본)
@@ -380,6 +454,8 @@ def generate_launch_description():
             # [수정 2026-11-24] MT-6: pinky_driver cmd_vel 감시 시간(s). 비우면
             # 노드 기본값 0.3(MT-7 에서 0.5 -> 0.3)
             ('cmd_vel_timeout', ''),
+            # [수정 2026-12-17] 작업 지시 71(T-134): 비우면 0.8, 0 이면 끔
+            ('drive_ok_timeout', ''),
             # [수정 2026-12-15] 작업 지시 59: LCD 표정·LED
             ('expression', 'false'),
             # [수정 2026-12-15] 작업 지시 60: IMU 값 발행(사용자 결정: 기본 켬)

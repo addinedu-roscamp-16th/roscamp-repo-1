@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 
 DEFAULT_VENV = os.path.expanduser('~/addinedu/tools/tts_venv')
 DEFAULT_CACHE = os.path.expanduser('~/.cache/frybot_voice')
@@ -55,14 +56,22 @@ class KoreanTTS:
         key = hashlib.sha1(f'{VOICE}:{text}'.encode()).hexdigest()[:16]
         path = os.path.join(self.cache_dir, f'{key}.mp3')
         if not os.path.exists(path):
-            tmp = path + '.part'
+            # [수정 2026-12-17] 작업 지시 68, T-130: 제한 시간을 넘겨 버린
+            # 합성이 아직 쓰고 있을 수 있어 스레드마다 다른 임시 파일을 씀
+            tmp = f'{path}.{threading.get_ident()}.part'
             try:
-                _edge_tts_save(text, tmp)
-            # [수정 2026-12-15] 작업 지시 59(R09-13): edge-tts 는 선택
-            # 설치라 예외 종류를 정할 수 없음. 무엇이든 gTTS 로 넘어감
-            except Exception:  # noqa: BLE001
-                _import_gtts(self.venv)(text, lang=self.lang).save(tmp)  # fallback voice
-            os.replace(tmp, path)  # never leave a half-written file in the cache
+                try:
+                    _edge_tts_save(text, tmp)
+                # [수정 2026-12-15] 작업 지시 59(R09-13): edge-tts 는 선택
+                # 설치라 예외 종류를 정할 수 없음. 무엇이든 gTTS 로 넘어감
+                except Exception:  # noqa: BLE001
+                    gtts = _import_gtts(self.venv)  # fallback voice
+                    gtts(text, lang=self.lang).save(tmp)
+                # never leave a half-written file in the cache
+                os.replace(tmp, path)
+            finally:
+                if os.path.exists(tmp):  # 실패한 합성의 임시 파일
+                    os.remove(tmp)
         return path
 
     def play(self, path, wait=False):
@@ -73,8 +82,8 @@ class KoreanTTS:
             proc.wait()
         return proc
 
-    def speak(self, text, wait=False):
-        return self.play(self.synth(text), wait=wait)
+    # [수정 2026-12-17] 작업 지시 68, T-130: 합성과 재생을 이어 부르던 speak
+    # 삭제. 유일한 사용처인 voice_player 가 합성만 작업 스레드에서 함
 
 
 def main():

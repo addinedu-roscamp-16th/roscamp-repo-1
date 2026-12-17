@@ -31,6 +31,7 @@ def _robot(turn=1.0, yaw=2.936, dock_yaw=0.0, back=True):
     c.drive, c.md_on, c.md_id, c.md_last = 'nav2', True, 29, 'D1_STOP'
     c.md_from, c.md_chg, c.md_chg_yaw = {'A1', 'B1'}, {}, 0.0
     c.md_skip_gh = c.md_out_gh = None
+    c.md_cut = False  # [수정 2026-12-17] 작업 지시 69
     c.md_moved_m, c.md_moved_rad = 0.15, math.radians(15)
     c.md_turn_timeout, c.dock_backwards = 0.6, back
     c.docks = {(0.014, 0.202): dict(yaw=dock_yaw)}
@@ -49,7 +50,7 @@ def _robot(turn=1.0, yaw=2.936, dock_yaw=0.0, back=True):
         c.yaw = mcm.wrap(c.yaw + math.copysign(step, err))
         return True
 
-    def dock(gh, dt, mid):
+    def dock(gh, dt, mid, face=None):
         c.started.append((mid, c.yaw))
         return 'OK'
 
@@ -122,3 +123,18 @@ def test_failed_turn_goes_on_with_the_normal_docking():
     res = _run(c)
     assert c.started == [] and c.md_skip_gh is c.cur
     assert res.reason == 'NO_PROGRESS'  # 대역 감시: 원래 이동까지 갔다는 표시
+
+
+# [수정 2026-12-17] 작업 지시 69(C-01)
+def test_docking_cut_at_the_wall_gives_the_route_back():
+    """벽 앞에서 끊긴 도킹은 덜 움직였어도 원래 이동으로 넘기지 않는다."""
+    c, _ = _robot()
+
+    def dock(gh, dt, mid, face=None):
+        assert abs(mcm.wrap(face - math.pi)) < 0.01
+        c.md_cut = True
+        return 'MARKER_DOCK_FAILED'
+
+    c._marker_dock = dock
+    assert _run(c).reason == 'MARKER_DOCK_FAILED'
+    assert c.md_skip_gh is None

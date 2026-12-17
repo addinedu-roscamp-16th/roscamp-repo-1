@@ -54,7 +54,9 @@ const UNAVAILABLE_KO = {OFFLINE: '연결 두절', PAUSED: '일시 중단', E_STO
                         // [수정 2026-11-17] G2: 오류 보고 중인 로봇은 배정 불가
                         ERROR: '오류 보고 중',
                         // [수정 2026-12-14] 작업 지시 52(T-120): 충전 중 배정 제외
-                        CHARGING: '충전 중'};
+                        CHARGING: '충전 중',
+                        // [수정 2026-12-17] 작업 지시 78(T-139)
+                        INCIDENT: '사고 처리 중'};
 // 날짜가 오늘이 아니면 월-일을 함께 적는다 (기간 조회용)
 const stamp = sec => {
   const d = new Date(sec * 1000), two = n => String(n).padStart(2, '0');

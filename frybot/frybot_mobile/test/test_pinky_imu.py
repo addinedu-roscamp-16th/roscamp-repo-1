@@ -290,6 +290,81 @@ def test_node_reports_drop_ratio(make_node, monkeypatch):
     assert all(word in logs[0] for word in ('i2c 1', 'quaternion 1', 'jump 1'))
 
 
+# [수정 2026-12-17] 작업 지시 82(T-140): 충돌 감지를 켰을 때의 빠른 읽기
+class _Fast:
+    """100 Hz 로 읽는 노드와 시계. 읽을 때마다 프레임을 차례로 준다."""
+
+    def __init__(self, make_node, monkeypatch) -> None:
+        self.now, self.queue = 100.0, []
+        monkeypatch.setattr(pinky_imu.time, 'monotonic', lambda: self.now)
+        bus = self.bus = _Bus()
+        read = bus.read_i2c_block_data
+
+        def take(address, register, length):
+            if self.queue:
+                bus.data = self.queue.pop(0)
+            return read(address, register, length)
+
+        bus.read_i2c_block_data = take
+        node = self.node = make_node(lambda number: bus)
+        node._read_rate, node._fast = 100.0, True
+        node.tick()
+        self.run(0.5)
+        node.sent.clear()
+
+    def run(self, sec: float, *frames) -> list:
+        """FRAMES 를 먼저 읽히고, 남은 시간은 평소 값. 낸 x 가속도를 준다."""
+        n = len(self.node.sent)
+        self.queue = list(frames)
+        for _ in range(round(sec * 100)):
+            if not self.queue:
+                self.bus.data = _frame()
+            self.now += 0.01
+            self.node.tick()
+        return [round(m.linear_acceleration.x, 1)
+                for m in self.node.sent[n:]]
+
+
+def test_fast_read_still_publishes_thirty_hz(make_node, monkeypatch):
+    """읽기만 100 Hz 이고 발행은 30 Hz 그대로."""
+    assert 29 <= len(_Fast(make_node, monkeypatch).run(1.0)) <= 31
+
+
+@pytest.mark.parametrize('ticks', [1, 2, 3])
+def test_short_impact_reaches_the_topic(make_node, monkeypatch, ticks):
+    """10~30 ms 충격은 발행 사이에 끝나도 가장 큰 값으로 실린다."""
+    node = _Fast(make_node, monkeypatch)
+    hit = _frame(acc=(-900, 0, 981))
+    # 튄 첫 값은 바로 다시 읽으므로 한 번 더 같은 값이 읽힘
+    out = node.run(0.5, hit, hit, *[hit] * (ticks - 1))
+    assert out.count(-9.0) >= 1 and out[-1] == 0.0
+
+
+@pytest.mark.parametrize('bad', [
+    [_frame(acc=(-900, 0, 981))],
+    [_frame(acc=(-900, 0, 981)), _frame(acc=(0, 2000, 981))],
+    [_frame(gyro=(0, 900, 0))], [bytes(32), b'\xff' * 32]])
+def test_corrupt_reads_do_not_look_like_an_impact(make_node, monkeypatch,
+                                                  bad):
+    """깨진 값 1~2개는 다시 읽으면 달라 버려진다."""
+    out = _Fast(make_node, monkeypatch).run(0.5, *bad, _frame())
+    assert set(out) == {0.0}
+
+
+def test_baseline_follows_a_new_posture():
+    """기울어진 채로 2초가 지나면 그 자세를 새 기준으로 삼는다."""
+    base, t = bno055.Baseline(), 0.0
+    for _ in range(40):
+        t += 0.03
+        off = base.off((0.0, 0.0, 9.8), t)
+    assert math.hypot(*off) < 0.01
+    assert base.off((5.0, 0.0, 8.4), t + 0.03)[0] == pytest.approx(5.0)
+    for _ in range(90):
+        t += 0.03
+        off = base.off((5.0, 0.0, 8.4), t)
+    assert math.hypot(*off) < 0.01
+
+
 def test_main_without_smbus2(monkeypatch):
     """smbus2 가 없으면 예외 없이 끝난다."""
     monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')

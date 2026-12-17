@@ -8,6 +8,7 @@ pymycobot 이 없는 PC 에서도 돌도록 가짜 모듈을 먼저 넣는다.
 # [수정 2026-11-20] 속도 70 → 60 에 맞춤(작업 지시 수정 2)
 import sys
 import threading
+import time
 import types
 
 import pytest
@@ -377,3 +378,30 @@ def test_cancel_request_still_canceled(tmp_path):
     assert d.busy.acquire(blocking=False)
     res = d._job(gh)
     assert res.reason == 'CANCELED' and gh.ended == 'canceled'
+
+
+# [수정 2026-12-17] 작업 지시 71(T-134): 관제 신호 필수
+@pytest.mark.parametrize(('required', 'signal', 'reason'), [
+    (False, '없음', 'OK'), (True, '없음', 'FMS_LOST'),
+    (False, '끊김', 'REJECT'), (True, '끊김', 'REJECT'),
+    (False, '정상', 'OK'), (True, '정상', 'OK')])
+def test_fms_required(tmp_path, monkeypatch, required, signal, reason):
+    """켜져 있고 한 번도 못 받았으면 팔에 명령을 보내지 않고 FMS_LOST."""
+    from frybot_mobile import fms_watch
+    monkeypatch.setattr(fms_watch.FmsWatch.wait_first, '__defaults__', (0.3,))
+    d = _guarded(tmp_path)
+    d.mc = FakeArm()
+    d.get_logger().__class__.info = lambda self, msg: None
+    d.fms = fms_watch.FmsWatch(30.0, ['pinky1'], required)
+    if signal != '없음':
+        d.fms.beat([], time.monotonic() - (60 if signal == '끊김' else 0))
+    gh = FakeGoal()
+    gh.request = types.SimpleNamespace(job='LOAD', task_id='S1')
+    gh.succeed = gh.abort = gh.canceled = lambda: None
+    if reason == 'REJECT':
+        assert d._goal(gh.request).name == 'REJECT'
+        return
+    assert d._goal(gh.request).name == 'ACCEPT'
+    assert d._job(gh).reason == reason
+    assert bool(d.mc.calls) is (reason == 'OK')
+    assert not d.busy.locked()

@@ -775,8 +775,10 @@ class CookArmDriver(Node):
         # [수정 2026-12-05] 작업 지시 28 10.2 2번: 관제 생존 신호 감시. 한 번
         # 받은 뒤 fms_timeout(s, 0 이하면 끊김은 안 봄) 넘게 끊기거나 정지
         # 목록에 자기 팔 이름이 있으면 작업을 멈추고 FMS_LOST·E_STOP 으로 끝냄
+        # [수정 2026-12-17] 작업 지시 71(T-134): fms_required 면 신호를 한 번도
+        # 못 받았을 때 시작하지 않음(매장 기동에서 켬)
         self.fms = FmsWatch(float(p('fms_timeout', 3.0).value),
-                            [self.arm_id])
+                            [self.arm_id], p('fms_required', False).value)
         self.fms_warned = False   # 생존 신호 없이 작업한다는 경고를 냈는지
         cb = ReentrantCallbackGroup()
         # [수정 2026-12-05] 작업 지시 35 A(T-99): 타이머와 생존 신호 구독을
@@ -911,7 +913,9 @@ class CookArmDriver(Node):
         # [수정 2026-12-05] 작업 지시 28 10.2 3번: 잠금은 _goal 이 잡았음.
         # 여기서는 끝날 때 풂(with self.busy 대신)
         # 2번: 생존 신호를 한 번도 받지 않았으면 막지 않고 경고 한 번
-        if not self.fms.ever and not self.fms_warned:
+        # [수정 2026-12-17] 작업 지시 71(T-134): required 면 아래에서 막음
+        if (not self.fms.required and not self.fms.ever
+                and not self.fms_warned):
             self.fms_warned = True
             self.get_logger().warning(
                 '관제 생존 신호(/fms/heartbeat)를 받은 적 없음: 관제 끊김·'
@@ -932,7 +936,11 @@ class CookArmDriver(Node):
 
             # [수정 2026-12-10] 젯코봇 도구 동작 자세 단위: 키프레임 하나 =
             # 자세 하나(자세 파일의 작업 값은 쓰지 않음)
-            if params.get('play') == tool_motion.PLAY_STEPS:
+            # [수정 2026-12-17] 작업 지시 71(T-134): 첫 생존 신호 확인
+            lost = self.fms.wait_first(stop)
+            if lost:
+                reason = lost
+            elif params.get('play') == tool_motion.PLAY_STEPS:
                 reason = self.runner.step(
                     params.get('keyframes') or [],
                     int(params.get('speed') or self.cfg['speed']), stop, fb)

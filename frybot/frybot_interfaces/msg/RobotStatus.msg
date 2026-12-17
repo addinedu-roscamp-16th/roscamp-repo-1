@@ -7,8 +7,13 @@ string robot_id
 # state: IDLE MOVING TURN DOCKING WAIT_GRANT WAIT_NAV2 NAV2_RETRY PAUSED_GUEST CHARGING
 #        YIELD YIELD_BLOCKED (양보 후진 / 뒤가 막힘)
 # [수정 2026-11-20] T-46: FRONT_BLOCKED (막다른 곳에서 전진으로 나갈 때 앞 라이다에 막힘)
+#        [수정 2026-12-17] 작업 지시 76(T-137): 안내가 아닌 임무의 전진 중 사람이
+#        보이고 앞이 가까워 선 것도 이 이름(person_stop, 기본 꺼짐)
 # [수정 2026-11-27] T-63: BACKOFF (Nav2 가 장애물 앞에서 구간을 포기한 뒤
 #        NAV2_FAILED 를 돌려주기 전에 조금 물러나는 중)
+# [수정 2026-12-17] 작업 지시 82(T-140): 외부 충돌로 스스로 선 로봇(collision_mode stop, I/F 승인 전). 풀릴 때까지 계속 보냄
+#        COLLISION:<번호>:<충격 m/s^2>:<부딪힌 쪽 도(앞 0, 왼쪽 90) 또는 v(위아래)>:<라이다 물체 거리 cm>
+#        COLLISION_CHECK:<번호>:<충격>:<쪽>:-   (라이다에 가까운 물체가 없음. 관리자가 사고·이상 없음을 고름)
 #        WAIT_FMS (no heartbeat from the Task Manager)  E_STOP (held by the emergency-stop channel)
 #        or, while the serving arm works, the arm job name (LOAD UNLOAD COLLECT_DISHES RETURN_DISHES)
 #        ARM_FOLD (주행 전 서빙 팔을 접는 중), WAIT_LOC (위치 추정이 끊겨
