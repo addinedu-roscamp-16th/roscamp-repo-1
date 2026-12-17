@@ -195,7 +195,10 @@ class ServingArmDriver(Node):
         # mobile_controller 가 죽거나 네트워크가 끊겨도 팔이 섬. 한 번 받은 뒤
         # fms_timeout(s, 0 이하면 끊김은 안 봄) 넘게 끊기거나 정지 목록에
         # robot_id 가 있으면 멈추고 FMS_LOST·E_STOP 으로 끝냄
-        self.fms = FmsWatch(float(p('fms_timeout', 3.0).value), [self.rid])
+        # [수정 2026-12-17] 작업 지시 71(T-134): fms_required 면 신호를 한 번도
+        # 못 받았을 때 시작하지 않음(매장 기동에서 켬)
+        self.fms = FmsWatch(float(p('fms_timeout', 3.0).value), [self.rid],
+                            p('fms_required', False).value)
         self.fms_warned = False   # 생존 신호 없이 작업한다는 경고를 냈는지
         self.q_deg = None                    # 마지막으로 읽은 관절값(도)
         self.q_t = 0.0                       # q_deg 를 읽은 시각(time.time())
@@ -287,7 +290,9 @@ class ServingArmDriver(Node):
         g = gh.request
         # [수정 2026-12-05] 작업 지시 28 10.2 3·4번: 잠금은 _goal 이 잡았고
         # 여기서 풂. 생존 신호를 한 번도 못 받았으면 막지 않고 경고 한 번
-        if not self.fms.ever and not self.fms_warned:
+        # [수정 2026-12-17] 작업 지시 71(T-134): required 면 아래에서 막음
+        if (not self.fms.required and not self.fms.ever
+                and not self.fms_warned):
             self.fms_warned = True
             self.get_logger().warn(
                 '관제 생존 신호(/fms/heartbeat)를 받은 적 없음: 관제 끊김·'
@@ -295,7 +300,11 @@ class ServingArmDriver(Node):
         # [수정 2026-12-11] 작업 지시 47 D(T-110): 상태 보고용 작업 표시
         self.cur = (g.job, g.task_id)
         try:
-            reason = self._run(gh, g.job)
+            # [수정 2026-12-17] 작업 지시 71(T-134): 첫 생존 신호 확인
+            reason = self.fms.wait_first(
+                lambda: gh.is_cancel_requested or self.stopping.is_set())
+            if not reason:
+                reason = self._run(gh, g.job)
         finally:
             self.cur = None
             if self.busy.locked():

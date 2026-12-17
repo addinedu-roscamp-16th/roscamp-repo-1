@@ -91,6 +91,9 @@ def _ctrl(arm, pose='REST', link=True):
     c.arm_link_msg = types.SimpleNamespace(state='IDLE', job='', task_id='',
                                            error='')
     c.arm_link_t = time.monotonic()
+    # [수정 2026-12-17] 작업 지시 82: 충돌 감지 끔
+    c.guard, c.listed, c.hit_lock = None, False, threading.Lock()
+    c.locz = None
     c.arm_lock, c.arm_preempt = threading.Lock(), False
     c.arm_wait, c.arm_home_delay = 0.5, 0.05
     c.estop, c.void, c.cur = False, None, None
@@ -98,6 +101,9 @@ def _ctrl(arm, pose='REST', link=True):
     c.grants, c.pv, c.task_id = {}, 0, ''
     c.x, c.y = 0.0, 0.0
     c.dead_ends, c.dead_end_settle = set(), 0.05
+    c.chargers = set()  # [수정 2026-12-17] T-133: 충전소(마커로만 진입)
+    # [수정 2026-12-17] 작업 지시 72: 조리대 대기 줄이 없는 지도
+    c.md_in, c.queue_spots, c.faced_gh = '', {}, None
     c.reached, c.node_id, c.nav_state = -1, '', 'IDLE'
     c.guide_goal, c.track_warned = None, False
     c._fb = lambda *a, **k: None

@@ -151,6 +151,23 @@ function drawMeasuredMap(canvas,map,state,opt){
   }
   // 1 m 당 픽셀 수
   const metres=scale/map.resolution;
+  // [수정 2026-12-17] 작업 지시 78(T-139): 사고로 막은 노드와 거기에 닿는 통로.
+  // 노드 표시를 꺼도 보임
+  const closed=new Set((fleet.incident||{}).zone||[]);
+  for(const [from,to] of map.edges){
+    if(closed.has(from)||closed.has(to))line([map.nodes[from],map.nodes[to]],'#dc2626',5);
+  }
+  for(const id of closed){
+    if(!map.nodes[id])continue;
+    const [x,y]=pixel(map.nodes[id]),half=.05*metres;
+    ctx.beginPath();ctx.arc(x,y,.1*metres,0,2*Math.PI);
+    ctx.fillStyle='#dc262633';ctx.fill();
+    ctx.strokeStyle='#dc2626';ctx.lineWidth=5;ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x-half,y-half);ctx.lineTo(x+half,y+half);
+    ctx.moveTo(x+half,y-half);ctx.lineTo(x-half,y+half);ctx.stroke();
+    ctx.fillStyle='#b91c1c';ctx.fillText('사고',x-20,y-.12*metres);
+  }
   // [수정 2026-12-01] 실측 지도 매장 시뮬: 테이블·조리 팔·손님 덧그림
   if(opt.store)drawStoreOverlay(ctx,opt.store,state,pixel,metres);
   // 연결된 로봇: 남은 경로 선, 선택 강조 원(반지름 13 cm), 몸체(12x11 cm

@@ -1,4 +1,5 @@
 """Task Manager node (Main Server): wraps FleetCore with ROS 2 actions / topics / services."""
+import collections
 import json
 import math
 import os
@@ -20,8 +21,15 @@ from frybot_interfaces.srv import FleetCommand, SubmitTask
 from .fleet_core import FleetCore, FleetIO
 # [수정 2026-11-18] P1(D1): 지도 이름 없이 뜨지 않음
 from .map_catalog import require_map_id
+# [수정 2026-12-17] 작업 지시 78(T-139): 재출발 안내 이름
+from .voice_events import RESTART
 
 # 놓치면 안 되는 메시지용 QoS(README 의 EVENT): reliable, volatile, 깊이 100
+# [수정 2026-12-17] 작업 지시 71(T-134): 관제 계산이 늦으면 생존 신호도 같이
+# 늦어 로봇이 섬(로봇은 1초에 멈춤). 발행 간격이 이보다 길면 경고(초)
+LATE_SEC = 0.5
+LATE_LOG_EVERY = 5.0  # 경고 사이 최소 간격(초)
+
 QOS = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST)
 
 
@@ -106,6 +114,22 @@ class TaskManager(Node, FleetIO):
                                   'guide_start_hold', 3.5).value,
                               guide_arrive_hold=p(
                                   'guide_arrive_hold', 2.0).value,
+                              # [수정 2026-12-17] 작업 지시 72: 음식이
+                              # 완성되기 몇 초 전에 서빙 로봇을 보낼지(0 =
+                              # 완성된 뒤. 대기 줄이 있는 지도에서만 동작)
+                              serve_lead_sec=p('serve_lead_sec', 0.0).value,
+                              # [수정 2026-12-17] 작업 지시 76(T-137):
+                              # 사람·장애물 앞에 이 시간(초) 넘게 서 있으면
+                              # 알람(0 = 안 냄. 런치는 person_stop 일 때 10)
+                              front_alarm_sec=p(
+                                  'front_alarm_sec', 0.0).value,
+                              # [수정 2026-12-17] 작업 지시 78(T-139): 정지를
+                              # 풀 때 재출발 음성을 기다리는 최대 시간(초,
+                              # 0 = 음성 없이 바로), 사고 잠금을 저장할
+                              # 파일('' = 저장 안 함)
+                              restart_voice_sec=p(
+                                  'restart_voice_sec', 0.0).value,
+                              incident_file=p('incident_file', '').value,
                               # [수정 2026-12-11] 작업 지시 47 C-10(T-109):
                               # 파라미터 cook_cell 삭제(볶음밥은 늘 양팔 셀
                               # 공정). C-1: 조리 팔 대기 자세·닿음 기준
@@ -137,6 +161,10 @@ class TaskManager(Node, FleetIO):
         # 입력: 로봇 상태(10 Hz), central_control 이 넘기는 AI 결과(JSON)
         self.create_subscription(RobotStatus, '/fleet/robot_status', self._status, 50)
         self.create_subscription(String, '/ai/results', self._ai, 50)
+        # [수정 2026-12-17] 작업 지시 78(T-139): voice_player 가 재출발
+        # 안내를 틀기 시작하면 알림(토픽 이름은 I/F 승인 전)
+        self.create_subscription(String, '/voice_started',
+                                 self._voice_started, 10)
         # [수정 2026-11-17] UR-17, 19: 로봇팔(조리 팔, 서빙 팔)의 상태·오류 보고
         self.create_subscription(
             ArmStatus, '/fleet/arm_status',
@@ -152,6 +180,11 @@ class TaskManager(Node, FleetIO):
         # central_control 이 부르는 서비스: 임무 접수, 관리자 명령
         self.create_service(SubmitTask, '/fms/submit_task', self._submit)
         self.create_service(FleetCommand, '/fms/command', self._command)
+        # [수정 2026-12-17] 작업 지시 71(T-134): 계산 시간·발행 간격 기록.
+        # 최근 약 30분의 tick 시간(초), 앞 발행 뒤 가장 길었던 tick
+        self._tick_secs = collections.deque(maxlen=18000)
+        self._tick_top, self._beat_t, self._beat_gap = 0.0, None, 0.0
+        self._late_n, self._late_log = 0, float('-inf')
         # 주기: 코어 계산 0.1초, 화면 상태 0.25초, 생존 신호 0.2초,
         # 허가 재발행 0.5초(모두 같은 단일 스레드 실행기에서 돎)
         self.create_timer(0.1, self._tick)
@@ -245,6 +278,7 @@ class TaskManager(Node, FleetIO):
 
     def _heartbeat(self):
         """Liveness + emergency-stop channel: robots stop when this goes silent, and hold while they are listed."""
+        self._watch_beat()  # [수정 2026-12-17] 작업 지시 71(T-134)
         self.pub_beat.publish(FleetHeartbeat(stamp=self.get_clock().now().to_msg(), session=self.session,
                                              estop=self.core.estopped()))
 
@@ -353,13 +387,59 @@ class TaskManager(Node, FleetIO):
         # (0.2 s)를 기다리지 않고 생존 신호(정지 목록)를 바로 한 번 더 냄.
         # 해제 직후 로봇이 옛 목록으로 새 경로를 E_STOP 으로 끝내는 틈과
         # 정지가 로봇에 닿는 시간을 줄임
-        if res.ok and req.command in ('ESTOP', 'PAUSE', 'RESUME'):
+        # [수정 2026-12-17] 작업 지시 78(T-139): 사고·사고 종료도 같음
+        if res.ok and req.command in ('ESTOP', 'PAUSE', 'RESUME', 'INCIDENT',
+                                      'INCIDENT_END', 'INCIDENT_CLEAR'):
             self._heartbeat()
         return res
 
+    # [수정 2026-12-17] 작업 지시 78(T-139): 신규
+    def _voice_started(self, m: String) -> None:
+        """재출발 안내의 재생이 시작되면 기다리던 로봇을 출발시킨다."""
+        if m.data == RESTART:
+            self.core.on_restart_voice()
+            self._heartbeat()  # 로봇이 옛 정지 목록으로 새 경로를 끝내지 않게
+
     # 코어 주기 계산(배정, 계획, 허가). 시각은 벽시계(unix 초)
     def _tick(self):
+        # [수정 2026-12-17] 작업 지시 71(T-134): 걸린 시간을 잼
+        t0 = time.monotonic()
+        held = self.core.estopped()
         self.core.tick(time.time())
+        # [수정 2026-12-17] 작업 지시 78(T-139): 안내를 확인하지 못해 주기
+        # 안에서 풀린 로봇도 정지 목록을 바로 알림
+        if self.core.estopped() != held:
+            self._heartbeat()
+        sec = time.monotonic() - t0
+        self._tick_secs.append(sec)
+        self._tick_top = max(self._tick_top, sec)
+
+    # [수정 2026-12-17] 작업 지시 71(T-134): 아래 둘은 신규
+    def _watch_beat(self) -> None:
+        """생존 신호 발행 간격을 재고, LATE_SEC 를 넘으면 경고한다."""
+        now = time.monotonic()
+        gap = 0.0 if self._beat_t is None else now - self._beat_t
+        top, self._tick_top, self._beat_t = self._tick_top, 0.0, now
+        self._beat_gap = max(self._beat_gap, gap)
+        if gap <= LATE_SEC:
+            return
+        self._late_n += 1
+        if now - self._late_log < LATE_LOG_EVERY:
+            return
+        self.get_logger().warning(
+            f'생존 신호가 {gap:.2f}초 만에 나감(그사이 가장 긴 tick '
+            f'{top:.2f}초, 늦은 횟수 {self._late_n}). 1초를 넘으면 로봇이 섬')
+        self._late_log = now
+
+    def load_summary(self) -> str:
+        """계산(tick) 시간과 생존 신호 간격을 한 줄로 만든다(종료 로그용)."""
+        secs = sorted(self._tick_secs)
+        if not secs:
+            return 'tick 기록 없음'
+        return (f'tick {len(secs)}회: 중앙값 {secs[len(secs) // 2] * 1e3:.1f} '
+                f'ms, 상위 1% {secs[int(len(secs) * 0.99)] * 1e3:.1f} ms, '
+                f'최댓값 {secs[-1] * 1e3:.1f} ms. 생존 신호 최대 간격 '
+                f'{self._beat_gap:.2f}초, 0.5초 넘은 횟수 {self._late_n}')
 
     # 화면용 관제 상태(JSON)
     def _publish_state(self):
@@ -374,6 +454,9 @@ def main():
         rclpy.spin(n)
     except KeyboardInterrupt:
         pass
+    finally:
+        # [수정 2026-12-17] 작업 지시 71(T-134): 계산 시간 요약 한 줄
+        n.get_logger().info(n.load_summary())
 
 
 if __name__ == '__main__':

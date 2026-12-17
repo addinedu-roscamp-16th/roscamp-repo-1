@@ -11,6 +11,8 @@ pose_source=tf)에서는 아무것도 구독·발행하지 않음. 동작은 옮
     - 가짜 배터리 증감과 충전대 좌표로 충전 판정(배터리 토픽이 없을 때)
     - 가짜 바퀴 관절값 /<로봇>/joint_states (RViz 모델 표시)
     - /sim/world_state 의 손님 좌표와 안내 중 카메라 프레임(_guide_frame 대역)
+    - 마커 도킹 프로그램 대역: 경량 시뮬(drive=kinematic)에서 /<로봇>/dock/cmd
+      를 듣고 로봇을 도크로 옮김([수정 2026-12-17] T-133)
 
 주행·허가·비상 정지 로직은 옮기지 않음(drive=kinematic 분기는 제어기에 남음).
 """
@@ -65,8 +67,58 @@ class SimBackend:
         if node.pose_source != 'tf' and node.drive == 'nav2':
             node.create_subscription(TFMessage, '/gz/model_poses',
                                      self._gz_pose, 20, callback_group=cb)
+        # [수정 2026-12-17] T-133: 마커 도킹 프로그램 대역. 충전소는 마커로만
+        # 들어가므로 이것이 없으면 경량 시뮬의 홈 복귀가 모두 실패함.
+        # MARKER_DOCK=0 이면 실기기처럼 없음
+        self.dock_state, self.dock_goal = 'IDLE', None
+        if node.drive == 'kinematic' and node.measured_map and node.md_on:
+            self.pub_dock = node.create_publisher(
+                String, f'/{rid}/dock/state', 10)
+            self.sub_dock = node.create_subscription(
+                String, f'/{rid}/dock/cmd', self._dock_cmd, 10,
+                callback_group=cb)
+            node.create_timer(0.05, self._dock_step, callback_group=cb)
+            node.create_timer(0.5, self._dock_report, callback_group=cb)
         # 안내 카메라 대역 프레임을 5 Hz 로 보냄
         node.create_timer(0.2, self._guide_frame, callback_group=cb)
+
+    # [수정 2026-12-17] T-133: 아래 셋은 신규(마커 도킹 프로그램 대역)
+    def _dock_cmd(self, m: String) -> None:
+        """'dock <마커>' 면 그 도크로 옮기기 시작하고 'stop' 이면 멈춘다."""
+        n = self.node
+        word = m.data.split()
+        if word[:1] == ['stop'] and self.dock_goal is not None:
+            self.dock_goal, self.dock_state = None, 'FAIL 사용자가 정지시킴'
+        elif word[:1] == ['dock'] and len(word) == 2:
+            goals = {mid: h for h, (_, mid) in n.md_chg.items()}
+            goals[n.md_id] = n.md_last
+            name = goals.get(int(word[1]), '')
+            dock = next((d for d in n.docks.values() if d['name'] == name),
+                        None)
+            if dock is None:
+                self.dock_state = 'FAIL 마커를 찾지 못함'
+            else:
+                # 충전소는 벽을 보고, 조리대는 도크 방향(벽을 등짐)으로 섬
+                yaw = dock['yaw'] if name == n.md_last else n.md_chg_yaw
+                self.dock_goal = dock['x'], dock['y'], yaw
+                self.dock_state = 'SEARCH'
+        self._dock_report()
+
+    def _dock_step(self) -> None:
+        """도킹 중이면 한 주기만큼 움직인다(실기기 걸리는 시간은 아님)."""
+        if self.dock_goal is None:
+            return
+        n = self.node
+        x, y, yaw = self.dock_goal
+        if (n.x, n.y) != (x, y):
+            n._step_toward(x, y, False, 0.05, n.guide_speed)
+        elif not n._rotate(_wrap(yaw - n.yaw), 0.01, 0.05, 0.3):
+            self.dock_goal, self.dock_state = None, 'DONE 시뮬 대역'
+            self._dock_report()
+
+    def _dock_report(self) -> None:
+        """도킹 상태를 낸다(실제 프로그램처럼 0.5초마다 되풀이)."""
+        self.pub_dock.publish(String(data=self.dock_state))
 
     def _world(self, m: String) -> None:
         """매장 시뮬의 상태에서 손님 좌표를 받는다."""

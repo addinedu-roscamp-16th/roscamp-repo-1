@@ -20,15 +20,19 @@ import math
 import pathlib
 import sys
 
+import body_gap
 import yaml
 
-CONFIG = pathlib.Path(__file__).with_name('fleet_scenario_v07.yaml')
+# [수정 2026-12-17] 작업 지시 73: 기본 지도 v07 -> v08(사용자 결정)
+CONFIG = pathlib.Path(__file__).with_name('fleet_scenario_v08.yaml')
 TYPES = ('GUIDE', 'SERVE', 'COLLECT')
 MENU = 'FRIED'  # 조리는 하지 않으므로 받는 곳(조리대)만 정함
 FINISHED = ('DONE', 'CANCELED', 'FAILED')
 
 # 조리대에서 로봇을 세우는 노드
-COUNTER = ('D1_IN', 'D1_STOP')
+# [수정 2026-12-17] 작업 지시 73 후속: 조리대 차례를 기다리는 N1·N2 도 셈
+# (기다리는 로봇의 경로가 여기서 끝나 겹침을 놓쳤음. v07 에는 없는 노드)
+COUNTER = ('D1_IN', 'D1_STOP', 'N1', 'N2')
 
 
 @dataclasses.dataclass
@@ -53,9 +57,8 @@ class SafetyLimits:
     status_gap: 이만큼 끊기면 전체 정지. 일반 주행 로봇은 관제 신호가 1초
         끊기면 스스로 서지만(mobile_controller fms_timeout), 마커 도킹
         중에는 서지 않고 이 시간까지 더 움직일 수 있다.
-    min_distance: 로봇 몸은 12.4 x 11.4 cm(nav2_store.yaml footprint)라 나란히
-        서면 11.4~12.4 cm 에 닿는다. 계획이 지키는 간격은 15.5 cm(SAFE_DIST).
-        그 사이에서 닿기 전 여유 1.6 cm 이상을 남긴다.
+    gap_warn: 두 몸체 사이 간격(m, body_gap.gap)이 이보다 작으면 알림만.
+    gap_stop: 이보다 작으면 전체 정지. 시험 통과 기준도 같은 값.
     probe_gap: 온도를 모르면 과열을 볼 수 없어 새 임무를 멈춘다.
     """
 
@@ -64,7 +67,10 @@ class SafetyLimits:
     # 알림만. 실기기 20261216_04 가 2.0초 끊김으로 1분 50초에 멈춤
     status_warn: float = 2.0
     status_gap: float = 5.0
-    min_distance: float = 0.14
+    # [수정 2026-12-17] 작업 지시 70: 중심 거리 min_distance 0.14 -> 몸체 사이
+    # 간격(사용자 결정). 몸체가 앞뒤 17.5 cm 라 14 cm 면 이미 닿은 뒤였음
+    gap_warn: float = 0.03
+    gap_stop: float = 0.01
     probe_gap: float = 30.0
 
 
@@ -312,7 +318,7 @@ class OverlapCounter:
 
 
 class Usage:
-    """로봇별 움직인 시간·거리·임무 시간과 로봇 사이 최소 거리."""
+    """로봇별 움직인 시간·거리·임무 시간과 로봇 사이 최소 간격."""
 
     MOVING = 0.01  # 이보다 빠르면(m/s) 움직인 것으로 봄
 
@@ -320,6 +326,8 @@ class Usage:
         self.robots: dict[str, dict] = {}
         self._last: dict[str, tuple] = {}
         self.min_distance, self.min_pair = math.inf, None
+        # [수정 2026-12-17] 작업 지시 70: 몸체 사이 간격의 최솟값
+        self.min_gap, self.min_gap_pair = math.inf, None
 
     def update(self, t: float, robots: list[dict]) -> None:
         """상태 한 장을 반영한다(0.2초보다 자주 주어도 됨)."""
@@ -339,8 +347,15 @@ class Usage:
             if r['task']:
                 use['task'] += dt
 
-    def distance(self, t: float, pos: dict[str, tuple]) -> None:
-        """같은 때의 로봇 위치로 최소 거리를 고친다."""
+    def distance(self, t: float, pos: dict[str, tuple],
+                 nodes: dict[str, str] | None = None) -> None:
+        """같은 때의 로봇 자세로 최소 거리와 최소 몸체 간격을 고친다.
+
+        Args:
+            t: 시각(초).
+            pos: 로봇 -> (x, y, yaw, ...).
+            nodes: 로봇 -> 마지막으로 도착한 노드(기록용).
+        """
         for (a, pa), (b, pb) in itertools.combinations(pos.items(), 2):
             d = math.dist(pa[:2], pb[:2])
             if d < self.min_distance:
@@ -348,6 +363,17 @@ class Usage:
                 self.min_pair = dict(t=round(t, 1), robots=[a, b],
                                      at=[[round(v, 3) for v in p[:2]]
                                          for p in (pa, pb)])
+            # [수정 2026-12-17] 작업 지시 70: 몸체 사이 간격도 남김
+            g = body_gap.gap(pa, pb)
+            if g < self.min_gap:
+                self.min_gap = g
+                self.min_gap_pair = dict(
+                    t=round(t, 1), robots=[a, b],
+                    nodes=[(nodes or {}).get(r, '') for r in (a, b)],
+                    at=[[round(v, 3) for v in p[:2]] for p in (pa, pb)],
+                    yaw_deg=[round(math.degrees(p[2]))
+                             if body_gap.known(p[2]) else None
+                             for p in (pa, pb)], center=round(d, 3))
 
 
 class SafetyMonitor:
@@ -356,9 +382,17 @@ class SafetyMonitor:
     시각은 모두 이 PC 에서 값을 받은 때(초)이다.
     """
 
-    # get_throttled: 1·2·3 번 비트는 지금 속도 제한(주파수 상한, 스로틀, 온도
-    # 상한). 17·18·19 는 켠 뒤 한 번이라도 있었음. 0 번(전압 낮음)은 알림만
-    THROTTLE_NOW, THROTTLE_PAST, UNDERVOLT = 0xE, 0xE0000, 0x1
+    # [수정 2026-12-17] 작업 지시 70: 경고 뒤 이만큼(m) 더 벌어져야 같은 쌍을
+    # 다시 경고함(3 cm 근처에서 흔들릴 때 쏟아지지 않게)
+    GAP_CLEAR = 0.01
+
+    # get_throttled: 1·2 번 비트는 지금 주파수 제한·스로틀, 17·18 번은 켠 뒤
+    # 한 번이라도 있었음. 0 번(전압 낮음)은 알림만
+    # [수정 2026-12-17] 작업 지시 74(C-03): 온도 상한 표시(3·19 번)는 정지에서
+    # 빼고 알림만(사용자 결정. 전: 0xE, 0xE0000). 12-16 주행이 81.8 ℃ 의
+    # 0x80000 으로 멈춤
+    THROTTLE_NOW, THROTTLE_PAST, UNDERVOLT = 0x6, 0x60000, 0x1
+    HEAT_NOW, HEAT_PAST = 0x8, 0x80000
 
     def __init__(self, robots: list[str], limits: SafetyLimits,
                  probes: bool = False) -> None:
@@ -375,7 +409,11 @@ class SafetyMonitor:
         self.state: dict[str, str] = {}
         self.health: dict[str, dict] = {}
         self.health_t: dict[str, float] = {}
-        self.base: dict[str, int] = {}
+        self.base: dict[str, int] = {}  # 시작할 때 이미 있던 발생 이력
+        # 로봇 -> 온도 상한 표시가 처음 뜬 때의 시각·온도·값
+        self.heat_first: dict[str, dict] = {}
+        self.near: set = set()  # 경고를 내고 아직 벌어지지 않은 쌍
+        self.near_count: collections.Counter = collections.Counter()
 
     def status(self, now: float, rid: str, x: float, y: float, yaw: float,
                state: str) -> None:
@@ -389,9 +427,15 @@ class SafetyMonitor:
     def probe(self, now: float, rid: str, data: dict) -> None:
         """온도·속도 제한 기록 하나를 받는다."""
         self.health[rid], self.health_t[rid] = data, now
-        if data.get('throttled') is not None:
-            self.base.setdefault(
-                rid, data['throttled'] & self.THROTTLE_PAST)
+        bits = data.get('throttled')
+        if bits is None:
+            return
+        past = self.THROTTLE_PAST | self.HEAT_PAST
+        new = bits & past & ~self.base.setdefault(rid, bits & past)
+        # [수정 2026-12-17] 작업 지시 74: 처음 뜬 때만 남김
+        if bits & self.HEAT_NOW or new & self.HEAT_PAST:
+            self.heat_first.setdefault(
+                rid, dict(t=now, temp=data.get('temp'), throttled=bits))
 
     def check(self, now: float) -> tuple[list[str], list[str], list[str]]:
         """지금 값으로 판단한다.
@@ -410,10 +454,23 @@ class SafetyMonitor:
                 hold.append(f'{rid} 위치를 모름({self.state[rid]})')
             self._heat(now, rid, stop, hold, warn)
         for (a, pa), (b, pb) in itertools.combinations(self.pos.items(), 2):
-            d = math.dist(pa[:2], pb[:2])
-            if d < self.l.min_distance:
-                stop.append(f'{a}·{b} 사이 {d * 100:.1f} cm')
+            self._close(a, b, body_gap.gap(pa, pb), stop, warn)
         return stop, hold, warn
+
+    # [수정 2026-12-17] 작업 지시 70: 신규(중심 거리 판정을 대신함)
+    def _close(self, a: str, b: str, gap: float, stop: list,
+               warn: list) -> None:
+        """몸체 간격으로 정지·경고를 정한다. 경고는 가까워질 때마다 한 번."""
+        text = f'{a}·{b} 몸체 간격 {gap * 100:.1f} cm'
+        if gap < self.l.gap_stop - 1e-9:
+            stop.append(text)
+        if gap < self.l.gap_warn - 1e-9 and (a, b) not in self.near:
+            self.near.add((a, b))
+            self.near_count[a, b] += 1
+            # fleet_run 은 마지막 낱말을 떼고 같은 글을 한 번만 알림
+            warn.append(f'{text}({self.near_count[a, b]}번째) 경고')
+        elif gap >= self.l.gap_warn + self.GAP_CLEAR:
+            self.near.discard((a, b))
 
     def _heat(self, now: float, rid: str, stop: list, hold: list,
               warn: list) -> None:
@@ -427,6 +484,12 @@ class SafetyMonitor:
                 stop.append(f'{rid} 속도 제한 {bits:#x}')
             if bits & self.UNDERVOLT:
                 warn.append(f'{rid} 전압 낮음 {bits:#x}')
+        # [수정 2026-12-17] 작업 지시 74: 글이 늘 같아 fleet_run 이 로봇마다
+        # 한 번만 알림(마지막 낱말은 떼고 비교함)
+        if rid in self.heat_first:
+            first = self.heat_first[rid]
+            warn.append(f"{rid} 온도 상한 표시가 뜸(처음 {first['temp']} ℃) "
+                        f"{first['throttled']:#x}")
         if (data.get('hub_age') or 0.0) > 1.0:
             warn.append(f"{rid} 허브 화면이 {data['hub_age']:.1f}초 지남")
         # 읽기가 끊겼거나, 왔는데 값이 비면 온도를 모르는 것
@@ -457,7 +520,10 @@ def report(scenario: Scenario, overlap: OverlapCounter, usage: Usage,
                 for r, u in sorted(usage.robots.items())},
         min_distance=(round(usage.min_distance, 3)
                       if usage.min_pair else None),
-        min_pair=usage.min_pair, tasks=tasks, **(extra or {}))
+        min_pair=usage.min_pair,
+        # [수정 2026-12-17] 작업 지시 70
+        min_gap=round(usage.min_gap, 4) if usage.min_gap_pair else None,
+        min_gap_pair=usage.min_gap_pair, tasks=tasks, **(extra or {}))
 
 
 def passed(result: dict) -> list[str]:
@@ -471,8 +537,9 @@ def passed(result: dict) -> list[str]:
     bad += [f'{k} 완료 0건' for k, n in result['done'].items() if not n]
     bad += [f'겹침 {k} 0번' for k, v in result['overlap'].items()
             if not v['count']]
-    if (result['min_distance'] or 0.0) < SafetyLimits.min_distance:
-        bad.append(f"최소 거리 {result['min_distance']} m")
+    # [수정 2026-12-17] 작업 지시 70: 중심 거리 0.14 m -> 몸체 간격(정지 기준)
+    if result['min_gap'] is None or result['min_gap'] < SafetyLimits.gap_stop:
+        bad.append(f"몸체 간격 {result['min_gap']} m {result['min_gap_pair']}")
     return bad
 
 
@@ -484,7 +551,16 @@ def markdown(result: dict) -> str:
              f"남음 {result['unfinished']}건",
              '- 세 종류가 처음 함께 진행된 때: '
              + ('없음' if trio is None else f'{trio:.0f}초'),
-             f"- 최소 거리: {result['min_distance']} m {result['min_pair']}",
+             # [수정 2026-12-17] 작업 지시 70: 예전 기록에는 min_gap 이 없음
+             f"- 몸체 사이 최소 간격: {result.get('min_gap')} m "
+             f"{result.get('min_gap_pair')}",
+             f"- 중심 사이 최소 거리(참고): {result['min_distance']} m "
+             f"{result['min_pair']}",
+             # [수정 2026-12-17] 작업 지시 74: 예전 기록에는 heat 가 없음
+             '- 온도 상한 표시가 처음 뜬 때: ' + (', '.join(
+                 f"{r} {h['t']:.0f}초 {h['temp']} ℃({h['throttled']:#x})"
+                 for r, h in sorted(result['heat'].items())) or '없음')
+             if 'heat' in result else '- 온도 상한 표시: 기록 없음',
              '', '| 겹침 | 횟수 | 시간(초) |', '|---|---|---|']
     lines += [f"| {OverlapCounter.KINDS[k]} | {v['count']} | {v['seconds']} |"
               for k, v in result['overlap'].items()]
@@ -505,10 +581,11 @@ def run_mock(config: dict, seed: int = 0, dock: float = 25.0,
              dock_fail: float = 0.0) -> dict:
     """FleetCore 와 모의 로봇으로 시나리오 하나를 돌린다.
 
-    모의 로봇은 A1·B1 → 조리대, 앞 지점 → 충전대의 마지막 이동을 마커 도킹처럼
-    dock 초 동안 한 번에 하고, 관제에는 끝난 뒤 마지막 노드 도착만 알린다
-    (mobile_controller 와 같음). 실패하면 그 시간을 제자리에서 보낸 뒤 원래
-    이동을 한다.
+    모의 로봇은 A1·B1 → 조리대(대기 줄이 있는 v08 은 D1_IN → 조리대), 앞
+    지점 → 충전대의 마지막 이동을 마커 도킹처럼 dock 초 동안 한 번에 하고,
+    관제에는 끝난 뒤 마지막 노드 도착만 알린다(mobile_controller 와 같음).
+    실패하면 그 시간을 제자리에서 보낸 뒤 원래 이동을 한다(실제 충전대와
+    v08 조리대는 멈추고 임무를 보류하므로 다름).
 
     Args:
         config: load_config() 결과.
@@ -532,9 +609,14 @@ def run_mock(config: dict, seed: int = 0, dock: float = 25.0,
             end = len(bot.route) - 1
             names = [n for n, _, _ in bot.route]
             key = (bot.id, bot.pv)
-            counter = (names[-1] == 'D1_STOP' and tgt == end - 1 and tgt > 0
+            # [수정 2026-12-17] 작업 지시 73: v08 은 D1_IN 에서 도킹을 시작함
+            queue = self.core.graph.queue
+            counter = (not queue and names[-1] == 'D1_STOP'
+                       and tgt == end - 1 and tgt > 0
                        and names[tgt - 1] in ('A1', 'B1'))
-            home = names[-1] in self.homes and tgt == end and tgt > 0
+            last = names[-1] in self.homes or (
+                queue and names[-1] == queue['dock'])
+            home = last and tgt == end and tgt > 0
             state = self.docks.get(key)
             if state == 'skip' or not (counter or home) \
                     or tgt > bot.granted:
@@ -553,6 +635,10 @@ def run_mock(config: dict, seed: int = 0, dock: float = 25.0,
                 return
             sx, sy = state[1]
             bot.x, bot.y = sx + (tx - sx) * part, sy + (ty - sy) * part
+            # [수정 2026-12-17] 작업 지시 73: 들어가는 방향(벽 쪽)을 보게 함.
+            # 전에는 앞 이동의 방향이 남아 홈에서 옆을 보는 것으로 셌고, 홈
+            # 사이가 23.0 cm 인 v08 에서 몸체 간격이 0.4 cm 로 잘못 나옴
+            bot.yaw = math.atan2(ty - sy, tx - sx)
             if part >= 1.0:
                 bot.reached, pv = end, bot.pv
                 self.core.on_route_progress(bot.id, pv, end)
@@ -581,7 +667,9 @@ def run_mock(config: dict, seed: int = 0, dock: float = 25.0,
     while scenario.phase != 'DONE' and fleet.t - start < limit:
         fleet.step()
         usage.distance(fleet.t - start,
-                       {b.id: (b.x, b.y) for b in fleet.bots.values()})
+                       {b.id: (b.x, b.y, b.yaw)
+                        for b in fleet.bots.values()},
+                       {r.id: r.node for r in fleet.core.robots.values()})
         if round(fleet.t / fleet.dt) % 3:
             continue
         snap = fleet.core.snapshot()
@@ -596,6 +684,7 @@ def run_mock(config: dict, seed: int = 0, dock: float = 25.0,
         elif todo:
             fleet.core.command('GO_HOME', 'ALL')
     return report(scenario, overlap, usage, dict(
+        map_id=graph.map_id,  # [수정 2026-12-17] 작업 지시 73
         seed=seed, seconds=round(fleet.t - start, 1), dock=dict(fleet.count),
         close_time=round(fleet.close_time, 1), stall30=fleet.stall30,
         unplanned30=fleet.unplanned30))
@@ -623,7 +712,7 @@ def main() -> int:
         r['bad'] = passed(r)
         results.append(r)
         print(f"#{seed} {r['seconds']:.0f}s 완료 {r['done']} "
-              f"최소 {r['min_distance']} m 정지30 {r['unplanned30']} "
+              f"몸체 간격 {r['min_gap']} m 정지30 {r['unplanned30']} "
               f"도킹 {r['dock']} 이동 "
               f"{[round(u['drive']) for u in r['robots'].values()]} 겹침 "
               f"{[v['count'] for v in r['overlap'].values()]} "

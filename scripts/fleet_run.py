@@ -132,6 +132,7 @@ class Watcher(Node):
         self.dock_result: dict[str, str] = {}
         self.offline = collections.Counter()
         self.usage = fs.Usage()
+        self.node_at: dict[str, str] = {}  # 로봇 -> 마지막 도착 노드
         self._waiting: dict[str, tuple] = {}  # 허가를 기다리는 로봇
         self._granted: dict[str, tuple] = {}
         self._routed: dict[str, tuple] = {}
@@ -190,7 +191,9 @@ class Watcher(Node):
             self.safety.status(now, rid, m.x, m.y, m.yaw, m.state)
             pos = {r: p for r, p in self.safety.pos.items()
                    if now - p[3] < 0.5}
-            self.usage.distance(now - self.t0, pos)
+            # [수정 2026-12-17] 작업 지시 70: 최소 간격 기록에 노드도 남김
+            self.node_at[rid] = m.node_id
+            self.usage.distance(now - self.t0, pos, self.node_at)
             # 허가 → 로봇이 움직이기 시작했다는 보고까지(왕복)
             sent = self._granted.get(rid)
             if sent and m.state != 'WAIT_GRANT':
@@ -389,7 +392,8 @@ def screen(watch: Watcher, plan: fs.Scenario, rows: list[dict],
     """한 화면에 세 대의 값을 그린다(터미널이 아니면 30초마다 한 줄)."""
     t = 0.0 if plan.t0 is None else time.monotonic() - plan.t0
     head = (f'{t / 60:4.1f}분 {plan.phase} 끝난 임무 {len(plan.done)} 진행 '
-            f'{len(plan.open)} 최소 거리 {watch.usage.min_distance:.2f} m '
+            f'{len(plan.open)} 몸체 간격 최소 '
+            f'{watch.usage.min_gap * 100:.1f} cm '
             f'도킹 {len(watch.docks)} {video}')
     lines = [f"{r['robot']} {r['type'] or '-':8}T{r['table'] or '-'} "
              f"{r['state'] or '-':12}{r['node']:8} CPU {r['cpu'] or '-'} % "
@@ -577,6 +581,10 @@ def save(watch: Watcher, plan: fs.Scenario, overlap: fs.OverlapCounter,
               for r, c in watch.comm.items()},
         docks=watch.docks, alerts=watch.alerts,
         start=0.0 if plan.t0 is None else round(plan.t0 - watch.t0, 1),
+        # [수정 2026-12-17] 작업 지시 74: 온도 상한 표시가 처음 뜬 때
+        # (timeline·alerts 와 같은 시각 기준)와 온도
+        heat={r: dict(h, t=round(h['t'] - watch.t0, 1))
+              for r, h in watch.safety.heat_first.items()},
         overlap_events=overlap.events, **extra))
     (watch.dir / 'result.json').write_text(
         json.dumps(result, ensure_ascii=False, indent=1))
@@ -613,12 +621,13 @@ def launch(words: list[str], log: pathlib.Path) -> subprocess.Popen:
 def real_launch(config: dict, robots: list[str], registry: str,
                 run_id: str) -> list[str]:
     """실기기 런치 인자(작업 지시 67 C)."""
+    # [수정 2026-12-17] imu:=false -> true. IMU 는 늘 켬(사용자 결정)
     return ['frybot_bringup', 'real.launch.py', f"map_id:={config['map_id']}",
             f'robots_file:={registry}', f"robots:={','.join(robots)}",
             'planner:=ccbs', 'serving_robots:=all',
             'guest_track_required:=false', 'guest_follow_check:=false',
             'ceiling_camera:=false', 'cooking:=false', 'store:=false',
-            'imu:=false', 'voice:=true', 'rviz:=false', f'run_id:={run_id}']
+            'imu:=true', 'voice:=true', 'rviz:=false', f'run_id:={run_id}']
 
 
 def sim_launch(config: dict, run_dir: pathlib.Path) -> list[str]:
@@ -689,7 +698,9 @@ class Session:
             self._shutdown()
             if self.watch:
                 result = save(self.watch, plan, overlap,
-                              dict(stage=self.a.stage, left=self.off))
+                              # [수정 2026-12-17] 작업 지시 73: map_id
+                              dict(stage=self.a.stage, left=self.off,
+                                   map_id=self.config['map_id']))
                 self.executor.shutdown()
                 spin.join(3.0)
                 rclpy.try_shutdown()

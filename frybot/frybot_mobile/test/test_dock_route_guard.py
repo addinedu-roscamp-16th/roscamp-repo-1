@@ -81,6 +81,9 @@ def _ctrl(x: float, dock_fail: str = ''):
     c.speed, c.guide_speed, c.guide_reverse = 0.08, 0.05, True
     # [수정 2026-12-10] 팀 1210 마커 도킹(_navigate 가 md_on 을 읽음): 기본 꺼짐
     c.md_on = False
+    # [수정 2026-12-17] 작업 지시 72: 조리대 대기 줄이 없는 지도
+    c.md_in, c.queue_spots, c.faced_gh = '', {}, None
+    c.chargers = set()  # [수정 2026-12-17] T-133
     c.calls = []
     c._rear_blocked = lambda: False
     c.pub_cmd = types.SimpleNamespace(publish=lambda m: None)

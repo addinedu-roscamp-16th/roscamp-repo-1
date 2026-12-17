@@ -120,7 +120,10 @@ class ArmMasterController(Node):
         # 목록에 팔 이름(또는 cook_cell)이 있으면 하위 작업을 취소하고
         # FMS_LOST·E_STOP 으로 끝냄. 각 팔 구동부도 따로 같은 감시를 함
         self._fms = FmsWatch(float(p('fms_timeout', 3.0).value),
-                             list(arm_ids) + [CELL_ID])
+                             list(arm_ids) + [CELL_ID],
+                             # [수정 2026-12-17] 작업 지시 71(T-134): 한 번도
+                             # 못 받았으면 시작하지 않음(매장 기동에서 켬)
+                             p('fms_required', False).value)
         self._fms_warned = False
         self.create_subscription(
             FleetHeartbeat, '/fms/heartbeat',
@@ -319,6 +322,13 @@ class ArmMasterController(Node):
         goal = gh.request
         # [수정 2026-12-05] 작업 지시 28 10.2 2번: 생존 신호 없이 작업하면
         # 경고 한 번(막지는 않음, 팔 단독 시험)
+        # [수정 2026-12-17] 작업 지시 71(T-134): 첫 생존 신호 확인
+        # 기다리는 중 취소·종료됐으면 하위 팔에 목표를 보내지 않음
+        lost = (self._fms.wait_first(
+            lambda: gh.is_cancel_requested or self.stopping.is_set())
+            or self._stop_reason(gh))
+        if lost:
+            return self._finish(gh, goal.job, lost)
         if not self._fms.ever and not self._fms_warned:
             self._fms_warned = True
             self.get_logger().warning(

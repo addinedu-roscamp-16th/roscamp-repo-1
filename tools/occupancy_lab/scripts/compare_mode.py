@@ -375,7 +375,7 @@ class LiveLab:
             matcher = self.matchers.get(key)
             if matcher is None:
                 matcher = self.matchers[key] = algorithms.Matcher(reference, seat_mask(seat), settings.resolution)
-            score = matcher.compare(seat_crop(seat, frame), thresholds.cell_threshold, settings.brightness_weight)["score"]
+            score = matcher.score(seat_crop(seat, frame), thresholds.cell_threshold, settings.brightness_weight)
         except ValueError:
             return dict(match="UNKNOWN", reason="UNCOMPUTABLE", score=None, thresholds=thresholds)
         match, reason = classify(score, seat.anchor_hit if settings.anchors else None, thresholds)

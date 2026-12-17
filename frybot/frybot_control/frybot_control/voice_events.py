@@ -36,6 +36,8 @@ STATE_VOICE = {
 }
 # 같은 로봇에 같은 안내가 이 시간(초) 안에 이어지면 한 번만 냄
 REPEAT_SEC = 5.0
+# [수정 2026-12-17] 작업 지시 78(T-139): 정지를 풀고 다시 움직일 때의 안내
+RESTART = 'restart_move'
 
 
 def encode(event: str, robot_id: str = '', speak: bool = True) -> str:
@@ -95,7 +97,8 @@ class VoiceEvents:
     def from_log(self, row: dict, now: float) -> str | None:
         """관제 실행 로그(/frybot/event_log)의 안내.
 
-        배터리 낮음 복귀와, 안내를 빼앗겨(REASSIGN) 돌아가는 로봇.
+        배터리 낮음 복귀, 안내를 빼앗겨(REASSIGN) 돌아가는 로봇, 정지를 푼
+        뒤의 재출발.
 
         Args:
             row: 로그 한 줄(event, robot_id, reason 등).
@@ -104,6 +107,11 @@ class VoiceEvents:
         Returns:
             /voice_event 에 낼 문자열. 낼 것이 없으면 None.
         """
+        # [수정 2026-12-17] 작업 지시 78(T-139): 정지를 풀기 전 안내. 로봇이
+        # 이 소리를 기다리므로 되풀이로 거르지 않음. 로봇 이름을 비워
+        # LCD·LED 는 그대로 둠
+        if row.get('event') == 'RESTART_VOICE':
+            return encode(RESTART) if row.get('result') == 'WAIT' else None
         if row.get('event') != 'RETURN_HOME':
             return None
         robot_id, reason = row.get('robot_id', ''), str(row.get('reason', ''))

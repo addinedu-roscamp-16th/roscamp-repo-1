@@ -43,7 +43,7 @@ def _guide(monkeypatch, track, check, estop=False):
         ctl.x, ctl.y, ctl.yaw = 1.474, -0.036, 0.0
         ctl.cur, ctl.grants = gh, {1: 1}
         if track:
-            ctl.track = (*track[:3], time.time() + track[3])
+            ctl.track = (*track[:3], time.monotonic() + track[3])
         out = []
         thread = threading.Thread(
             target=lambda: out.append(ctl._navigate(gh)), daemon=True)

@@ -132,6 +132,8 @@ def _robot_nodes(rid, g, st, drive, speed, guide, pinky, arm_small) -> list:
                           'pose_source': 'gz',
                           'base_frame': f'{rid}/base_footprint',
                           'speed': speed, 'guide_speed': guide,
+                          # [수정 2026-12-17] 작업 지시 76: 사람 감속·정지
+                          'person_stop': g('person_stop') == 'true',
                           # [수정 2026-11-20] 서빙 팔 실물 연결 시험
                           # [수정 2026-11-26] serving_robots 의 로봇만
                           'serving_arm': _serving_arm_for(
@@ -376,6 +378,8 @@ def measured_nodes(map_id, robots, g, st):
                           'vacant_sec': float(g('vacant_sec')),
                           # [수정 2026-12-15] 작업 지시 59: 단계별 안내
                           'voice': g('voice') == 'true',
+                          # [수정 2026-12-17] 작업 지시 76: 사람 감속·정지
+                          'person_stop': g('person_stop') == 'true',
                           # [수정 2026-12-05] 작업 지시 28 10.3
                           **occupancy_params(g)}]),
         *voice_nodes(g),
@@ -391,6 +395,16 @@ def measured_nodes(map_id, robots, g, st):
                           # [수정 2026-12-16] 작업 지시 66: 화면 동안 섬(초)
                           'guide_start_hold': float(g('guide_start_hold')),
                           'guide_arrive_hold': float(g('guide_arrive_hold')),
+                          # [수정 2026-12-17] 작업 지시 72: 먼저 보내기
+                          'serve_lead_sec': float(g('serve_lead_sec')),
+                          # [수정 2026-12-17] 작업 지시 76: 사람 감속·정지
+                          'front_alarm_sec': (
+                              10.0 if g('person_stop') == 'true' else 0.0),
+                          # [수정 2026-12-17] 작업 지시 78(T-139): 재출발 음성을
+                          # 기다리는 최대 시간(초), 사고 잠금 파일
+                          'restart_voice_sec': (
+                              2.0 if g('voice') == 'true' else 0.0),
+                          'incident_file': g('incident_file'),
                           # [수정 2026-11-20] T-47: SERVE·COLLECT 를 받을
                           # 로봇(쉼표, 비면 모든 로봇)
                           'serving_robots': g('serving_robots'),
@@ -626,6 +640,8 @@ def setup(context):
                           'robot_ids': ROBOTS,
                           # [수정 2026-12-15] 작업 지시 59: 단계별 안내
                           'voice': g('voice') == 'true',
+                          # [수정 2026-12-17] 작업 지시 76: 사람 감속·정지
+                          'person_stop': g('person_stop') == 'true',
                           # [수정 2026-12-05] 작업 지시 28 10.3
                           **occupancy_params(g)}]),
         *voice_nodes(g),
@@ -641,6 +657,16 @@ def setup(context):
                           # [수정 2026-12-16] 작업 지시 66: 화면 동안 섬(초)
                           'guide_start_hold': float(g('guide_start_hold')),
                           'guide_arrive_hold': float(g('guide_arrive_hold')),
+                          # [수정 2026-12-17] 작업 지시 72: 먼저 보내기
+                          'serve_lead_sec': float(g('serve_lead_sec')),
+                          # [수정 2026-12-17] 작업 지시 76: 사람 감속·정지
+                          'front_alarm_sec': (
+                              10.0 if g('person_stop') == 'true' else 0.0),
+                          # [수정 2026-12-17] 작업 지시 78(T-139): 재출발 음성을
+                          # 기다리는 최대 시간(초), 사고 잠금 파일
+                          'restart_voice_sec': (
+                              2.0 if g('voice') == 'true' else 0.0),
+                          'incident_file': g('incident_file'),
                           'plan_overhead': float(g('plan_overhead'))}]),
         # [수정 2026-11-18] P1: web_service 기본이 실기기 값(관리자 명령은
         # 관제 PC 만)이 되어 시뮬은 예전 값을 명시
@@ -746,6 +772,16 @@ def generate_launch_description():
             # [수정 2026-12-16] 작업 지시 66: 안내 시작의 happy, 자리 도착
             # 문구를 보이는 동안 서 있는 시간(초). 0 이면 바로 움직임
             ('guide_start_hold', '3.5'), ('guide_arrive_hold', '2.0'),
+            # [수정 2026-12-17] 작업 지시 72: 음식이 완성되기 몇 초 전에 서빙
+            # 로봇을 조리대 옆으로 보낼지. 0 = 완성된 뒤(기본). 켜면 SERVE 의
+            # 생성·배정 시각이 완성 시각보다 앞서게 됨(팀 DB 협의 필요)
+            ('serve_lead_sec', '0.0'),
+            # [수정 2026-12-17] 작업 지시 78(T-139): 사고 잠금을 저장할 파일.
+            # '' = 저장 안 함(시뮬의 사고가 실기기 잠금으로 남지 않게)
+            ('incident_file', ''),
+            # [수정 2026-12-17] 작업 지시 76(T-137): true 면 안내가 아닌
+            # 임무의 전진 중 사람이 보이고 앞이 가까울 때 감속·정지(기본 꺼짐)
+            ('person_stop', 'false'),
             # [수정 2026-11-20] '' = 서빙 팔 대역, real = 팔 작업을
             # /<로봇>/serving_arm/arm_job 으로 넘김(가짜 서버로 시험)
             ('serving_arm', ''),

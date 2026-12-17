@@ -27,6 +27,17 @@
  <span id="clock"></span><span class="mute small" id="run"></span><a href="/">처음으로</a>
 </header>
 <div id="toast" role="status"></div>
+<!-- [수정 2026-12-17] 작업 지시 78(T-139): 사고 종료 입력(0.5초마다 다시 그리는
+     상세 칸 밖에 두어 쓰던 글이 지워지지 않게 함). 사고·사고 종료는 I/F 승인 전 -->
+<dialog id="incEnd"><form method="dialog">
+ <h3 id="incEndTitle"></h3>
+ <p class="mute small" id="incEndNote"></p>
+ <label>처리자 <input id="incEndBy" autocomplete="off" maxlength="40"></label>
+ <label>메모 <textarea id="incEndMemo" rows="3" maxlength="300" placeholder="무엇을 치웠고 무엇을 확인했는지"></textarea></label>
+ <div class="bad small" id="incEndErr" role="alert"></div>
+ <div class="btnrow"><button class="btn" type="submit" formnovalidate>닫기</button>
+  <button class="btn primary" type="button" id="incEndSend">사고 종료</button></div>
+</form></dialog>
 <main>
 
 <!-- A1 통합 관제: 요약, 장치 목록, 지도·이동 명령, 임무 큐, 상세, 최근 알람 -->
@@ -192,10 +203,40 @@ async function adm(command, target, arg) {
       }
     }
     toast(r.ok, r.message);
+    return r;
   } catch (error) {
     toast(false, '웹 서비스에 연결할 수 없습니다.');
+    return {ok: false, message: '웹 서비스에 연결할 수 없습니다.'};
   }
 }
+// [수정 2026-12-17] 작업 지시 78(T-139): 신규. 사고 종료 입력 창
+function openIncidentEnd(robot) {
+  const i = incItem(robot);
+  const box = $id('incEnd');
+  box.dataset.robot = robot;
+  $id('incEndTitle').textContent = amrLabel(robot) + ' 사고 종료';
+  $id('incEndNote').textContent = '로봇과 사람, 바닥을 확인한 뒤에 끝내세요. 끝내면 로봇이 다시 움직일 수 있습니다.' +
+    (i.food ? ' 싣고 있던 음식(주문 #' + i.order + ')의 서빙은 취소되고 재조리는 자동으로 하지 않습니다.' : '');
+  $id('incEndMemo').value = '';
+  $id('incEndErr').textContent = '';
+  box.showModal();
+  $id('incEndBy').focus();
+}
+$id('incEndSend').addEventListener('click', async () => {
+  const by = $id('incEndBy').value.trim(), memo = $id('incEndMemo').value.trim();
+  if (!by || !memo) { $id('incEndErr').textContent = '처리자와 메모를 모두 적으세요.'; return; }
+  const r = await adm('INCIDENT_END', $id('incEnd').dataset.robot, JSON.stringify({by, memo}));
+  if (r.ok) $id('incEnd').close(); else $id('incEndErr').textContent = r.message;
+});
+// 엔터로 창이 그냥 닫히지 않게 함(보내기는 버튼으로만)
+$id('incEndBy').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $id('incEndMemo').focus(); } });
+// [수정 2026-12-17] 작업 지시 82(T-140): 충돌 확인이 필요한 로봇이면 사고·이상
+// 없음 두 버튼을 보임(둘 중 하나를 골라야 움직임)
+const incItem = (robot) => (((lastState.fms || {}).incident || {}).items || []).find(x => x.robot === robot) || {};
+const incBtn = (robot, cls) => incItem(robot).check ?
+  cmdBtn('사고', 'INCIDENT', robot, 'admin', (cls || '') + ' danger', amrLabel(robot) + ' 을 사고로 처리할까요? "사고 종료" 전에는 다시 움직이지 않습니다.') +
+  cmdBtn('이상 없음', 'INCIDENT_CLEAR', robot, 'admin', (cls || '') + ' primary', amrLabel(robot) + ' 과 주변 바닥을 확인했습니까? 이상 없음이면 로봇이 하던 일을 이어서 다시 움직입니다.') :
+  cmdBtn('사고 종료', 'INCIDENT_END', robot, '', (cls || '') + ' primary');
 // 화면이 0.5초마다 다시 그려져 click(누름+뗌)이 사라질 수 있으므로 누르는 순간에 명령을 보낸다
 // [수정 2026-12-05] 작업 지시 29 11.2 C-5a(T-91): 0.8초 시간 창을 없애고
 // "한 번 누름에 한 번"으로. 포인터(마우스·터치·펜)는 pointerdown 에서만
@@ -209,6 +250,13 @@ function onCommand(e) {
   if (!button || button.disabled) return;
   if (e.type === 'pointerdown' && e.button !== 0) return;
   if (e.type === 'click' && e.detail > 0) return;
+  // [수정 2026-12-17] 작업 지시 78(T-139): 사고 종료는 처리자·메모를 받음.
+  // 누름의 기본 동작(초점 이동)이 입력 칸의 초점을 빼앗지 않게 막음
+  if (button.dataset.cmd === 'INCIDENT_END') {
+    e.preventDefault();
+    openIncidentEnd(button.dataset.target);
+    return;
+  }
   if (button.dataset.confirm && !confirm(button.dataset.confirm)) return;
   adm(button.dataset.cmd, button.dataset.target, button.dataset.arg);
 }
@@ -412,7 +460,19 @@ function buildAlarms(S) {
     msg: (OCC_KO[i.reason] || i.reason) + (i.visit ? ' · 방문 ' + i.visit : '') + ' (' + (i.note || '') + ')' +
       (i.resolved ? ' → ' + ({SEATED: '착석함', CANCELED: '안내 취소', RESTORED: '수신 복구'}[i.resolved] || i.resolved) : ''),
     task: i.task, robot: '', open: !i.resolved}));
-  (R.incidents || []).filter(i => i.type !== 'OCCUPANCY').forEach((i, n) => out.push({
+  // [수정 2026-12-17] 작업 지시 78(T-139): 사고 알람. 늘 맨 위에 두고, 관제가
+  // 모르거나 연결이 끊긴 로봇도 보임. 같은 임무의 보류 알람은 아래에서 뺌
+  const inc = F.incident || {}, zone = (inc.zone || []).join(', ');
+  (inc.items || []).forEach(i => out.push({
+    key: 'acc' + i.robot, level: 'error', time: i.since, device: amrLabel(i.robot), code: i.check ? 'COLLISION_CHECK' : 'INCIDENT', top: true,
+    msg: (i.check ? '충돌 확인 필요' : '사고') + (i.source === 'AUTO' ? '(자동 감지' + (i.detail ? ': ' + i.detail : '') + ')' : '') + ' — 로봇 정지, ' + ((i.nodes || []).join(', ') || '위치 확인 중') + ' 막음' +
+      (i.task ? ' · ' + (TASK_KO[i.task_type] || i.task_type) + ' ' + i.task + ' 보류' : '') +
+      (i.food ? ' · 음식 실음(주문 #' + i.order + ')' : '') + (i.note && i.note !== 'admin' ? ' · ' + i.note : '') +
+      (i.check ? ' — 로봇을 보고 사고 또는 이상 없음을 고르세요' : ' — 처리한 뒤 사고 종료'), task: i.task, robot: i.robot, incident: true, open: true}));
+  (inc.notices || []).forEach((i, n) => out.push({
+    key: 'accn' + n + i.task, level: 'warn', time: i.t, device: amrLabel(i.robot), code: 'INCIDENT_FOOD', msg: i.msg,
+    task: i.task, robot: i.robot, open: F.now - i.t < 600}));
+  (R.incidents || []).filter(i => i.type !== 'OCCUPANCY' && !(i.reason === 'INCIDENT' && !i.resolved)).forEach((i, n) => out.push({
     key: 'inc' + n + i.task, level: i.resolved ? 'info' : i.reason === 'PAUSED' ? 'warn' : 'error', time: i.t,
     device: i.robot ? amrLabel(i.robot) : (TASK_KO[i.type] || i.type || '시스템'), code: i.reason || 'SUSPENDED',
     // [수정 2026-11-18] W8-3: 길 막힘으로 보류된 임무의 사유를 문구로 보임
@@ -439,9 +499,12 @@ function buildAlarms(S) {
     const base = {device: amrLabel(r.id), robot: r.id, task: r.task, open: true};
     const add = (kind, key, level, code, msg) => out.push({...base, time: since[kind] || F.now, key: key + r.id, level, code, msg});
     if (!r.online) add('OFFLINE', 'off', 'error', 'OFFLINE', '상태 수신 없음 (로봇 연결 확인)');
+    else if (r.incident) ; // [수정 2026-12-17] T-139: 사고 알람이 따로 있음
     else if (r.state === 'E_STOP') add('E_STOP', 'es', 'error', 'E_STOP', '비상 정지 상태 — 재개 명령 필요');
     else if (r.state === 'PAUSED') add('PAUSED', 'pa', 'warn', 'PAUSED', '일시 중단 상태 — 재개 명령 필요');
     else if (r.error) add('ERROR', 'err', 'error', r.error, '로봇 오류 보고: ' + r.error);
+    // [수정 2026-12-17] 작업 지시 78(T-139): 사고 구역에 막혀 기다림
+    if (since.INCIDENT_ZONE_WAIT) add('INCIDENT_ZONE_WAIT', 'zwait', 'warn', 'INCIDENT_ZONE_WAIT', '사고 구역(' + zone + ')에 막혀 ' + esc((inc.waiting || {})[r.id] || '') + ' 로 못 가고 ' + esc(r.node) + ' 에서 기다림 — 사고가 끝나면 스스로 출발');
     if (r.online && r.off_node) add('OFF_NODE', 'on', 'warn', 'OFF_NODE', '주행 노드에서 벗어나 있음 — 다음 이동 때 가까운 노드로 복귀');
     // [수정 2026-12-14] 작업 지시 50(T-119): 배터리 위험 오류(아래 줄과 같은
     // 조건)가 뜨는 동안은 20 % 경고를 숨김. 같은 로봇에 두 줄이 같이 떴음
@@ -457,6 +520,12 @@ function buildAlarms(S) {
     // [수정 2026-12-14] 작업 지시 53(T-121): 우회 한도 뒤에도 길이 막힘(관제가
     // 20초마다 다시 시도, 도착하면 풀림). 임무는 보류하지 않음
     if (r.path_blocked != null) add('PATH_BLOCKED', 'pblk', 'error', 'PATH_BLOCKED', '로봇이 움직이지 못함: 길 막힘 (' + Math.round(r.path_blocked) + '초째, ' + esc(r.heading || r.node) + ' 부근) — 길을 치우면 스스로 출발, 재시도로 바로 다시');
+    // [수정 2026-12-17] 작업 지시 76(T-137): 사람·장애물 앞에 오래 섬(관제의
+    // front_alarm_sec, person_stop 을 켰을 때만)
+    if (since.FRONT_BLOCKED) add('FRONT_BLOCKED', 'fblk', 'warn', 'FRONT_BLOCKED', '앞에 사람이나 장애물이 있어 멈춰 있음 (' + esc(r.heading || r.node) + ' 부근) — 비켜 주면 스스로 출발');
+    // [수정 2026-12-17] T-133: 마커 도킹을 못 해 멈춤. 통로를 막을 수 있어 알림
+    if (since.MARKER_DOCK_OFF) add('MARKER_DOCK_OFF', 'mdoff', 'error', 'MARKER_DOCK_OFF', '도킹 프로그램 꺼짐 (' + esc(r.node) + '에 멈춤) — 로봇의 도킹 프로그램을 켠 뒤 홈 복귀 또는 재시도');
+    if (since.MARKER_DOCK_FAILED) add('MARKER_DOCK_FAILED', 'mdfail', 'error', 'MARKER_DOCK_FAILED', '마커 도킹 실패 (' + esc(r.node) + ' 부근에 멈춤) — 로봇 위치와 마커를 확인한 뒤 홈 복귀 또는 재시도');
     // [수정 2026-11-17] UR-17, 19: 부착 로봇팔이 보고한 오류
     if (r.arm && r.arm.error && !r.arm.offline) add('ARM_ERROR', 'sarm', 'error', r.arm.error, '부착 로봇팔 오류 보고: ' + r.arm.error);
     // [수정 2026-12-11] 작업 지시 47 D(T-110): 부착 로봇팔 연결 안 됨·두절(로봇이
@@ -468,7 +537,7 @@ function buildAlarms(S) {
     if (a.error) out.push({key: 'arm' + a.id, level: 'error', time: a.device.since || F.now, device: a.label, code: a.device.error_code,
                            msg: (a.device.ko || '로봇팔 오류') + (a.device.error ? ' · ' + a.device.error : ''), open: true});
   });
-  return out.sort((a, b) => (b.open - a.open) || (b.time - a.time));
+  return out.sort((a, b) => (!!b.top - !!a.top) || (b.open - a.open) || (b.time - a.time));
 }
 // 알람 등급 → [표시 이름, 배지 클래스]
 const LEVEL = {error: ['오류', 'b-bad'], warn: ['경고', 'b-warn'], info: ['정보', 'b-mute']};
@@ -532,7 +601,9 @@ function renderMonitor(S) {
       esc(taskTarget(t)) + '</td><td>' + (t.robot ? amrLabel(t.robot) : '—') + '</td><td><span class="badge ' + (stateCls[t.state] || 'b-mute') + '">' +
       esc(TASK_STATE_KO[t.state] || t.state) + '</span> <span class="mute small">' + esc(t.state === 'PENDING' && !t.robot ? '가용 AMR 대기' : t.reason || '') +
       '</span></td><td>' + mmss(t.age) + '</td><td><div class="btnrow">' +
-      (t.state === 'SUSPENDED' ? cmdBtn('재시도', 'RETRY_TASK', t.id, '', 'sm') + cmdBtn('재할당', 'REASSIGN', t.id, '', 'sm') : '') +
+      // [수정 2026-12-17] 작업 지시 78(T-139): 사고로 보류된 임무는 사고 종료만
+      (t.state === 'SUSPENDED' && t.reason === 'INCIDENT' ? incBtn(t.robot, 'sm') :
+        t.state === 'SUSPENDED' ? cmdBtn('재시도', 'RETRY_TASK', t.id, '', 'sm') + cmdBtn('재할당', 'REASSIGN', t.id, '', 'sm') : '') +
       (t.state === 'SUSPENDED' || t.state === 'PENDING' ? cmdBtn('취소', 'CANCEL_TASK', t.id, 'admin', 'sm danger', t.id + ' 임무를 취소할까요?') : '') +
       '</div></td></tr>').join('') || '<tr><td colspan="7" class="mute">임무가 없습니다.</td></tr>');
 
@@ -591,7 +662,10 @@ function renderDetail(S, robots, arms, tasks) {
     esc(r.id) + ' · ' + (r.online ? '수신 중' : '수신 없음') + '</span></h2><div class="body"><div class="detail-title" style="color:' + cat.fg + '">' +
     esc(ROBOT_KO[r.state] || r.state) + (r.blocked_by ? ' <span class="badge b-mute">대기 ← ' + amrLabel(r.blocked_by) + '</span>' : '') +
     (r.yield_to ? ' <span class="badge b-warn">양보 → ' + esc(r.yield_to) + '</span>' : '') +
-    (r.off_node ? ' <span class="badge b-warn">노드 이탈</span>' : '') + '</div><dl class="kv">' +
+    (r.off_node ? ' <span class="badge b-warn">노드 이탈</span>' : '') +
+    // [수정 2026-12-17] 작업 지시 78(T-139)
+    (r.incident ? ' <span class="badge b-bad">' + (incItem(r.id).check ? '충돌 확인 필요' : '사고 처리 중') + '</span>' : '') +
+    (r.restart_wait ? ' <span class="badge b-warn">재출발 안내 중</span>' : '') + '</div><dl class="kv">' +
     '<div><dt>목적지</dt><dd>' + esc(goal || '—') + (t && t.table ? ' (' + esc(t.table) + '번 테이블)' : '') + '</dd></div>' +
     '<div><dt>임무 · 주문</dt><dd>' + esc(t ? t.id + (t.order ? ' · #' + t.order : '') : '—') + '</dd></div>' +
     '<div><dt>위치 x · y · θ</dt><dd>' + r.x.toFixed(2) + ' · ' + r.y.toFixed(2) + ' · ' + Math.round(r.yaw * 180 / Math.PI) + '°</dd></div>' +
@@ -621,6 +695,8 @@ function renderDetail(S, robots, arms, tasks) {
       (now < 0 && t ? '<div class="note" style="margin-top:8px">현재 상태: ' + esc(ROBOT_KO[r.state] || r.state) + (t.reason ? ' · ' + esc(t.reason) : '') + '</div>' : '')
       : '<div class="mute small">' + (r.state === 'RETURNING' ? '복귀 중' : '진행 중인 임무 없음') + '</div>') +
     '<div class="btnrow" style="margin-top:16px">' +
+    // [수정 2026-12-17] 작업 지시 78(T-139): 사고 중이면 사고 종료만 보임
+    (r.incident ? incBtn(r.id) + '</div></div>' :
     (t && t.state === 'SUSPENDED' ? cmdBtn('재시도', 'RETRY_TASK', t.id) + cmdBtn('재할당', 'REASSIGN', t.id) : '') +
     // [수정 2026-12-14] 작업 지시 53(T-121): 길 막힘 중 바로 재시도
     (t && t.state === 'IN_PROGRESS' && r.path_blocked != null ? cmdBtn('재시도', 'RETRY_TASK', t.id) : '') +
@@ -629,7 +705,8 @@ function renderDetail(S, robots, arms, tasks) {
     (r.online && r.state !== 'E_STOP' && r.state !== 'PAUSED' ? cmdBtn('홈 복귀', 'GO_HOME', r.id, 'admin') +
       cmdBtn('일시 중단', 'PAUSE', r.id, 'admin') : '') +
     (r.state === 'E_STOP' || r.state === 'PAUSED' ? cmdBtn('재개', 'RESUME', r.id, '', 'primary') : '') +
-    (r.state === 'E_STOP' ? '' : cmdBtn('비상 정지', 'ESTOP', r.id, 'admin', 'danger')) + '</div></div>';
+    (r.state === 'E_STOP' ? '' : cmdBtn('비상 정지', 'ESTOP', r.id, 'admin', 'danger')) +
+    cmdBtn('사고', 'INCIDENT', r.id, 'admin', 'danger', amrLabel(r.id) + ' 에 사고가 났습니까? 로봇을 세우고 그 자리를 막습니다. "사고 종료" 전에는 다시 움직이지 않습니다.') + '</div></div>');
 }
 // 장치 목록에서 고르기
 $id('devList').addEventListener('click', e => {
@@ -765,10 +842,12 @@ function renderAlarms(S) {
     '<div><dt>관련 주문 · 테이블</dt><dd>' + esc(t ? (t.order ? '#' + t.order : '—') + ' · ' + (t.table ? t.table + '번' : '—') : '—') + '</dd></div>' +
     '<div><dt>임무 상태</dt><dd>' + esc(t ? (TASK_STATE_KO[t.state] || t.state) + (t.reason ? ' · ' + t.reason : '') : '—') + '</dd></div>' +
     '<div><dt>장치 현재 상태</dt><dd>' + esc(r ? (ROBOT_KO[r.state] || r.state) : '—') + '</dd></div></dl>' +
+    // [수정 2026-12-17] 작업 지시 78(T-139): 사고 중이면 사고 종료만 보임
+    (a.incident || (r && r.incident) ? '<div class="btnrow" style="margin-top:14px">' + incBtn(a.robot) + '</div>' :
     (t && t.state === 'SUSPENDED' ? '<div class="note" style="margin:14px 0">재시도 전 확인: 로봇 주변 장애물 제거 · 음식 용기 위치 · 장치 상태 정상</div><div class="btnrow">' +
       cmdBtn('재시도', 'RETRY_TASK', t.id, '', 'primary') + cmdBtn('재할당', 'REASSIGN', t.id) +
       cmdBtn('작업 취소', 'CANCEL_TASK', t.id, 'admin', 'danger', t.id + ' 임무를 취소할까요?') + '</div>' : '') +
-    (r && (r.state === 'E_STOP' || r.state === 'PAUSED') ? '<div class="btnrow" style="margin-top:14px">' + cmdBtn('재개', 'RESUME', r.id, '', 'primary') + '</div>' : '');
+    (r && (r.state === 'E_STOP' || r.state === 'PAUSED') ? '<div class="btnrow" style="margin-top:14px">' + cmdBtn('재개', 'RESUME', r.id, '', 'primary') + '</div>' : ''));
 }
 // 알람 고르기, 등급 필터
 $id('alarmList').addEventListener('click', e => {
@@ -792,7 +871,7 @@ const HIST = {
   // [수정 2026-12-05] 작업 지시 31 R05-04: 전체 정지 중 거절한 명령(CMD_REJECT)
   // [수정 2026-12-14] 작업 지시 53(T-121): 막힌 길 기록(BLOCK_WAIT·BLOCK_RETRY·
   // BLOCK_CLEAR, PATH_BLOCKED)도 '실패'에
-  fail: {prefix: 'TASK_SUSPEND,PLAN_FAIL,EVT_SUSPENDED,EVT_CANCELED,ESTOP,PAUSE,CHECKIN_REJECT,ROUTE_RETRY,REJOIN,CMD_REJECT,BLOCK_,PATH_BLOCKED'}, all: {}};
+  fail: {prefix: 'TASK_SUSPEND,PLAN_FAIL,EVT_SUSPENDED,EVT_CANCELED,ESTOP,PAUSE,CHECKIN_REJECT,ROUTE_RETRY,REJOIN,CMD_REJECT,BLOCK_,PATH_BLOCKED,INCIDENT,COLLISION_,RESTART_VOICE,ZONE_STOP'}, all: {}};
 // 운영 이력 조회(최근 300건). 기간을 주면 다른 실행 기록도 함께 찾음
 async function loadHistory() {
   const q = HIST[$id('histKind').value] || {}, info = $id('histInfo');

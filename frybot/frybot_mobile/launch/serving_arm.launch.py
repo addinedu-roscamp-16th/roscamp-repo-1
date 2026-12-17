@@ -61,7 +61,9 @@ def setup(context: LaunchContext) -> list:
         return LaunchConfiguration(key).perform(context)
 
     params = {'robot_id': g('robot_id'), 'port': g('port'),
-              'speed': int(g('speed'))}
+              'speed': int(g('speed')),
+              # [수정 2026-12-17] 작업 지시 71(T-134): 관제 신호 필수
+              'fms_required': g('fms_required') == 'true'}
     python = os.path.expanduser(g('python'))
     # python:= 를 비우면 보통의 ROS 노드로(ros2 의 기본 Python)
     # [수정 2026-12-14] 작업 지시 54(T-122): 두 경우 모두 forward_sigint
@@ -88,7 +90,11 @@ def generate_launch_description() -> LaunchDescription:
     # [수정 2026-11-20] speed 기본 '60'(구동부 기본과 같게, 20 → 10 → 70
     # → 60)
     args = [('robot_id', 'pinky1'), ('port', '/dev/ttyJETCOBOT'),
-            ('speed', '60'), ('python', '~/venv/jetcobot/bin/python3')]
+            ('speed', '60'),
+            # [수정 2026-12-17] 작업 지시 71(T-134): robot_remote 가 true 로
+            # 줌(매장). 기본은 팔 단독 시험
+            ('fms_required', 'false'),
+            ('python', '~/venv/jetcobot/bin/python3')]
     return LaunchDescription(
         [DeclareLaunchArgument(k, default_value=v) for k, v in args]
         + [OpaqueFunction(function=setup)])

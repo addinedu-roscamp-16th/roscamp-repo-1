@@ -16,6 +16,40 @@ from .map_catalog import PROTO_MAP_ID, active_map_id, profile
 # 바닥 가로·세로와 조리 구역 쪽 벽 두께(cm)
 W_CM, H_CM, WALL_CM = 200, 100, 4
 SAFE_DIST = 0.155          # min centre distance between two AMRs (m): 12 cm body + margin
+# [수정 2026-12-17] 작업 지시 70: 지도별 값 추가(사용자 결정). 몸체가 앞뒤
+# 17.5 cm 라 0.155 면 앞뒤로 설 때 닿음. v06·v06b·v07 은 0.155~0.207 m 사이의
+# 노드 쌍이 없어 0.20 으로 올려도 함께 못 서는 쌍(D1_IN-D1_STOP)이 그대로임.
+# v08 은 이 쌍이 17.7 cm 로 벌어져 0.155 면 풀리므로 0.20 으로 막음.
+# 홈 앞 쌍(H3-A5 등)이 20.7 cm 라 그 이상 올리면 안 됨. 표에 없는 지도는
+# 쌍이 3~25개 늘어나므로(가상 매장은 충전대 앞도 막힘) SAFE_DIST 그대로
+SAFE_DIST_BY_MAP = {'test_map_v06': 0.20, 'test_map_v06b': 0.20,
+                    'test_map_v07': 0.20, 'test_map_v08': 0.20}
+
+
+# [수정 2026-12-17] 작업 지시 72: 신규. 조리대 대기 줄(지도별). 표에 없는
+# 지도는 예전 동작. dock 조리대, approach 도킹을 시작하는 노드, spots 차례를
+# 기다리는 자리, exits 조리대에서 나오는 노드
+COUNTER_QUEUE_BY_MAP = {
+    'test_map_v08': {'dock': 'D1_STOP', 'approach': 'D1_IN',
+                     'spots': ('N1', 'N2'), 'exits': ('A1', 'B1')},
+}
+# [수정 2026-12-17] 작업 지시 72: 신규. 거리는 safe_dist 보다 멀지만 함께
+# 서지 못하게 잠그는 쌍(A1 에서 나오는 로봇과 A2 에 선 로봇). safe_dist 를
+# 올리면 홈 앞까지 잠김
+LOCK_PAIRS_BY_MAP = {'test_map_v08': (('A1', 'A2'), ('B1', 'B2'))}
+
+
+# [수정 2026-12-17] 작업 지시 70: 신규
+def safe_dist(map_id: str) -> float:
+    """그 지도에서 두 AMR 중심 사이의 최소 거리(m)를 준다.
+
+    Args:
+        map_id: 지도 이름. '' 나 'proto' 는 가상 매장.
+
+    Returns:
+        SAFE_DIST_BY_MAP 의 값, 없으면 SAFE_DIST.
+    """
+    return SAFE_DIST_BY_MAP.get(map_id, SAFE_DIST)
 
 
 def m(x_cm, y_cm):
@@ -281,7 +315,9 @@ class Graph:
 
     실측 지도는 roadmap.json 에서, 가상 매장(proto)은 build_roadmap() 에서
     만든다. 주요 속성: nodes(노드 -> (x, y) m), adj(이웃과 거리),
-    edges, alias(지점 이름 -> 노드), conflict(SAFE_DIST 안의 노드),
+    edges, alias(지점 이름 -> 노드), safe_dist(로봇 중심 사이 최소 거리 m),
+    conflict(safe_dist 안의 노드와 LOCK_PAIRS_BY_MAP 의 쌍),
+    queue(조리대 대기 줄, 없는 지도는 None),
     table_nodes, standby_nodes, bay_nodes, home_nodes(충전대).
 
     Args:
@@ -312,8 +348,16 @@ class Graph:
             self.adj[b].append((a, d))
         self.edges = edge_list
         # robots are bigger than the node spacing in places: nodes closer than this cannot be occupied together
-        self.conflict = {n: {k for k in self.nodes if k != n and math.dist(self.nodes[n], self.nodes[k]) < SAFE_DIST}
+        # [수정 2026-12-17] 작업 지시 70: SAFE_DIST -> 지도별 safe_dist
+        self.safe_dist = safe_dist(self.map_id)
+        self.conflict = {n: {k for k in self.nodes if k != n and math.dist(
+            self.nodes[n], self.nodes[k]) < self.safe_dist}
                          for n in self.nodes}
+        # [수정 2026-12-17] 작업 지시 72: 쌍 잠금과 조리대 대기 줄
+        for a, b in LOCK_PAIRS_BY_MAP.get(self.map_id, ()):
+            self.conflict[a].add(b)
+            self.conflict[b].add(a)
+        self.queue = COUNTER_QUEUE_BY_MAP.get(self.map_id)
         self._sp = {}  # sp_from() 의 결과 캐시: 출발 노드 -> 거리표
         if self.map_id:
             # [수정 2026-11-20] 실측 지도의 매장 지점(roadmap.json 의

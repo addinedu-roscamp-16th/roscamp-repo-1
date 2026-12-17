@@ -7,6 +7,8 @@ import os
 
 os.environ['FRYBOT_MAP_ID'] = 'test_map_v06b'
 
+import pytest  # noqa: E402
+
 from frybot_control.mock_fleet import MockFleet  # noqa: E402
 from frybot_control.mock_fleet import TimeModel  # noqa: E402
 
@@ -267,6 +269,43 @@ def test_home_route_fail_releases_returning_and_alerts_once():
     assert 'HOME_RETURN_FAIL' not in r.fault_since
     _run(w, 60.0)
     assert _settled_at(w, 'pinky1', 'H1')
+
+
+# [수정 2026-12-17] T-133: 마커 도킹 실패는 다시 시도하지 않고 이유를 알림
+@pytest.mark.parametrize(('reason', 'kind'), [
+    ('MARKER_DOCK_OFF', 'MARKER_DOCK_OFF'),
+    ('MARKER_DOCK_FAILED', 'MARKER_DOCK_FAILED'),
+    ('MARKER_DOCK_TIMEOUT', 'MARKER_DOCK_FAILED')])
+def test_marker_dock_failure_alerts_and_waits(reason, kind):
+    """홈 앞에서 도킹하지 못하면 알람을 내고 관리자를 기다린다."""
+    w = _world('B3', 'H2')
+    r = w.core.robots['pinky1']
+    w.core._return_home(r, reason='test')
+    w.core.io.cancel_route('pinky1')
+    w.core.on_route_result('pinky1', r.plan_version, False, reason, 0)
+    plans = len(_logs(w, 'PLAN', 'pinky1'))
+    _run(w, 30.0)
+    assert not r.route and len(_logs(w, 'PLAN', 'pinky1')) == plans
+    assert {kind, 'HOME_RETURN_FAIL'} <= set(r.fault_since)
+    assert len([e for e in _logs(w, 'ALERT', 'pinky1')
+                if e['reason'].startswith(reason)]) == 1
+    ok, msg = w.core.command('GO_HOME', 'pinky1')
+    assert ok, msg
+    _run(w, 60.0)
+    assert _settled_at(w, 'pinky1', 'H1') and kind not in r.fault_since
+
+
+def test_marker_dock_failure_suspends_the_task():
+    """임무 중이면 재시도 없이 보류한다."""
+    w = _world('B3', 'H2')
+    ok, msg = w.core.command('MOVE_TO_VERTEX', 'pinky1', 'H1')
+    assert ok, msg
+    r = w.core.robots['pinky1']
+    task = r.task
+    w.core.on_route_result('pinky1', r.plan_version, False,
+                           'MARKER_DOCK_OFF', 0)
+    assert (task.state, task.reason) == ('SUSPENDED', 'MARKER_DOCK_OFF')
+    assert r.fail_count == 0 and r.pending_goal is None
 
 
 def test_home_return_blocked_for_good_gives_up_once():

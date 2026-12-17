@@ -119,9 +119,9 @@ def test_backward_docking_stops_on_rear_lidar():
     c, log = _ctrl(backwards=True)
     h = _docking(c)
     c.x = 0.05                      # 도크까지 3.6 cm 남음
-    c.rear_since = time.time() - 2.0
-    c.rear_wanted = time.time() + 2.0
-    c.rear, c.rear_t = 0.08, time.time()
+    c.rear_since = time.monotonic() - 2.0
+    c.rear_wanted = time.monotonic() + 2.0
+    c.rear, c.rear_t = 0.08, time.monotonic()
     c._dock_segment((1, 1), DOCK, True, 0.05, PREV)
     assert h.canceled
     assert c.dk['stage'] == 'trim' and c.dk['front_stop']
@@ -133,10 +133,10 @@ def test_backward_docking_ignores_front_lidar():
     c, _ = _ctrl(backwards=True)
     h = _docking(c)
     c.x = 0.05
-    c.rear_since = time.time() - 2.0
-    c.rear_wanted = time.time() + 2.0
-    c.rear, c.rear_t = 0.30, time.time()
-    c.front, c.front_t = 0.05, time.time()
+    c.rear_since = time.monotonic() - 2.0
+    c.rear_wanted = time.monotonic() + 2.0
+    c.rear, c.rear_t = 0.30, time.monotonic()
+    c.front, c.front_t = 0.05, time.monotonic()
     c._dock_segment((1, 1), DOCK, True, 0.05, PREV)
     assert not h.canceled and c.dk['stage'] == 'docking'
 
@@ -146,9 +146,9 @@ def test_backward_docking_ends_level_with_dock_pose():
     c, _ = _ctrl(backwards=True)
     h = _docking(c)
     c.x = 0.016                     # 도크 자세를 2 mm 앞둠(<= 6 mm)
-    c.rear_since = time.time() - 2.0
-    c.rear_wanted = time.time() + 2.0
-    c.rear, c.rear_t = 0.30, time.time()
+    c.rear_since = time.monotonic() - 2.0
+    c.rear_wanted = time.monotonic() + 2.0
+    c.rear, c.rear_t = 0.30, time.monotonic()
     c._dock_segment((1, 1), DOCK, True, 0.05, PREV)
     assert h.canceled and c.dk['stage'] == 'trim'
     assert not c.dk['front_stop']
@@ -164,9 +164,9 @@ def test_forward_docking_still_uses_front_lidar():
     h = _Handle()
     c.dk.update(stage='docking', state='ACTIVE', handle=h)
     c.x = 0.05
-    c.front_since = time.time() - 2.0
-    c.front_wanted = time.time() + 2.0
-    c.front, c.front_t = 0.08, time.time()
+    c.front_since = time.monotonic() - 2.0
+    c.front_wanted = time.monotonic() + 2.0
+    c.front, c.front_t = 0.08, time.monotonic()
     c._dock_segment((1, 1), dock, False, 0.05, PREV)
     assert h.canceled and any('front lidar' in s for s in log.lines)
 
@@ -175,7 +175,7 @@ def test_rear_clear_states():
     """_rear_clear: 새 스캔 전 None, 막히면 False, 트이면 True, 0 이면 끔."""
     c, _ = _ctrl(backwards=True)
     assert c._rear_clear() is None          # 방금 켬
-    c.rear, c.rear_t = 0.05, time.time()
+    c.rear, c.rear_t = 0.05, time.monotonic()
     assert c._rear_clear() is False
     c.rear = 0.2
     assert c._rear_clear() is True
@@ -294,9 +294,9 @@ def _lidar_stop(c, x: float):
     """후진 도킹 중 x 에서 뒤 라이다가 막힘(8 cm)."""
     h = _docking(c)
     c.x = x
-    c.rear_since = time.time() - 2.0
-    c.rear_wanted = time.time() + 2.0
-    c.rear, c.rear_t = 0.08, time.time()
+    c.rear_since = time.monotonic() - 2.0
+    c.rear_wanted = time.monotonic() + 2.0
+    c.rear, c.rear_t = 0.08, time.monotonic()
     return h, c._dock_segment((1, 1), DOCK, True, 0.05, PREV)
 
 
@@ -345,9 +345,9 @@ def _forward_docking(x: float, front):
     h = _Handle()
     c.dk.update(stage='docking', state='ACTIVE', handle=h)
     c.x = x
-    c.front_since = time.time() - 2.0
-    c.front_wanted = time.time() + 2.0
-    c.front, c.front_t = front, time.time()
+    c.front_since = time.monotonic() - 2.0
+    c.front_wanted = time.monotonic() + 2.0
+    c.front, c.front_t = front, time.monotonic()
     done = c._dock_segment((1, 1), FWD_DOCK, False, 0.05, PREV)
     return c, log, h, done
 
@@ -374,8 +374,8 @@ def test_no_fresh_scan_far_from_dock_fails():
     c, log = _ctrl(backwards=True)
     h = _docking(c)
     c.x = 0.214
-    c.rear_since = time.time() - 2.0
-    c.rear_wanted = time.time() + 2.0
+    c.rear_since = time.monotonic() - 2.0
+    c.rear_wanted = time.monotonic() + 2.0
     c.rear, c.rear_t = None, 0.0
     assert c._dock_segment((1, 1), DOCK, True, 0.05, PREV) is False
     assert h.canceled and c.dock_fail == 'DOCK_BLOCKED'
@@ -388,8 +388,8 @@ def test_no_fresh_scan_near_dock_arrives():
     c, _ = _ctrl(backwards=True)
     h = _docking(c)
     c.x = 0.016
-    c.rear_since = time.time() - 2.0
-    c.rear_wanted = time.time() + 2.0
+    c.rear_since = time.monotonic() - 2.0
+    c.rear_wanted = time.monotonic() + 2.0
     c.rear, c.rear_t = None, 0.0
     c._dock_segment((1, 1), DOCK, True, 0.05, PREV)
     assert h.canceled and c.dock_fail == '' and c.dk['front_stop']

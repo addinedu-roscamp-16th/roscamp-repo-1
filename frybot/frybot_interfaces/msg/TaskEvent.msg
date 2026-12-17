@@ -20,6 +20,8 @@ string task_type      # GUIDE SERVE COLLECT COOK MOVE
 #                  [수정 2026-11-18] SERVING = 적재 뒤 테이블행 구간을 처음 나아갔을 때 한 번 (State Diagram v4)
 #   COLLECT      : COLLECTED RETURNED
 #   COOK         : COOKING READY (reason = pick-up place) | SUSPENDED RESUMED CANCELED
+#                  [수정 2026-12-17] 작업 지시 72: READY_SOON = 완성 serve_lead_sec 초 전 한 번
+#                  (관제 파라미터 serve_lead_sec > 0 이고 조리대 대기 줄이 있는 지도에서만)
 string state
 # robot_id: 맡은 로봇 ('' = 미배정. COOK 은 로봇을 배정하지 않아 늘 '')
 string robot_id

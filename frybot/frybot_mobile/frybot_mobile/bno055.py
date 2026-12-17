@@ -172,6 +172,47 @@ class JumpFilter:
         return sample
 
 
+# [수정 2026-12-17] 작업 지시 82(T-140): 신규. 충격 감지용
+class Baseline:
+    """평소 가속도(중력 포함)를 천천히 따라가며 벗어난 양을 잰다.
+
+    벗어난 값이 크면 기준에 섞지 않는다. 로봇이 기울거나 넘어져 벗어난 채로
+    RESET_SEC 이상 이어지면 그 값을 새 기준으로 삼는다.
+    """
+
+    SETTLE = 10        # 처음 이만큼은 평균만 냄(벗어난 양은 None)
+    GAIN = 0.03        # 새 값을 섞는 비율(30 Hz 에서 약 1초)
+    MIX = 2.5          # m/s^2, 이보다 벗어난 값은 섞지 않음
+    RESET_SEC = 2.0
+
+    def __init__(self) -> None:
+        """기준 없이 시작한다."""
+        self._mean, self._count, self._good = (0.0, 0.0, 0.0), 0, 0.0
+
+    def off(self, acc: tuple, now: float) -> tuple | None:
+        """기준에서 벗어난 벡터(m/s^2). 기준이 아직 없으면 None.
+
+        Args:
+            acc: 가속도 (x, y, z).
+            now: 단조 시계(초).
+        """
+        if self._count and now - self._good > self.RESET_SEC:
+            self._count = 0
+        if self._count < self.SETTLE:
+            self._count += 1
+            k = 1.0 / self._count
+            self._mean = tuple(m + k * (a - m) for a, m in
+                               zip(acc, self._mean, strict=True))
+            self._good = now
+            return None
+        d = tuple(a - m for a, m in zip(acc, self._mean, strict=True))
+        if math.hypot(*d) <= self.MIX:
+            self._mean = tuple(m + self.GAIN * v for m, v in
+                               zip(self._mean, d, strict=True))
+            self._good = now
+        return d
+
+
 def _wait_for(check: Callable[[], bool], what: str, deadline: float,
               sleep: Callable[[float], None],
               clock: Callable[[], float]) -> None:

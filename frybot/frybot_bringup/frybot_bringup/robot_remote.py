@@ -686,6 +686,9 @@ def _arm_pi_common(label: str, cfg: dict, args: dict) -> tuple[str, dict]:
     except OSError as err:
         print(f'[{label}] 관제 PC 주소를 찾지 못함: {err}', file=sys.stderr)
         pc = '<관제 PC 주소>'
+    # [수정 2026-12-17] 작업 지시 71(T-134): 매장 기동은 관제 신호 없이는 팔
+    # 작업을 시작하지 않음(팔만 시험할 때는 fms_required:=false 로 고쳐 침)
+    args['fms_required'] = 'true'
     for key, name in (('python', 'python'), ('serial_port', 'port')):
         if cfg.get(key):
             args[name] = str(cfg[key])

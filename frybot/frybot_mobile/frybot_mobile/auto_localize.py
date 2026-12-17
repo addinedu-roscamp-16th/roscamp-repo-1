@@ -28,7 +28,6 @@ import time
 
 from geometry_msgs.msg import PoseWithCovarianceStamped
 import numpy as np
-from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import LaserScan
 from tf2_ros import TransformException
@@ -78,12 +77,13 @@ class AutoLocalizer:
         self.path = os.path.join(os.path.expanduser(params['store_dir']),
                                  map_id, f'{node.rid}.json')
         self.state = LOCALIZING if search else ''  # tick_state() 가 보고
-        self.scan: LaserScan | None = None  # 가장 최근 스캔
+        # [수정 2026-12-17] 작업 지시 80: 가장 최근 스캔. mobile_controller 의
+        # _scan 이 넣어 줌(여기서 따로 구독하면 같은 스캔을 두 번 받음)
+        self.scan: LaserScan | None = None
         self.started = False  # 탐색 스레드를 띄웠는지(한 번만)
         # 마지막으로 저장한 자세와 그 시각(monotonic)
         self.last_saved: tuple[float, float, float] | None = None
         self.saved_t = 0.0
-        self.sub = None  # /<robot>/scan 구독(탐색·감시가 없으면 None)
         # 아래 감시용 필드: odom_hist 는 (monotonic 시각, 오도메트리 자세)의
         # 최근 5초 기록(정지 판정 _still), lock 은 check_now 가 정기 점검과
         # Nav2 실패 처리에서 겹쳐 돌지 않게 함
@@ -96,11 +96,7 @@ class AutoLocalizer:
         # [수정 2026-11-20] T-52: 감시가 실제로 돌았는지 알 수 있게 집계
         self.stats = {'checks': 0, 'fixes': 0, 'last_score': -1.0,
                       'last_t': 0.0, 'skip': {}}
-        # 스캔 구독: 기동 탐색이나 감시 중 하나라도 쓰면 만듦
-        if search or params['monitor']:
-            self.sub = node.create_subscription(
-                LaserScan, f'/{node.rid}/scan', self._scan,
-                qos_profile_sensor_data, callback_group=cb)
+        # [수정 2026-12-17] 작업 지시 80: 스캔 구독을 지움(위 self.scan 참고)
         # 기동 탐색: 0.5초마다 _try 가 스캔·TF 준비를 확인(시작 뒤 _finish 가
         # 타이머를 끔)
         if search:
@@ -165,10 +161,6 @@ class AutoLocalizer:
             n.get_logger().warn(f'{n.rid}: cannot save the pose: {err}')
 
     # ------------------------------------------------------------ 탐색
-    def _scan(self, m: LaserScan) -> None:
-        """스캔 구독 콜백: 가장 최근 스캔만 보관."""
-        self.scan = m
-
     def _lidar_offset(self, frame: str) -> tuple[float, float, float] | None:
         """base_frame 기준 라이다(frame) 자세 (x, y, yaw). TF 없으면 None."""
         try:
@@ -334,7 +326,7 @@ class AutoLocalizer:
         self.node.pub_init.publish(msg)
 
     def _finish(self, state: str, why: str) -> None:
-        """기동 탐색을 끝냄: 상태를 정하고 로그, 구독·타이머를 정리.
+        """기동 탐색을 끝냄: 상태를 정하고 로그, 타이머를 정리.
 
         state 가 '' 이면 정상, NOT_LOCALIZED 이면 실패. self.timer 는
         search 일 때만 있으므로 탐색 경로(_try, _run)에서만 부름.
@@ -345,10 +337,8 @@ class AutoLocalizer:
             n.get_logger().error(f'{n.rid}: auto localisation failed: {why}')
         else:
             n.get_logger().info(f'{n.rid}: auto localisation done: {why}')
-        # [수정 2026-11-20] T-50: 감시가 켜져 있으면 스캔 구독을 유지
-        if self.sub is not None and not self.p['monitor']:
-            n.destroy_subscription(self.sub)
-            self.sub = None
+        # [수정 2026-12-17] 작업 지시 80: 스캔 구독 삭제를 지움. 스캔은 막힘
+        # 검사도 쓰는 mobile_controller 의 구독 하나로 받음
         self.timer.cancel()
 
     # ------------------------------------------------------------ 감시·보정

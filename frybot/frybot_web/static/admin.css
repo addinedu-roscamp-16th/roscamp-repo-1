@@ -25,6 +25,13 @@ button,select,input{font:inherit;color:inherit}
 #toast{position:fixed;right:18px;top:66px;z-index:9;padding:10px 14px;border-radius:8px;background:var(--card2);
   border:1px solid var(--line2);display:none;max-width:420px}
 #toast.ok{border-color:var(--ok)}#toast.bad{border-color:var(--bad)}
+/* [수정 2026-12-17] 작업 지시 78(T-139): 사고 종료 입력 창 */
+dialog{width:min(420px,92vw);padding:18px 20px;border:1px solid var(--line2);border-radius:12px;background:var(--card);color:var(--ink)}
+dialog::backdrop{background:#000a}
+dialog h3{margin:0 0 8px}dialog label{display:block;margin:10px 0;color:var(--mute);font-size:12px}
+dialog input,dialog textarea{display:block;width:100%;margin-top:4px;padding:8px;border:1px solid var(--line2);
+  border-radius:7px;background:var(--card2);color:var(--ink);font:inherit;font-size:14px}
+dialog .bad{min-height:18px;color:var(--bad)}dialog .btnrow{justify-content:flex-end}
 /* 본문, 상단 요약 줄(.summary), 3단 배치(.cols: 목록 · 지도 · 상세) */
 main{padding:14px 18px 30px}
 section[hidden]{display:none}

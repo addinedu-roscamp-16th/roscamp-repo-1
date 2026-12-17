@@ -95,6 +95,16 @@ Ctrl-C stops both sides.
   guest_follow_check:=false  [수정 2026-12-16] 작업 지시 67: 기본 true. false
       면 추적 값이 어떻게 오든(안 보임·오래됨·멂) 안내가 멈추지 않음. 비상
       정지·장애물·통행 허가는 그대로(시험용)
+  person_stop:=true  [수정 2026-12-17] 작업 지시 76(T-137): 기본 false.
+      true 면 안내가 아닌 임무(서빙·회수·홈 복귀·이동)로 전진할 때 앞
+      카메라에 사람이 보이고 앞 라이다에 무엇이 가까우면 감속(앞끝 30 cm
+      안)·정지(10 cm 안). 로봇 카메라 영상 송신과 AI 서버(guest_tracker)가
+      있어야 동작하고, 없으면 쉼. 10초 넘게 서면 관리자 알람, 30초면
+      NAV2_FAILED 로 경로를 돌려받아 다시 보냄. 실기기 확인 필요
+  collision:=off|log|stop  [수정 2026-12-17] 작업 지시 82(T-140): 기본 log.
+      로봇의 IMU·라이다로 외부 충돌을 판정함. log 는 로봇 로그에만 남김,
+      stop 은 로봇이 바로 서고 사고(또는 충돌 확인 필요)로 등록됨. 기준값은
+      추정이라 log 로 값을 모으기 전에는 stop 을 쓰지 않음. 실기기 확인 필요
   cooking:=true  [수정 2026-12-01] 작업 지시 20: 기본 false(예전과 같음).
       true 면 관제의 조리(COOK) 접수를 켜고(task_manager cooking, 볶음밥은
       양팔 조리 셀 공정), 관제 PC 에 Master Controller 를 띄움([수정
@@ -184,6 +194,8 @@ def setup(context):
                           'ai_http_port': int(g('ai_http_port')),
                           # [수정 2026-12-15] 작업 지시 59: 단계별 안내
                           'voice': g('voice') == 'true',
+                          # [수정 2026-12-17] 작업 지시 76: 사람 감속·정지
+                          'person_stop': g('person_stop') == 'true',
                           # [수정 2026-12-01] 작업 지시 21: 매장 접수·주문
                           'store_ops': store,
                           # [수정 2026-12-05] 작업 지시 28 10.3: 자리 점유
@@ -202,6 +214,16 @@ def setup(context):
                           # [수정 2026-12-16] 작업 지시 66: 화면 동안 섬(초)
                           'guide_start_hold': float(g('guide_start_hold')),
                           'guide_arrive_hold': float(g('guide_arrive_hold')),
+                          # [수정 2026-12-17] 작업 지시 72: 먼저 보내기
+                          'serve_lead_sec': float(g('serve_lead_sec')),
+                          # [수정 2026-12-17] 작업 지시 76: 사람 감속·정지
+                          'front_alarm_sec': (
+                              10.0 if g('person_stop') == 'true' else 0.0),
+                          # [수정 2026-12-17] 작업 지시 78(T-139): 재출발 음성을
+                          # 기다리는 최대 시간(초), 사고 잠금 파일
+                          'restart_voice_sec': (
+                              2.0 if g('voice') == 'true' else 0.0),
+                          'incident_file': g('incident_file'),
                           # [수정 2026-11-20] T-47: 서빙 팔을 올린 로봇
                           'serving_robots': serving,
                           # [수정 2026-12-01] 작업 지시 20: COOK 접수와
@@ -265,7 +287,10 @@ def setup(context):
                  name='master_controller', output='screen',
                  # [수정 2026-12-11] 작업 지시 47 C-10(T-109): Master 의
                  # cook_cell 파라미터 삭제(늘 셀 준비)
-                 parameters=[{'arm_ids': ['cook_arm_a', 'cook_arm_b']}]),
+                 # [수정 2026-12-17] 작업 지시 71(T-134): 관제 신호 없이는
+                 # 작업을 시작하지 않음
+                 parameters=[{'arm_ids': ['cook_arm_a', 'cook_arm_b'],
+                              'fms_required': True}]),
             LogInfo(msg='cooking: Master Controller 를 띄움. '
                         '조리 팔 구동부는 팔 Pi 에서 기동하세요. 탐색할 '
                         f'조리 팔: {cook_hosts or "(등록부에 없음)"}')]
@@ -294,6 +319,13 @@ def setup(context):
         # [수정 2026-12-16] 작업 지시 67: 동행 확인을 통째로 끔(끌 때만 넘김)
         if g('guest_follow_check') == 'false':
             extra.append('guest_follow_check:=false')
+        # [수정 2026-12-17] 작업 지시 76(T-137): 사람 감속·정지(켤 때만
+        # 넘김. 이 인자를 모르는 옛 로봇 코드와 섞여도 기본 실행은 그대로)
+        if g('person_stop') == 'true':
+            extra.append('person_stop:=true')
+        # [수정 2026-12-17] 작업 지시 82(T-140): 기본(log)이면 넘기지 않음
+        if g('collision') != 'log':
+            extra.append(f'collision:={g("collision")}')
         # [수정 2026-12-15] 작업 지시 59: 로봇의 표정·LED. 패키지가 없는
         # 로봇은 건너뛰므로(robot.launch.py) 기동에 영향 없음
         if g('voice') == 'true':
@@ -382,6 +414,18 @@ def generate_launch_description():
             # [수정 2026-12-16] 작업 지시 66: 안내 시작의 happy, 자리 도착
             # 문구를 보이는 동안 서 있는 시간(초). 0 이면 바로 움직임
             ('guide_start_hold', '3.5'), ('guide_arrive_hold', '2.0'),
+            # [수정 2026-12-17] 작업 지시 72: 음식이 완성되기 몇 초 전에 서빙
+            # 로봇을 조리대 옆으로 보낼지. 0 = 완성된 뒤(기본). 켜면 SERVE 의
+            # 생성·배정 시각이 완성 시각보다 앞서게 됨(팀 DB 협의 필요)
+            ('serve_lead_sec', '0.0'),
+            # [수정 2026-12-17] 작업 지시 78(T-139): 사고 잠금을 저장할 파일.
+            # 관제를 다시 켜도 "사고 종료" 전에는 풀리지 않음
+            ('incident_file', '~/frybot_ws/runs/incidents.json'),
+            # [수정 2026-12-17] 작업 지시 76(T-137): true 면 안내가 아닌
+            # 임무의 전진 중 사람이 보이고 앞이 가까울 때 감속·정지(기본 꺼짐)
+            ('person_stop', 'false'),
+            # [수정 2026-12-17] 작업 지시 82(T-140): 외부 충돌 감지
+            ('collision', 'log'),
             # [수정 2026-11-20] T-47: SERVE·COLLECT 를 받을 로봇(쉼표).
             # 비우면 등록부 arms 의 mount, all 이면 모든 로봇
             ('serving_robots', ''),

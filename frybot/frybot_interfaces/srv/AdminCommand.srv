@@ -9,6 +9,8 @@
 # [수정 2026-12-05] 작업 지시 28 A-5: 숫자가 아니거나 없는 테이블, SET_TABLE 의 다른 값도 ok = false(예외 없음)
 # [수정 2026-12-05] 착석 확인(편집장 요청): SEAT_CONFIRM (target = table id). 안내 도착 뒤 착석 확인
 #   대기(테이블 ASSIGNED + 방문 SEATED)인 테이블을 이용 중(IN_USE, 주문 가능)으로. END_USE 는 이 대기 테이블도 끝냄
+# [수정 2026-12-17] 작업 지시 78(T-139): INCIDENT·INCIDENT_END(사고·사고 종료, I/F 승인 전)도 FleetCommand.srv 설명대로 넘김
+# [수정 2026-12-17] 작업 지시 82(T-140): INCIDENT_CLEAR(충돌 확인 결과 이상 없음, I/F 승인 전)도 같음
 # command: 명령 이름(위 FleetCommand 명령, SET_TABLE, END_USE, SEAT_CONFIRM)
 string command
 # target: 명령 대상(로봇 이름, 임무 id, 테이블 번호 등. 명령마다 다름)

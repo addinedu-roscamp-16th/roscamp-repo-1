@@ -34,14 +34,29 @@ class Matcher:
             raise ValueError("좌석 영역이 너무 작아 이 방식으로 비교할 수 없습니다.")
         self.reference = lab_features(image)
         self.valid = inner(outline, 3)
+        self.total = np.count_nonzero(self.valid)
 
-    def compare(self, crop, cell_threshold, brightness_weight=0.2):
-        image, _ = working_images(crop, self.source_mask, self.resolution)
+    def _changes(self, crop, cell_threshold, brightness_weight):
+        image = crop
+        if self.resolution != "original":
+            size = int(self.resolution)
+            image = cv2.resize(crop, (size, size), interpolation=cv2.INTER_AREA)
         delta = lab_features(image) - self.reference
         delta[..., 0] *= brightness_weight
         distance = np.clip(np.sqrt((delta ** 2).sum(axis=2)) / 255, 0, 1)
         changed = self.valid & (distance >= cell_threshold) & np.isfinite(distance)
-        total = int(self.valid.sum())
-        return dict(score=100.0 * int(changed.sum()) / total if total else None,
-                    mean=float(distance[self.valid].mean()) if total else None,
+        return distance, changed
+
+    def _percentage(self, changed):
+        return 100.0 * np.count_nonzero(changed) / self.total if self.total else None
+
+    def score(self, crop, cell_threshold, brightness_weight=0.2):
+        """Skip mean distance and diagnostic output for live decisions."""
+        _, changed = self._changes(crop, cell_threshold, brightness_weight)
+        return self._percentage(changed)
+
+    def compare(self, crop, cell_threshold, brightness_weight=0.2):
+        distance, changed = self._changes(crop, cell_threshold, brightness_weight)
+        return dict(score=self._percentage(changed),
+                    mean=float(distance[self.valid].mean()) if self.total else None,
                     changed=changed)

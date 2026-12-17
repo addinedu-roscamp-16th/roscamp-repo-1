@@ -72,7 +72,9 @@ def setup(context: LaunchContext) -> list:
 
     arm = g('arm_id')
     params = {'arm_id': arm, 'backend': g('backend'), 'port': g('port'),
-              'speed': int(g('speed'))}
+              'speed': int(g('speed')),
+              # [수정 2026-12-17] 작업 지시 71(T-134): 관제 신호 필수
+              'fms_required': g('fms_required') == 'true'}
     info = LogInfo(msg=f'cook_arm_driver: {arm} ({ROLES.get(arm, "?")}),'
                        f' backend {params["backend"]}')
     python = os.path.expanduser(g('python'))
@@ -99,6 +101,9 @@ def generate_launch_description() -> LaunchDescription:
     """
     args = [('arm_id', 'cook_arm_b'), ('backend', 'pymycobot'),
             ('port', '/dev/ttyJETCOBOT'), ('speed', '0'),
+            # [수정 2026-12-17] 작업 지시 71(T-134): robot_remote 가 true 로
+            # 줌(매장). 기본은 팔 단독 시험
+            ('fms_required', 'false'),
             ('python', '~/venv/jetcobot/bin/python3')]
     return LaunchDescription(
         [DeclareLaunchArgument(k, default_value=v) for k, v in args]

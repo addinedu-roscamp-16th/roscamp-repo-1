@@ -33,6 +33,8 @@ import time
 
 # [수정 2026-11-20] 서빙 팔 전달: 팔 쪽 결과 상태 확인에 씀
 from action_msgs.msg import GoalStatus
+# [수정 2026-12-17] 작업 지시 81(T-137): 몸체 크기를 설정 파일에서 읽음
+from ament_index_python.packages import get_package_share_directory
 import rclpy
 # [수정 2026-11-18] P3: TransformStamped·TFMessage·json 은 sim_backend 로 옮김
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
@@ -43,6 +45,8 @@ from nav2_msgs.srv import ClearEntireCostmap
 from rclpy.action import ActionClient
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.clock import Clock
+from rclpy.clock import ClockType
 # [수정 2026-11-19] T-41: 기본 QoS 이벤트 처리기를 끄는 데 씀
 from rclpy.event_handler import PublisherEventCallbacks
 from rclpy.event_handler import SubscriptionEventCallbacks
@@ -56,8 +60,8 @@ from rclpy.time import Time
 from rclpy.qos import DurabilityPolicy
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import JointState, LaserScan
-from std_msgs.msg import Float32, Int32, String
+from sensor_msgs.msg import Imu, JointState, LaserScan
+from std_msgs.msg import Bool, Float32, Int32, String
 from tf2_ros import Buffer, TransformException
 from tf2_ros import TransformListener
 
@@ -66,6 +70,7 @@ from frybot_control.layout import Graph, docks
 from frybot_control.map_catalog import require_map_id
 # [수정 2026-11-26] 2단계 보완: 지도 단위 후진 도킹 설정(roadmap.json)
 from frybot_control.map_catalog import dock_backwards as map_dock_backwards
+from frybot_control.map_catalog import profile
 from frybot_interfaces.action import ArmJob, NavigateRoute
 from frybot_interfaces.msg import ArmStatus, FleetHeartbeat, GuestTrack
 from frybot_interfaces.msg import RobotStatus, TrafficGrant, Waypoint
@@ -73,6 +78,9 @@ from frybot_interfaces.msg import RobotStatus, TrafficGrant, Waypoint
 from .arm_common import JOINTS, REST, CameraStreamer, arm_pose
 # [수정 2026-11-20] T-49: 기동 때 자동 위치 추정과 마지막 자세 저장
 from .auto_localize import AutoLocalizer
+from .collision import CollisionGuard  # [수정 2026-12-17] 작업 지시 82(T-140)
+# [수정 2026-12-17] 작업 지시 81(T-137): 앞의 것이 로봇·벽인지 가림
+from .known_front import footprint, KnownFront
 from .sim_backend import SimBackend  # [수정 2026-11-18] P3(D6)
 
 # 이벤트용 QoS(README 의 EVENT): reliable, volatile, 깊이 100. 허가 구독에 씀
@@ -98,6 +106,23 @@ ARM_REST_JOB, ARM_HOME_JOB = 'REST', 'HOME'
 # (연결 두절)
 ARM_STATUS_TIMEOUT_SEC = 3.0
 SERVING_ARM_MODES = ('', 'real')  # serving_arm 파라미터 허용값
+# [수정 2026-12-17] 작업 지시 69(C-01): 도킹 프로그램이 서 있는 상태 이름과
+# 끊긴 동안 stop 을 다시 보내는 간격(초)
+MD_REST = ('IDLE', 'DONE', 'UNDOCKED', 'FAIL')
+MD_STOP_EVERY = 0.5
+# [수정 2026-12-17] 작업 지시 71(T-134): 주행 허용 신호(drive_ok).
+# 주행 반복문이 이 시간(초) 넘게 돌지 않으면 굳은 것으로 봄(반복문 안의 정상
+# 대기는 최대 1초)
+DRIVE_LOOP_STALL = 2.0
+# 굳었다 풀리면 이 시간(초) 동안 멈춰 Nav2·도킹에 남은 명령을 먼저 끊음
+DRIVE_HOLD = 1.0
+# drive_ok 를 true 로 바꾼 뒤 주행을 이어 갈 때까지(초). 드라이버의 문이 먼저
+# 열려야 첫 명령이 옛 명령으로 버려지지 않음
+DRIVE_LEAD = 0.3
+# [수정 2026-12-17] 작업 지시 76(T-137): 구간 방향과 이 각도(rad)
+# 안으로 맞아야 사람 정지를 새로 시작함(Nav2 rotate_to_heading_min_angle 과
+# 같은 값. 더 틀어져 있으면 제자리 회전 중)
+PERSON_ALIGN = 0.4
 
 
 def wrap(a):
@@ -115,6 +140,19 @@ def wrap(a):
 # [수정 2026-11-18] P2(D2): 클래스·노드 이름을 실행 파일과 같게(예전 Amr, amr)
 class MobileController(Node):
     """AMR 한 대의 제어기(NavigateRoute·ArmJob 액션, 상태 보고)."""
+
+    # [수정 2026-12-17] 작업 지시 76(T-137): 기본 꺼짐(값은 __init__)
+    person_stop = False
+
+    # [수정 2026-12-17] 작업 지시 71(T-134): drive_ok 상태(모두 monotonic 초)
+    ok_gap = 0.7         # 이 노드가 이만큼 멈췄으면 드라이버가 막았다고 봄
+    ok_t = None          # drive_ok 를 마지막으로 낸 시각
+    ok_now = True        # 마지막으로 낸 값
+    ok_ready = 0.0       # 이 시각부터 주행을 이어 감
+    loop_t = None        # 주행 반복문이 마지막으로 돈 시각(None = 주행 안 함)
+    hold_until = 0.0     # 굳었다 풀린 뒤 멈춰 있을 끝 시각
+    held = False         # 위의 멈춤 로그를 냈는지
+    dock_told = False    # 기동 뒤 도킹 프로그램에 stop 을 보냈는지
 
     # [수정 2026-11-19] T-41: 발행·구독을 만드는 두 메서드를 감싸 기본 QoS
     # 이벤트 처리기를 끔. TF 수신(TransformListener)과 sim_backend 가 이
@@ -204,6 +242,35 @@ class MobileController(Node):
         self.follow_check = p('guest_follow_check', True).value
         self.track = None            # (visit_id, visible, distance, 수신 시각)
         self.guide_goal = None       # 진행 중인 안내 경로의 목표 핸들
+        # [수정 2026-12-17] 작업 지시 76(T-137): 안내가 아닌 임무의 전진
+        # 구간에서 카메라에 사람이 보이고(visit_id 0 인 추적 값) 앞이 가까우면
+        # 감속·정지. 거리는 앞 라이다로 재고 앞끝 기준(m). 기본 꺼짐
+        # person_slow_dist·person_stop_dist: 이 안이면 감속·정지,
+        # person_go_dist·person_clear_dist: 이보다 트이면 정지·감속을 풂,
+        # person_lost_sec: 이만큼 안 보여야 사람이 없다고 봄,
+        # person_stop_limit: 이만큼 서 있으면 NAV2_FAILED 로 경로를 돌려줌,
+        # front_overhang: 라이다에서 앞끝까지(1.7 + 6.2 cm)
+        self.person_stop = p('person_stop', False).value
+        self.person_slow_d = p('person_slow_dist', 0.30).value
+        self.person_stop_d = p('person_stop_dist', 0.10).value
+        self.person_go_d = p('person_go_dist', 0.13).value
+        self.person_clear_d = p('person_clear_dist', 0.35).value
+        self.person_speed = p('person_speed', 0.04).value
+        self.person_lost = p('person_lost_sec', 1.0).value
+        self.person_limit = p('person_stop_limit', 30.0).value
+        self.front_overhang = p('front_overhang', 0.079).value
+        # [수정 2026-12-17] 작업 지시 81(T-137): 앞의 점이 모두 다른 로봇
+        # 몸체나 지도 벽과 known_tol(m) 안에서 맞으면 서지 않고 감속만.
+        # known_max_age(초)보다 오래된 로봇 위치는 쓰지 않음(사람으로 봄)
+        self.known_tol = p('known_tol', 0.03).value
+        self.known_age = p('known_max_age', 1.0).value
+        self.known, self.known_since = None, None
+        # 아래 시각은 모두 단조 시계. person_t: 추적 값을 받은 때, person_seen:
+        # 사람이 보인 때, person_at: 마지막 판정, person_since: 상태 시작
+        self.person_t = self.person_seen = None
+        self.person_mode = ''        # '' | SLOW | STOP
+        self.person_at = self.person_since = 0.0
+        self.person_warned = False   # 추적 끊김 로그를 한 번만 냄
         self.track_warned = False  # 추적 없음 경고를 한 번만 냄
         # [수정 2026-11-17] UR-03: 실측 지도에서도 안내 구간(입구 -> 테이블)을
         # Nav2 로 후진 주행. 실측 지도의 FollowPath 는 전진 전용이라 후진용
@@ -237,13 +304,35 @@ class MobileController(Node):
         self.fms_timeout = p('fms_timeout', 1.0).value
         # hb_t: 마지막 생존 신호 수신 시각, hb_session: 관제 세션 ID,
         # estop: 이 로봇의 비상 정지 여부, void: 관제 재시작으로 버릴 경로 핸들
+        # [수정 2026-12-17] 작업 지시 69(R09-15): hb_t 는 time.monotonic().
+        # 벽시계면 Pi 시계가 뒤로 보정된 만큼 끊김을 늦게 알았음
+        # [수정 2026-12-17] 작업 지시 79(R09-15): 이 파일에서 지난 시간을 재는
+        # 값(*_t, *_since, *_wanted, track, det, 도킹 k, n2)은 모두 monotonic.
+        # 벽시계(time.time)는 _imu 의 충돌 번호 하나만 씀
         self.hb_t, self.hb_session, self.estop, self.void = None, '', False, None
+        self.hb_lost = False  # 끊김 로그를 남긴 상태인지
         self.nav2_retries = p('nav2_retries', 2).value       # measured map: extra tries of a segment Nav2 failed
         # Stepping aside (mode YIELD) on the real robot: back up along the granted edge with cmd_vel. The lidar looks
         # behind the robot first: scan angle of the robot's rear = pi - lidar_yaw (Pinky: lidar mounted turned by pi).
         self.yield_reverse = p('yield_reverse', True).value
         self.lidar_yaw = p('lidar_yaw', math.pi).value
-        self.rear_stop = p('rear_stop_dist', 0.10).value     # m from the lidar (the rear edge is 4.5 cm behind it)
+        # [수정 2026-12-17] 작업 지시 82(T-140): 외부 충돌 감지. listed 는
+        # 관제의 정지 목록에 있는지이고, estop 은 그것 또는 충돌 잠금.
+        # collision_mode: off 안 봄, log 기록만(기본), stop 세우고 사고 등록
+        # impact_accel(m/s^2)·impact_near(m)·impact_window(s)는 추정값이라
+        # 실기기 확인 필요
+        self.listed, self.hit_lock = False, threading.Lock()
+        self.hit_where = ''  # 충격 때의 주행 상태와 노드(로그용)
+        self.guard = self._make_guard(
+            p('collision_mode', 'log').value, p('impact_accel', 5.0).value,
+            p('impact_near', 0.05).value, p('impact_window', 0.5).value)
+        # m from the lidar. [수정 2026-12-17] T-132: 몸체 17.5 cm 라 뒤끝이
+        # 라이다에서 4.5 -> 9.6 cm
+        # [수정 2026-12-17] 작업 지시 77(T-138): 0.10 -> 0.12(뒤끝 여유
+        # 0.4 -> 2.4 cm, 사용자 결정). rear_slow_dist: 충전소에서 뒤로 나올 때
+        # 뒤가 이 거리(m, 라이다 기준) 안이면 속도를 절반으로(0 이하면 끔)
+        self.rear_stop = p('rear_stop_dist', 0.12).value
+        self.rear_slow = p('rear_slow_dist', 0.16).value
         # [수정 2026-12-05] 작업 지시 28 10.2 5번(B-2): 도킹 중 라이다 정지·스캔
         # 끊김으로 섰을 때 도크 자세까지 남은 거리가 이 값(m) 이하면 도착,
         # 넘으면 경로를 DOCK_BLOCKED 로 돌려줌(전에는 거리와 관계없이 도착).
@@ -251,10 +340,12 @@ class MobileController(Node):
         # +34 mm(실제는 추정보다 벽 쪽, 5 cm 지도)를 도착으로 남기는 값
         self.dock_arrive_tol = float(p('dock_arrive_tol', 0.04).value)
         self.dock_fail = ''   # 도킹 구간 실패 사유(경로 실행 루프가 읽고 비움)
-        self.rear, self.rear_t = None, 0.0                   # nearest return behind the robot, wall time of the scan
+        # nearest return behind the robot, monotonic time of the scan
+        self.rear, self.rear_t = None, 0.0
         # [수정 2026-11-26] 후진 도킹: 뒤 라이다 평가를 켠 시각(_rear_clear)
         self.rear_since = 0.0
-        self.rear_wanted = 0.0                               # scans are evaluated until this wall time
+        # scans are evaluated until this monotonic time
+        self.rear_wanted = 0.0
         # [수정 2026-11-20] T-46: 앞쪽 라이다 정지. 도킹 접근(docking 단계와
         # 도크 노드로 가는 creep)과 막다른 노드에서 cmd_vel 로 전진할 때만
         # 검사. 거리는 라이다 기준 앞 방향 성분(m). 라이다는 로봇 중심보다
@@ -271,15 +362,19 @@ class MobileController(Node):
         self.front, self.front_t = None, 0.0     # 앞 최소 거리, 스캔 시각
         # [수정 2026-11-27] T-63: Nav2 가 장애물 앞에서 구간을 포기하면
         # 돌려주기 전에 진행 반대쪽으로 조금 물러남(관제의 다음 경로가 그
-        # 자리에서 제자리 회전할 때 모서리(반경 약 8.1 cm)가 장애물에 닿지
-        # 않게). blocked_backoff_dist: 물러날 거리(m, 오도메트리, 0 이하면
-        # 끔), blocked_backoff_trigger: 진행 방향 띠의 최소 거리가 이보다
+        # 자리에서 제자리 회전할 때 모서리가 장애물에 닿지 않게). 모서리 반경은
+        # 앞 8.4 cm, 뒤 12.7 cm(2026-12-17 몸체 17.5 cm, 거리 값은 그대로).
+        # blocked_backoff_dist: 물러날 거리(m, 오도메트리, 0 이하면 끔),
+        # blocked_backoff_trigger: 진행 방향 띠의 최소 거리가 이보다
         # (m, 몸 중심 기준) 가까울 때만, blocked_backoff_timeout: 시간
         # 제한(s)
         self.backoff_dist = p('blocked_backoff_dist', 0.05).value
         self.backoff_trigger = p('blocked_backoff_trigger', 0.20).value
         self.backoff_timeout = p('blocked_backoff_timeout', 4.0).value
         self.last_scan, self.last_scan_t = None, 0.0  # 마지막 스캔, 받은 시각
+        # [수정 2026-12-17] 작업 지시 80: _scan 이 스캔을 넘겨 주므로 스캔
+        # 구독을 만들기 전에 초기화(실제 값은 아래 T-49 에서 정함)
+        self.locz = None
         self.front_wanted, self.front_since = 0.0, 0.0  # 평가 마감, 켠 시각
         # node_id: 마지막으로 도착한 노드, drive_error: 주행 실패
         # (NAV2_FAILED·NO_PROGRESS) 표시. 다음 도착 때 지움
@@ -330,6 +425,11 @@ class MobileController(Node):
         self.pub_arm_js = self.create_publisher(JointState, f'/{self.rid}/arm/joint_states', 10)
         # 속도 명령 -> pinky_driver(직접 주행·회전·정지)
         self.pub_cmd = self.create_publisher(Twist, f'/{self.rid}/cmd_vel', 10)
+        # [수정 2026-12-17] 작업 지시 71(T-134): 주행 허용 신호 -> pinky_driver.
+        # 깊이 1(밀린 옛 값을 남기지 않음). 드라이버의 끊김 시간보다 조금 짧게
+        # 자기 멈춤을 봄
+        self.pub_ok = self.create_publisher(Bool, f'/{self.rid}/drive_ok', 1)
+        self.ok_gap = p('drive_ok_timeout', 0.8).value - 0.1
         # 통행 허가(EVENT QoS) 구독
         self.create_subscription(TrafficGrant, '/fms/traffic_grant', self._grant, QOS, callback_group=cb)
         # 관제 생존 신호·비상 정지 목록 구독
@@ -337,6 +437,21 @@ class MobileController(Node):
         # 라이다: 앞뒤 정지 검사용(경량 시뮬은 구독 안 함)
         if self.drive != 'kinematic':
             self.create_subscription(LaserScan, f'/{self.rid}/scan', self._scan, qos_profile_sensor_data, callback_group=cb)
+        # [수정 2026-12-17] 작업 지시 81(T-137): 다른 로봇의 위치는 관제의
+        # 화면용 상태에서 읽음(로봇끼리는 토픽을 듣지 못함, T-38). 켰을 때만
+        # 구독하고, 놓친 값은 다시 받지 않음(0.25초마다 새로 옴)
+        if self.person_stop:
+            self._load_known(g)
+            self.create_subscription(
+                String, '/fms/state', self._fleet_state,
+                QoSProfile(depth=1,
+                           reliability=ReliabilityPolicy.BEST_EFFORT,
+                           history=HistoryPolicy.KEEP_LAST),
+                callback_group=cb)
+        # [수정 2026-12-17] 작업 지시 82(T-140): 충격 감지용 IMU(pinky_imu)
+        if self.guard is not None:
+            self.create_subscription(Imu, f'/{self.rid}/imu_raw', self._imu,
+                                     10, callback_group=cb)
         # 안내 중인 손님의 동행 추적 결과(central_control)
         self.create_subscription(GuestTrack, '/frybot/guest_track',
                                  self._guest_track, 10, callback_group=cb)
@@ -358,7 +473,8 @@ class MobileController(Node):
                        try_t0=0.0, try_pos=(0.0, 0.0), goal_fk=None)
         # docks by node position; dk = state of the docking approach in progress
         self.docks = {(round(d['x'], 3), round(d['y'], 3)): d for d in docks().values()}
-        # [프로토A+ 2026-12-10] 조리대 마커 도킹 연결(환경변수 MARKER_DOCK=1 일 때만). 경로가 [.., A1|B1, D1_IN, D1_STOP]
+        # [프로토A+ 2026-12-10] 조리대 마커 도킹 연결(기본 켜짐, 환경변수
+        # MARKER_DOCK=0 으로 끔). 경로가 [.., A1|B1, D1_IN, D1_STOP]
         # 로 끝나고 A1|B1 에 도착하면, 나머지 구간(D1_IN, D1_STOP, 후진 도킹) 대신 사용자의 마커 도킹 프로그램
         # (aruco_dock_counter.py, /<로봇>/dock/cmd 에 'dock 29', /<로봇>/dock/state 로 결과)을 실행한다. 아니면 원래 동작.
         # [수정 2026-12-15] 팀 저장소 반영(Hyunwoo0908, PR #27):
@@ -368,12 +484,34 @@ class MobileController(Node):
         self.md_id = int(os.environ.get('MARKER_DOCK_ID', '29'))
         self.md_last = os.environ.get('MARKER_DOCK_NODE', 'D1_STOP')
         self.md_from = set(os.environ.get('MARKER_DOCK_FROM', 'A1,B1').split(','))
+        # [수정 2026-12-17] 작업 지시 72: 조리대 대기 줄이 있는 지도(v08)는
+        # A1·B1 이 아니라 도킹 시작 노드(D1_IN)에 온 뒤에만 도킹을 시작하고,
+        # 실패하면 원래 이동으로 넘기지 않음. 대기 자리(N1·N2)에 닿으면 그
+        # 노드를 보고 기다림. 줄이 없는 지도는 전과 같음
+        queue = g.queue or {}
+        self.md_in = queue.get('approach', '')
+        self.queue_spots = {
+            n: math.atan2(g.nodes[self.md_in][1] - g.nodes[n][1],
+                          g.nodes[self.md_in][0] - g.nodes[n][0])
+            for n in queue.get('spots', ())}
+        self.faced_gh = None  # 대기 자리에서 이미 돌아 본 경로
         self.md_timeout = float(os.environ.get('MARKER_DOCK_TIMEOUT', '120'))
         self.md_state, self.md_skip_gh, self.md_out_gh = '', None, None   # md_out_gh: 충전대 후진 출차를 이미 한 경로
+        # [수정 2026-12-17] 작업 지시 69(C-01): 이번 도킹이 마지막으로 하던
+        # 단계, 벽 앞에서 끊겨 이어 가지 못한 도킹인지
+        self.md_phase, self.md_cut = '', False
         self.md_moved_m = float(os.environ.get('MARKER_DOCK_MOVED_CM', '15')) / 100.0   # 이보다 움직였으면 '움직인 뒤 실패'
         self.md_moved_rad = math.radians(float(os.environ.get('MARKER_DOCK_MOVED_DEG', '15')))
         # 충전대(대기 자리) 마커 전진 주차: 경로가 [.., A5, H3] / [.., C3, H2] / [.., B5, H1] 로 끝나고 앞 노드에 도착하면
-        # 벽 쪽(맵 방향 MARKER_DOCK_CHARGER_YAW_DEG, 기본 0)으로 돌린 뒤 dock <마커> 로 정면 전진 주차. 끄려면 MARKER_DOCK_CHARGERS=''
+        # 벽 쪽(맵 방향 MARKER_DOCK_CHARGER_YAW_DEG, 기본 0)으로 돌린 뒤
+        # dock <마커> 로 정면 전진 주차.
+        # [수정 2026-12-17] 충전소 후진 도킹 삭제(사용자 결정, T-133): 실측
+        # 지도의 충전소(홈이면서 도크인 노드)에는 마커 주차로만 들어감.
+        # MARKER_DOCK=0 이나 MARKER_DOCK_CHARGERS='' 면 앞 노드에서 서서
+        # 경로를 돌려줌(전에는 후진으로 들어갔음)
+        self.chargers = (
+            {d['name'] for d in docks().values()}
+            & set(profile(g.map_id)['homes']) if self.measured_map else set())
         self.md_chg = {}
         for it in os.environ.get('MARKER_DOCK_CHARGERS', 'H3:A5:5,H2:C3:6,H1:B5:10').split(','):
             if it.strip():
@@ -412,7 +550,8 @@ class MobileController(Node):
         # dk: 도킹 상태. stage=start/align/turn/docking/drive/settle/trim,
         # state=도킹 서버 결과, handle=목표 핸들, marker=찾을 마커 ID(-1 없음)
         self.dk = dict(key=None, stage='', state='', handle=None, marker=-1)
-        self.det = None  # (dock yaw in odom frame, wall time, map x, map y)
+        # (dock yaw in odom frame, monotonic time, map x, map y)
+        self.det = None
         # Nav2 구동일 때만: 도킹·구간 주행 액션, 속도 제한, 코스트맵 비우기
         if self.drive == 'nav2':
             # 도킹 서버 액션(Nav2 docking_server)
@@ -461,7 +600,8 @@ class MobileController(Node):
         if self.drive == 'nav2':
             self.create_subscription(Odometry, f'/{self.rid}/odom', self._odom, 20, callback_group=cb)
         # 경로 실행 액션 서버(관제 -> 로봇). 새 목표는 _accepted 에서 선점
-        ActionServer(self, NavigateRoute, f'/{self.rid}/navigate_route', execute_callback=self._navigate,
+        ActionServer(self, NavigateRoute, f'/{self.rid}/navigate_route',
+                     execute_callback=self._run_route,
                      goal_callback=lambda g_: GoalResponse.ACCEPT, cancel_callback=lambda g_: CancelResponse.ACCEPT,
                      handle_accepted_callback=self._accepted, callback_group=cb)
         # 팔 작업 액션 서버. 늘 /<robot>/serving_arm/arm_job 으로 전달(받는
@@ -499,6 +639,10 @@ class MobileController(Node):
                                   port=p('ai_udp_port', 9100).value)
         # 상태 보고 10 Hz, AI 서버로 위치 1 Hz, 팔 상태 2 Hz
         self.create_timer(0.1, self._publish, callback_group=cb)
+        # [수정 2026-12-17] 작업 지시 71(T-134): drive_ok 10 Hz. 드라이버가
+        # 단조 시계로 재므로 시뮬 시간이 아닌 단조 시계 타이머
+        self.create_timer(0.1, self._drive_ok, callback_group=cb,
+                          clock=Clock(clock_type=ClockType.STEADY_TIME))
         self.create_timer(1.0, lambda: self.cam.send('amr', robot_id=self.rid, x=self.x, y=self.y), callback_group=cb)
         self.create_timer(0.5, self._publish_arm, callback_group=cb)
         # [수정 2026-11-18] P3(D6): 시뮬 전용 입력·출력(/gz/model_poses,
@@ -510,7 +654,7 @@ class MobileController(Node):
         # [수정 2026-11-20] T-49: 실기기 라이다 구동(nav2 + AMCL, 실측 지도)
         # 에서만 붙음. 초기 자세(initial_pose)를 받았거나 auto_localize 가
         # 꺼져 있으면 찾지 않고 마지막 자세 저장만 함
-        self.locz = None
+        # [수정 2026-12-17] 작업 지시 80: None 초기화는 last_scan 옆으로 옮김
         if (self.drive == 'nav2' and self.pose_source == 'tf'
                 and self.measured_map):
             search = (p('auto_localize', True).value
@@ -572,27 +716,157 @@ class MobileController(Node):
             self.grants = {}                                       # our route and holds no locks for it
             self.void = self.cur
             self.get_logger().warn(f'{self.rid}: Task Manager restarted, dropping the current route and permissions')
-        self.hb_session, self.hb_t = m.session, time.time()
-        estop = self.rid in m.estop  # 정지 목록에 이 로봇이 있는지
-        if estop != self.estop:
+        # [수정 2026-12-17] 작업 지시 69(R09-15): 다시 이어짐 로그 한 번
+        now = time.monotonic()
+        if self.hb_lost:
+            self.hb_lost = False
+            self.get_logger().info(
+                f'{self.rid}: 관제 생존 신호 다시 이어짐'
+                f'(끊긴 시간 {now - self.hb_t:.1f}초)')
+        self.hb_session, self.hb_t = m.session, now
+        # [수정 2026-12-17] 작업 지시 82(T-140): 충돌로 스스로 잠근 로봇은
+        # 관제가 사고로 등록했다가 풀 때까지 정지(전: 정지 목록만 봄)
+        with self.hit_lock:
+            self.listed = self.rid in m.estop  # 정지 목록에 이 로봇이 있는지
+            estop = self.listed
+            if self.guard is not None:
+                self.guard.on_beat(m.session, self.listed, now)
+                estop = estop or self.guard.locked
+            changed, self.estop = estop != self.estop, estop
+        if changed:
             self.get_logger().warn(f'{self.rid}: emergency stop {"ON" if estop else "released"}')
             if estop and self.drive != 'kinematic':
                 self.pub_cmd.publish(Twist())
-        self.estop = estop
+        # [수정 2026-12-17] 작업 지시 71(T-134): 정지·해제를 바로 알림
+        if changed:
+            self._drive_ok()
 
-    def _fms_alive(self):
+    # [수정 2026-12-17] 작업 지시 82(T-140): 아래 셋은 신규
+    def _make_guard(self, mode: str, impact: float, near: float,
+                    window: float) -> CollisionGuard | None:
+        """충돌 감지를 만든다. 끔이면 None.
+
+        Raises:
+            ValueError: 모르는 collision_mode.
+            OSError: 몸체 크기(nav2_store.yaml)를 못 읽을 때.
+        """
+        if mode == 'off':
+            return None
+        shape = footprint(os.path.join(
+            get_package_share_directory('frybot_mobile'), 'config',
+            'nav2_store.yaml'))
+        return CollisionGuard(mode, shape, self.lidar_yaw, impact, near,
+                              window)
+
+    def _imu(self, m: Imu) -> None:
+        """가속도로 충격을 본다. stop 모드면 관제를 기다리지 않고 선다."""
+        # 시작 자리에 놓는 동안(위치를 잡기 전)의 충격은 보지 않음
+        if self.measured_map and not self.have_truth:
+            return
+        a = m.linear_acceleration
+        with self.hit_lock:
+            hit = self.guard.on_imu((a.x, a.y, a.z), time.monotonic(),
+                                    time.time(), held=self.estop)
+            if hit is None:
+                return
+            # 서면 주행 상태가 바뀌므로 충격 때의 상태를 남김
+            self.hit_where = f'상태 {self.nav_state}, 노드 {self.node_id}'
+            if hit.lock:
+                self.estop = True
+        if hit.lock:
+            if self.drive != 'kinematic':
+                self.pub_cmd.publish(Twist())
+            self._drive_ok()
+        self._hit_step()
+
+    def _hit_step(self) -> None:
+        """라이다 확인이 끝난 충격을 기록한다(0.1초마다와 충격 직후)."""
+        with self.hit_lock:
+            hit = self.guard.step(time.monotonic())
+        if hit is None:
+            return
+        act = ('세움' if hit.lock else '기록만(관제가 세운 중)'
+               if self.estop else '기록만')
+        self.get_logger().error(
+            f'{self.rid}: 충돌 판정 {hit.text()} {act}, {self.hit_where}')
+
+    # [수정 2026-12-17] 작업 지시 71(T-134): 신규
+    def _drive_ok(self) -> None:
+        """움직여도 되는지를 drive_ok 로 낸다(10 Hz, 정지가 바뀐 때도).
+
+        관제 신호가 살아 있고 비상 정지가 아니며 주행 반복문이 돌 때만
+        True. 이 프로세스나 주행 반복문이 굳었다 풀린 것을 알면 잠시 False 로
+        두어, 주행 쪽이 남은 Nav2 목표와 도킹을 끊고 다시 시작하게 한다.
+        위치를 잃은 경우(WAIT_LOC)는 넣지 않는다(손으로 옮기는 절차).
+        """
+        now, loop_t = time.monotonic(), self.loop_t
+        why = ''
+        if self.ok_t is not None and now - self.ok_t > self.ok_gap:
+            why = f'제어기가 {now - self.ok_t:.1f}초 멈춰 있었음'
+        elif loop_t is not None and now - loop_t > DRIVE_LOOP_STALL:
+            why = f'주행 반복문이 {now - loop_t:.1f}초째 돌지 않음'
+        self.ok_t = now
+        if why:
+            self.hold_until = now + DRIVE_HOLD
+            if not self.held:
+                self.held = True
+                self.get_logger().error(f'{self.rid}: {why}: 바퀴를 막음')
+        elif self.held and now >= self.hold_until:
+            self.held = False
+            self.get_logger().info(f'{self.rid}: 다시 돌아 바퀴 막음을 풂')
+        ok = (self._fms_fresh() and not self.estop
+              and now >= self.hold_until)
+        if ok and not self.ok_now:
+            self.ok_ready = now + DRIVE_LEAD
+        self.ok_now = ok
+        self.pub_ok.publish(Bool(data=ok))
+        # 앞서 죽은 제어기가 시킨 도킹이 남아 있으면 이어 가지 않게 한 번 세움
+        if (self.md_on and not self.dock_told
+                and self.md_pub.get_subscription_count()):
+            self.dock_told = True
+            if self.cur is None:
+                self.md_pub.publish(String(data='stop'))
+
+    def _fms_alive(self) -> bool:
+        """움직여도 되는지: 관제 신호가 살아 있고 바퀴 막음이 풀린 뒤."""
+        # [수정 2026-12-17] 작업 지시 71(T-134): drive_ok 를 먼저 켠 다음 움직임
+        return (self._fms_fresh() and (self.ok_now or self.estop)
+                and time.monotonic() >= max(self.ok_ready, self.hold_until))
+
+    def _fms_fresh(self) -> bool:
         """관제 생존 신호가 fms_timeout 안에 왔는지(0 이하면 항상 True)."""
-        return self.fms_timeout <= 0 or (self.hb_t is not None and time.time() - self.hb_t <= self.fms_timeout)
+        # [수정 2026-12-17] 작업 지시 69(R09-15): 벽시계 -> 단조 시계
+        return self.fms_timeout <= 0 or (
+            self.hb_t is not None
+            and time.monotonic() - self.hb_t <= self.fms_timeout)
+
+    # [수정 2026-12-17] 작업 지시 69(R09-15): 신규. 주행 중이 아니어도 봄
+    def _fms_log_lost(self) -> None:
+        """생존 신호가 끊기면 로그를 한 번 남긴다(_publish 가 10 Hz 로 부름)."""
+        # [수정 2026-12-17] 작업 지시 71(T-134): 바퀴 막음은 빼고 신호만 봄
+        if self.hb_t is None or self.hb_lost or self._fms_fresh():
+            return
+        self.hb_lost = True
+        self.get_logger().warn(
+            f'{self.rid}: 관제 생존 신호가 {self.fms_timeout:g}초 넘게 끊김')
 
     def _scan(self, m):
         """Nearest lidar return in the 50 deg sector behind the robot (for backing out of the way). Only evaluated
         while the robot is about to reverse or reversing: the scan arrives at 10 Hz and the Pinky's CPU is busy.
         앞쪽 구역(T-46, 도킹·막다른 곳 출구)도 필요할 때 같은 스캔에서
         평가함."""
+        # [수정 2026-12-17] 작업 지시 80: 위치 찾기·감시에도 같은 스캔을 넘김
+        # (예전에는 auto_localize 가 /scan 을 한 번 더 구독함)
+        if self.locz is not None:
+            self.locz.scan = m
         # [수정 2026-11-20] T-46: 앞쪽 구역도 같은 스캔에서(필요할 때만)
-        now = time.time()
+        now = time.monotonic()
         # [수정 2026-11-27] T-63: 막힘 뒤 물러나기(_band_min)용으로 보관
         self.last_scan, self.last_scan_t = m, now
+        # [수정 2026-12-17] 작업 지시 82(T-140): 충돌 확인용으로 1초 모음
+        if self.guard is not None:
+            with self.hit_lock:
+                self.guard.on_scan(m, time.monotonic())
         if now <= self.front_wanted:
             self.front, self.front_t = self._front_min(m), now
         if now > self.rear_wanted:
@@ -603,7 +877,7 @@ class MobileController(Node):
             # 0.06 m 미만(자기 몸·무효)은 빼고 뒤쪽 +-0.44 rad(약 25도)
             if 0.06 <= r < best and abs(wrap(m.angle_min + i * m.angle_increment - rear)) <= 0.44:
                 best = r
-        self.rear, self.rear_t = best, time.time()
+        self.rear, self.rear_t = best, time.monotonic()
 
     # [수정 2026-11-20] T-46: 신규
     def _front_min(self, m: LaserScan) -> float:
@@ -638,22 +912,160 @@ class MobileController(Node):
         """
         if self.front_stop <= 0:
             return True
-        now = time.time()
+        # [수정 2026-12-17] 작업 지시 76(T-137): 거리 계산을 _front_dist 로
+        front = self._front_dist()
+        return None if front is None else front >= self.front_stop
+
+    # [수정 2026-12-17] 작업 지시 76(T-137): 신규(_front_clear 에서 나눔)
+    def _front_dist(self) -> float | None:
+        """앞쪽 띠의 최소 거리를 돌려준다(부를 때마다 스캔 평가를 켬).
+
+        Returns:
+            라이다 기준 앞 방향 거리(m, 없으면 inf). None: 새 스캔이 없음.
+        """
+        now = time.monotonic()
         if now > self.front_wanted:              # 꺼져 있다 다시 켬
             self.front_since = now
         self.front_wanted = now + 2.0
         if self.front is None or self.front_t < self.front_since \
                 or now - self.front_t > 1.0:
             return None
-        return self.front >= self.front_stop
+        return self.front
+
+    # [수정 2026-12-17] 작업 지시 81(T-137): 아래 셋은 신규
+    def _load_known(self, g: Graph) -> None:
+        """지도 벽과 몸체 크기를 읽는다. 못 읽으면 모두 사람으로 본다."""
+        try:
+            self.known = KnownFront(
+                self.rid, profile(g.map_id)['yaml'],
+                footprint(os.path.join(
+                    get_package_share_directory('frybot_mobile'), 'config',
+                    'nav2_store.yaml')),
+                self.known_tol, self.known_age)
+        except (OSError, KeyError, ValueError, SyntaxError) as e:
+            self.get_logger().error(
+                f'{self.rid}: 지도나 몸체 크기를 읽지 못해 로봇·벽 앞에서도 '
+                f'사람 정지를 함: {e}')
+
+    def _fleet_state(self, m: String) -> None:
+        """관제 상태(다른 로봇의 위치)를 받아 둔다."""
+        if self.known is not None:
+            self.known.on_state(m.data, time.monotonic())
+
+    def _unknown_gap(self, gap: float | None) -> float | None:
+        """앞끝에서 로봇도 벽도 아닌 것까지의 거리.
+
+        Args:
+            gap: 앞끝에서 가장 가까운 것까지(m). None 은 스캔이 없음.
+
+        Returns:
+            person_go_dist 보다 멀면 gap 그대로, 모두 로봇이나 벽이면 inf.
+            내 위치나 지도를 모르면 gap(사람으로 봄).
+        """
+        if gap is None or gap > self.person_go_d or self.known is None \
+                or self._loc_lost():
+            return gap
+        return self.known.unknown(
+            self.last_scan, (self.x, self.y, self.yaw), self.lidar_yaw,
+            self.front_half_w, self.front_overhang + self.person_go_d,
+            time.monotonic()) - self.front_overhang
+
+    # [수정 2026-12-17] 작업 지시 76(T-137): 신규
+    def _person_seen_now(self, now: float) -> bool:
+        """앞 카메라에 사람이 보이는지(person_lost_sec 안의 깜빡임은 무시).
+
+        추적 값이 끊기면 False 이고 로그를 한 번 남긴다. 안내 중이라 값이
+        오지 않는 것은 끊김이 아니다.
+
+        Args:
+            now: 단조 시계(초).
+        """
+        if self.person_t is None or now - self.person_t > self.track_stale:
+            guiding = (self.track is not None
+                       and time.monotonic() - self.track[3] <= self.track_stale)
+            if not guiding and not self.person_warned:
+                self.person_warned = True
+                self.get_logger().warn(
+                    f'{self.rid}: 사람 추적 값(/frybot/guest_track)이 오지 '
+                    '않아 사람 감속·정지를 쉼(Nav2 장애물 정지는 그대로)')
+            return False
+        self.person_warned = False
+        return (self.person_seen is not None
+                and now - self.person_seen <= self.person_lost)
+
+    # [수정 2026-12-17] 작업 지시 76(T-137): 신규
+    def _person_step(self, aligned: bool) -> str:
+        """사람 감속·정지 상태를 한 주기 갱신한다.
+
+        Args:
+            aligned: 로봇이 구간 방향을 보는지. 제자리 회전 중에는 앞에 벽이
+                스쳐도 새로 서지 않는다(서면 회전을 끝내지 못함).
+
+        Returns:
+            '' (평소), 'SLOW'(감속), 'STOP'(정지).
+        """
+        now = time.monotonic()
+        # 경로가 바뀌어도 바로 이어지면 유지(정지 시간을 다시 세지 않게)
+        mode = self.person_mode if now - self.person_at <= 1.0 else ''
+        since, old = self.person_since, mode
+        self.person_at = now
+        seen = self._person_seen_now(now)
+        gap = None                   # 스캔이 없으면 None: 지금 상태를 유지
+        if seen or mode:
+            front = self._front_dist()
+            gap = None if front is None else front - self.front_overhang
+        # [수정 2026-12-17] 작업 지시 81(T-137): 정지는 로봇도 벽도 아닌 것
+        # (near)만 봄. 감속은 전처럼 무엇이든(gap). 서 있다가 앞의 것이
+        # 로봇·벽으로 밝혀지면 person_lost_sec 동안 이어질 때만 풂(위치가
+        # 잠깐 맞아떨어진 것으로 출발하지 않게)
+        near = self._unknown_gap(gap) if seen else gap
+        if mode == 'STOP':
+            opened = near is not None and near > self.person_go_d
+            if not opened or gap > self.person_go_d:
+                self.known_since = None
+            elif self.known_since is None:
+                self.known_since = now
+            if not seen or opened and (
+                    self.known_since is None
+                    or now - self.known_since >= self.person_lost):
+                mode, self.known_since = 'SLOW', None
+        elif seen and aligned and near is not None \
+                and near <= self.person_stop_d:
+            mode, self.known_since = 'STOP', None
+        elif mode == 'SLOW':
+            if (gap is not None and gap > self.person_clear_d
+                    or not seen and now - since >= self.person_lost):
+                mode = ''
+        elif seen and gap is not None and gap <= self.person_slow_d:
+            mode = 'SLOW'
+        if mode != old:
+            self.person_since = now
+            if 'STOP' in (mode, old):
+                self.get_logger().info(
+                    f'{self.rid}: 사람 정지 '
+                    + ('시작' if mode == 'STOP' else '풀림')
+                    + f'({old or "평소"} -> {mode or "평소"}), 앞끝에서 '
+                    + ('스캔 없음' if gap is None else f'{gap * 100:.1f} cm'))
+        self.person_mode = mode
+        return mode
 
     # [수정 2026-11-18] P3: _world(/sim/world_state)는 sim_backend 로 옮김
 
     # [수정 2026-11-17] 신규 (UR-03): 손님 추적
     def _guest_track(self, m: GuestTrack) -> None:
         """AI 서버가 본 손님의 동행 상태를 받는다 (이 로봇 것만)."""
-        if m.robot_id == self.rid:
-            self.track = (m.visit_id, m.visible, m.distance, time.time())
+        if m.robot_id != self.rid:
+            return
+        # [수정 2026-12-17] 작업 지시 76(T-137): visit_id 0 은 안내 중이
+        # 아닐 때의 값. 동행 확인(self.track)에는 섞지 않고 따로 둠
+        if m.visit_id == 0:
+            if self.person_stop:
+                self.person_t = time.monotonic()
+                if m.visible:
+                    self.person_seen = self.person_t
+            return
+        self.person_t = self.person_seen = None
+        self.track = (m.visit_id, m.visible, m.distance, time.monotonic())
 
     # [수정 2026-11-18] P3: _guide_frame(안내 카메라 프레임 대역)은 sim_backend 로
     # 옮김. 실기기 카메라 영상 송신은 아직 없음
@@ -681,7 +1093,7 @@ class MobileController(Node):
                     'waiting')
             return self.track_required
         _, visible, distance, stamp = track
-        if time.time() - stamp > self.track_stale:
+        if time.monotonic() - stamp > self.track_stale:
             return True                    # 추적이 끊김: 손님을 놓친 것으로 봄
         return not visible or distance > limit
 
@@ -689,7 +1101,7 @@ class MobileController(Node):
     def _battery(self, m: Float32) -> None:
         """배터리 잔량(%)을 받고, 서 있는 동안의 값을 기록한다."""
         self.battery = float(m.data)
-        now = time.time()
+        now = time.monotonic()
         # 30초 넘게 서 있을 때만 기록(정지 직후 전압 회복 구간 제외)
         if self.idle_since is not None and now - self.idle_since >= 30.0:
             self.batt_hist.append((now, self.battery))
@@ -712,7 +1124,7 @@ class MobileController(Node):
             self.idle_since, self.batt_hist = None, []
             return False
         if self.idle_since is None:
-            self.idle_since = time.time()
+            self.idle_since = time.monotonic()
         if len(self.batt_hist) < 2:
             return False
         low = min(pct for _, pct in self.batt_hist)
@@ -818,6 +1230,19 @@ class MobileController(Node):
             self.cur = gh                 # a newer plan pre-empts the running one
         gh.execute()
 
+    # [수정 2026-12-17] 작업 지시 71(T-134): 신규
+    def _run_route(self, gh) -> NavigateRoute.Result:
+        """경로를 실행하고, 끝나면 주행 반복문 감시를 끈다."""
+        try:
+            return self._navigate(gh)
+        finally:
+            self.loop_t = None
+            # [수정 2026-12-17] 작업 지시 76(T-137): 어떻게 끝나도 감속을
+            # 풂. 바로 이어진 새 경로가 감속 중이면 다음 주기에 다시 검
+            if self.person_stop and self.drive == 'nav2' \
+                    and self._limit == self.person_speed:
+                self._set_speed_limit(None)
+
     def _navigate(self, gh):
         """NavigateRoute 실행: 허가받은 구간까지만 경로를 따라간다.
 
@@ -825,7 +1250,8 @@ class MobileController(Node):
         동행·무진행을 확인한 뒤, 구간마다 정밀 도킹 / cmd_vel 직접 주행 /
         Nav2 / 직선 주행 중 하나로 움직인다. 결과 reason: OK, E_STOP,
         FMS_RESTART, CANCELED, PREEMPTED, GUEST_LOST, NO_PROGRESS,
-        NAV2_FAILED, DOCK_BLOCKED(도킹 중 라이다로 섰는데 도크까지
+        NAV2_FAILED, MARKER_DOCK_OFF·MARKER_DOCK_FAILED·MARKER_DOCK_TIMEOUT
+        (마커 도킹, T-133), DOCK_BLOCKED(도킹 중 라이다로 섰는데 도크까지
         dock_arrive_tol 넘게 남음), DOCK_NO_ENTRY(도크 한 노드 경로, 작업
         지시 30), ARM_BUSY, ARM_*(서빙 팔 접기 실패).
         """
@@ -929,6 +1355,7 @@ class MobileController(Node):
         # [odom x, y, yaw, 시작, 마지막 확인, 구간]
         watch = None
         while rclpy.ok():  # 경로 실행 루프
+            self.loop_t = time.monotonic()  # [수정 2026-12-17] T-134
             if gh is self.cur and not gh.is_cancel_requested and (self.estop or gh is self.void):
                 # emergency-stop channel, or the Task Manager restarted: stop here and give the route back
                 self._stop()
@@ -957,6 +1384,20 @@ class MobileController(Node):
                 continue
             # 마지막 노드에 도착: 루프를 나가 성공으로 끝냄
             if reached >= len(route) - 1:
+                # [수정 2026-12-17] 작업 지시 72: 대기 자리에서는 차례가 되면
+                # 바로 들어가도록 도킹 시작 노드를 보고 나서 도착으로 끝냄
+                if (route[-1].node_id in self.queue_spots
+                        and self.faced_gh is not gh and self._fms_alive()):
+                    why = self._md_turn(
+                        gh, self.queue_spots[route[-1].node_id], dt)
+                    if why != 'STOPPED':
+                        self.faced_gh = gh
+                    if why and why != 'STOPPED':
+                        self.get_logger().warn(
+                            f'{self.rid}: {route[-1].node_id} 에서 '
+                            f'{self.md_in} 쪽으로 돌지 못함({why}): 그대로 '
+                            '기다림')
+                    continue
                 break
             tgt = reached + 1  # 다음 목표 인덱스
             if not self._fms_alive():                             # central control silent: do not move on our own
@@ -974,6 +1415,7 @@ class MobileController(Node):
             if self.arm_link and self.arm_posture != 'REST':
                 self._stop()
                 self.nav_state = 'ARM_FOLD'
+                self.loop_t = None  # [수정 2026-12-17] T-134: 서서 기다림
                 why = self._arm_call(
                     ARM_REST_JOB, lambda: (self.estop or gh is not self.cur
                                            or gh.is_cancel_requested))
@@ -994,12 +1436,21 @@ class MobileController(Node):
             # [프로토A+ 2026-12-10] 조리대 마커 도킹: A1|B1 에 도착했고 남은 경로가 [D1_IN, D1_STOP] 이면
             # 우리 도킹 프로그램으로 대신한다 (벽 정면 자세로 도착해 있어야 함)
             # 충전대(H1~H3)에서 출발: 벽을 보고 서 있으면(전진 주차 자세) 제자리 회전 없이 앞 노드(A5·C3·B5)까지 곧게 후진
-            if (self.md_on and self.md_chg and self.drive != 'kinematic' and not guide and not yielding and tgt == 1 and self.md_out_gh is not gh
-                    and route[0].node_id in self.md_chg and route[1].node_id == self.md_chg[route[0].node_id][0]
-                    and math.hypot(route[0].x - self.x, route[0].y - self.y) < 0.25
+            # [수정 2026-12-17] T-133: 충전소를 중간에 들렀다 나오는 경로(다른
+            # 로봇을 먼저 보냄)도 마커로 들어가 벽을 보므로 같이 후진해 나옴
+            leave = route[tgt - 1] if tgt >= 1 else None
+            if (leave is not None and self.md_on and self.md_chg
+                    and self.drive != 'kinematic'
+                    and (tgt > 1 or not guide and not yielding)
+                    and self.md_out_gh != (gh, tgt)
+                    and leave.node_id in self.md_chg
+                    and route[tgt].node_id == self.md_chg[leave.node_id][0]
+                    and math.hypot(leave.x - self.x, leave.y - self.y) < 0.25
                     and abs(wrap(self.yaw - self.md_chg_yaw)) < math.radians(60)):
-                self.md_out_gh = gh                               # 이 경로에서는 한 번만 (앞 노드가 H 에서 25 cm 안이라 다시 걸리지 않게)
-                why = self._md_back_out(gh, route[1], dt)
+                # 이 구간에서는 한 번만(앞 노드가 H 에서 25 cm 안이라 다시
+                # 걸리지 않게)
+                self.md_out_gh = (gh, tgt)
+                why = self._md_back_out(gh, route[tgt], dt)
                 if why == 'STOPPED':
                     continue
                 if why:
@@ -1012,8 +1463,45 @@ class MobileController(Node):
                 self.node_id, self.drive_error = route[tgt].node_id, False
                 self._fb(gh, pv, reached, 'MOVING')
                 continue
+            # [수정 2026-12-17] T-133: 충전소 진입은 주행 방식(NORMAL·YIELD·
+            # GUIDE)이나 경로 안의 자리와 관계없이 마커 전진 주차뿐.
+            # 할 수 없으면 앞 노드에서 서서 경로를 돌려줌(재시도 없음)
+            if tgt >= 1 and route[tgt].node_id in self.chargers:
+                why = self._charger_dock(gh, route[tgt - 1], route[tgt], dt)
+                if why == 'STOPPED':
+                    continue
+                if why:
+                    self._stop()
+                    self.nav_state, self.drive_error = 'IDLE', True
+                    res.reached_index, res.reason = reached, why
+                    gh.abort()
+                    return res
+                reached = self.reached = tgt
+                self.node_id, self.drive_error = route[tgt].node_id, False
+                self._fb(gh, pv, reached, 'MOVING')
+                continue
+            # [수정 2026-12-17] 작업 지시 72: 대기 줄이 있는 지도의 조리대는
+            # D1_IN 에서만, 마커로만 들어감(어느 쪽에서 왔든 같음). 할 수
+            # 없으면 D1_IN 에서 서서 경로를 돌려줌(관제가 보류하고 알람)
+            if (self.md_in and tgt == len(route) - 1 and tgt >= 1
+                    and route[tgt].node_id == self.md_last
+                    and route[tgt - 1].node_id == self.md_in):
+                why = self._counter_dock(gh, route[tgt - 1], route[tgt], dt)
+                if why == 'STOPPED':
+                    continue
+                if why:
+                    self._stop()
+                    self.nav_state, self.drive_error = 'IDLE', True
+                    res.reached_index, res.reason = reached, why
+                    gh.abort()
+                    return res
+                reached = self.reached = tgt
+                self.node_id, self.drive_error = route[tgt].node_id, False
+                self._fb(gh, pv, reached, 'MOVING')
+                continue
             md_id, md_face = None, None
-            if self.md_on and not guide and not yielding and tgt >= 1:
+            if (self.md_on and not self.md_in
+                    and not guide and not yielding and tgt >= 1):
                 if (tgt == len(route) - 2 and route[-1].node_id == self.md_last
                         and route[tgt - 1].node_id in self.md_from):
                     md_id = self.md_id
@@ -1022,10 +1510,8 @@ class MobileController(Node):
                     # 20261216_01 에서 12도 틀어져 시작해 앞 벽을 놓침,
                     # 각도가 원인인지는 확인 필요)
                     md_face = self._md_counter_yaw(route[-1])
-                elif (tgt == len(route) - 1 and route[-1].node_id in self.md_chg
-                        and route[tgt - 1].node_id == self.md_chg[route[-1].node_id][0]
-                        and math.hypot(route[tgt - 1].x - self.x, route[tgt - 1].y - self.y) < 0.15):
-                    md_id, md_face = self.md_chg[route[-1].node_id][1], self.md_chg_yaw
+                # [수정 2026-12-17] T-133: 충전소는 위의 _charger_dock 이
+                # 맡음(실패하면 원래 이동으로 넘기지 않으므로 나눔)
             if md_id is not None and self._md_ready(gh):
                 if md_face is not None:                           # 먼저 벽 쪽으로 돌림
                     why = self._md_turn(gh, md_face, dt)
@@ -1037,7 +1523,7 @@ class MobileController(Node):
                                                f'continuing with the normal docking at {route[-1].node_id}')
                         continue
                 p0 = (self.x, self.y, self.yaw)                   # 도킹 전 자세(실패 때 움직였는지 판단)
-                why = self._marker_dock(gh, dt, md_id)
+                why = self._marker_dock(gh, dt, md_id, md_face)
                 if why == 'OK':
                     reached = self.reached = len(route) - 1
                     self.node_id, self.drive_error = route[-1].node_id, False
@@ -1052,7 +1538,10 @@ class MobileController(Node):
                 # 움직이지 않았으면(제자리) 팀 원래 이동으로 이어감.
                 # 이미 움직였으면(들어가는 중·회전 중 실패) 자세가
                 # 어긋나 있어 넘기지 않고 멈춤(오류 보고)
-                moved = (math.hypot(self.x - p0[0], self.y - p0[1])
+                # [수정 2026-12-17] 작업 지시 69(C-01): 벽 앞에서 끊긴 도킹은
+                # 조금 움직였어도 원래 이동(회전)으로 넘기지 않음
+                moved = (self.md_cut
+                         or math.hypot(self.x - p0[0], self.y - p0[1])
                          > self.md_moved_m
                          or abs(wrap(self.yaw - p0[2]))
                          > self.md_moved_rad)
@@ -1076,9 +1565,11 @@ class MobileController(Node):
                 if self._guest_away(goal.visit_id, limit):        # SR-007: guest fell behind -> stop and wait
                     self._stop()
                     if self.nav_state != 'PAUSED_GUEST':
-                        self.nav_state, lost_since = 'PAUSED_GUEST', time.time()
+                        self.nav_state = 'PAUSED_GUEST'
+                        lost_since = time.monotonic()
                         self._fb(gh, pv, reached, 'PAUSED_GUEST')
-                    if time.time() - lost_since > self.guest_timeout:    # SR-008
+                    # SR-008
+                    if time.monotonic() - lost_since > self.guest_timeout:
                         res.reached_index, res.reason = reached, 'GUEST_LOST'
                         self.nav_state = 'IDLE'
                         gh.abort()
@@ -1112,6 +1603,10 @@ class MobileController(Node):
                         and route[0].node_id in self.dead_ends):
                     dead_exit.add(tgt)
                     rev[tgt] = err > math.pi / 2
+                # [수정 2026-12-17] T-133: 마커로 들른 충전소에서 나가는 중간
+                # 구간은 벽 앞에서 돌지 않고 후진(실기기는 _md_back_out)
+                elif tgt > 1 and route[tgt - 1].node_id in self.chargers:
+                    rev[tgt] = err > math.pi / 2
                 elif math.hypot(route[tgt].x - self.x,
                                 route[tgt].y - self.y) < 0.05:
                     rev[tgt] = err > math.pi / 2          # settling onto a node a few cm away: never turn round for it
@@ -1121,10 +1616,10 @@ class MobileController(Node):
                     if yield_rev is None:                 # the first real segment decides: back out if the spot is behind
                         yield_rev = err > math.pi / 2
                     rev[tgt] = yield_rev
-                    # [수정 2026-11-26] 후진 도킹: 비켜 서는 곳이 도크
-                    # (충전소 등)이면 마지막 구간은 후진으로 들어감
-                    # (시뮬 2단계에서 pinky2 가 자기 충전소 H2 로 비켜 설 때
-                    # 앞으로 들어가 벽을 봤음)
+                    # [수정 2026-11-26] 후진 도킹: 비켜 서는 곳이 도크이면
+                    # 마지막 구간은 후진으로 들어감
+                    # [수정 2026-12-17] T-133: 충전소는 위에서 마커로 들어가
+                    # 여기에 오지 않음(조리대만 해당)
                     if (self.dock_backwards and tgt == len(route) - 1
                             and (round(route[tgt].x, 3), round(route[tgt].y, 3))
                             in self.docks):
@@ -1136,6 +1631,43 @@ class MobileController(Node):
                         pockets.add(tgt)
                     rev[tgt] = tgt in pockets or (back_streak and tgt <= 2 and err > 2.1)
                     back_streak = rev[tgt]
+            # [수정 2026-12-17] 작업 지시 76(T-137): 안내·도킹·비켜 서기·
+            # 막다른 곳 출구·후진이 아닌 구간에서만 사람 감속·정지를 봄.
+            # 실측 지도의 Nav2 는 대피 자리(pockets) 말고는 전진만 함
+            person = ''
+            if (self.person_stop and not guide and not yielding
+                    and tgt not in dead_exit
+                    and not (rev[tgt] and (self.drive == 'kinematic'
+                                           or not self.measured_map
+                                           or tgt in pockets))
+                    and (tgt != len(route) - 1 or tgt == 0
+                         or (round(route[tgt].x, 3), round(route[tgt].y, 3))
+                         not in self.docks)):
+                err = abs(wrap(math.atan2(route[tgt].y - self.y,
+                                          route[tgt].x - self.x) - self.yaw))
+                person = self._person_step(err < PERSON_ALIGN)
+            if person == 'STOP':
+                self._stop()
+                # Nav2 구간의 15초 무진행과 no_progress 를 처음부터 다시 잼
+                self.n2.update(try_fk=None)
+                watch = None
+                self.nav_state = 'FRONT_BLOCKED'
+                if time.monotonic() - self.person_since <= self.person_limit:
+                    time.sleep(dt)
+                    continue
+                # 오래 막음: Nav2 가 막혔을 때와 같은 길로 돌려줌(관제가
+                # 기다림 -> 같은 길 -> 우회 순서로 다시 보냄)
+                if self.drive == 'nav2':
+                    self._blocked_backoff(False, gh)
+                self.person_mode = ''
+                self.get_logger().error(
+                    f'{self.rid}: 사람 때문에 {self.person_limit:g}초 넘게 '
+                    f'{route[tgt].node_id} 로 가지 못함, 경로를 돌려줌'
+                    '(NAV2_FAILED)')
+                self.nav_state, self.drive_error = 'IDLE', True
+                res.reached_index, res.reason = reached, 'NAV2_FAILED'
+                gh.abort()
+                return res
             self.nav_state = 'MOVING'  # 기본 상태
             dock = None  # 도크로 끝나는 구간이면 도크 정보
             # [수정 2026-11-27] T-63: 일반 Nav2 구간이면 그 진행 방향
@@ -1185,8 +1717,8 @@ class MobileController(Node):
                 elif rev[tgt] and self._rear_blocked():
                     self.pub_cmd.publish(Twist())
                     self.nav_state = 'YIELD_BLOCKED'
-                    rear_since = rear_since or time.time()
-                    if time.time() - rear_since > 6.0:
+                    rear_since = rear_since or time.monotonic()
+                    if time.monotonic() - rear_since > 6.0:
                         self.get_logger().warn(f'{self.rid}: way back to {route[tgt].node_id} is blocked, turning round')
                         rev[tgt], yield_rev, rear_since = False, False, None
                         pockets.discard(tgt)
@@ -1204,7 +1736,10 @@ class MobileController(Node):
                     if done:
                         self.pub_cmd.publish(Twist())
             elif self.drive == 'nav2':  # 일반 Nav2 구간
-                self._set_speed_limit(self.guide_speed if guide and tgt > 0 else None)
+                # [수정 2026-12-17] 작업 지시 76(T-137): 사람 감속 추가
+                self._set_speed_limit(
+                    self.guide_speed if guide and tgt > 0
+                    else self.person_speed if person else None)
                 # [수정 2026-11-17] UR-03: 실측 지도에서도 안내 구간은 Nav2 로
                 # 후진(후진용 제어기). 그 밖의 후진은 전처럼 실측 지도에서 전진
                 # [수정 2026-11-27] T-63: 진행 방향을 남김(막힘 뒤 물러나기)
@@ -1213,8 +1748,11 @@ class MobileController(Node):
                 done = self._nav2_segment(
                     (pv, tgt), route[tgt].x, route[tgt].y, nav2_rev)
             else:  # kinematic: 자세 직접 이동(작업 지시 48 F: cmd_vel 삭제)
-                done = self._step_toward(route[tgt].x, route[tgt].y, rev[tgt], dt,
-                                         self.guide_speed if guide and tgt > 0 else self.speed)
+                # [수정 2026-12-17] 작업 지시 76(T-137): 사람 감속 추가
+                v = self.guide_speed if guide and tgt > 0 else self.speed
+                done = self._step_toward(
+                    route[tgt].x, route[tgt].y, rev[tgt], dt,
+                    min(v, self.person_speed) if person else v)
             # [수정 2026-11-20] T-44: Nav2 실패 처리를 일반 구간 밖으로 옮김.
             # 도크 구간(_dock_segment 의 drive 단계)의 Nav2 실패도 재시도 뒤
             # NAV2_FAILED 로 끝냄. 전에는 결과 없이 무한 대기(serve_v04_real_s4)
@@ -1232,6 +1770,7 @@ class MobileController(Node):
                 # 전에는 예외가 경로 액션을 결과 없이 끝내 관제가 임무를
                 # IN_PROGRESS 로 계속 잡았음(runs/20261123_03)
                 fixed = False
+                self.loop_t = None  # [수정 2026-12-17] T-134: 서서 계산함
                 if self.locz is not None:
                     try:
                         fixed = self.locz.check_now(
@@ -1329,7 +1868,7 @@ class MobileController(Node):
         """
         if self.no_progress_sec <= 0:
             return None, False
-        now = time.time()
+        now = time.monotonic()
         # 실기기는 오도메트리(위치 추정 흔들림 없음), 경량 시뮬은 자세
         x, y, yaw = self.odom if self.drive != 'kinematic' \
             else (self.x, self.y, self.yaw)
@@ -1383,8 +1922,9 @@ class MobileController(Node):
         """True when the lidar shows something close behind the robot, or gives no fresh scan to judge by."""
         if self.rear_stop <= 0:
             return False
-        self.rear_wanted = time.time() + 2.0
-        return self.rear is None or time.time() - self.rear_t > 1.0 or self.rear < self.rear_stop
+        self.rear_wanted = time.monotonic() + 2.0
+        return (self.rear is None or time.monotonic() - self.rear_t > 1.0
+                or self.rear < self.rear_stop)
 
     # [수정 2026-11-26] 신규: 후진 도킹의 뒤 라이다 검사
     # (_front_clear 와 같은 꼴)
@@ -1397,7 +1937,7 @@ class MobileController(Node):
         """
         if self.rear_stop <= 0:
             return True
-        now = time.time()
+        now = time.monotonic()
         if now > self.rear_wanted:               # 꺼져 있다 다시 켬
             self.rear_since = now
         self.rear_wanted = now + 2.0
@@ -1418,7 +1958,7 @@ class MobileController(Node):
             스캔이 없으면 None.
         """
         m = self.last_scan
-        if m is None or time.time() - self.last_scan_t > 1.0:
+        if m is None or time.monotonic() - self.last_scan_t > 1.0:
             return None
         turn = self.lidar_yaw + (math.pi if back else 0.0)
         best = float('inf')
@@ -1467,9 +2007,10 @@ class MobileController(Node):
         stop_d = self.rear_stop if go_back else self.front_stop
         v = min(self.speed, self.guide_speed)
         x0, y0, _ = self.odom
-        t0, why, moved = time.time(), 'done', 0.0
+        t0, why, moved = time.monotonic(), 'done', 0.0
         self.nav_state = 'BACKOFF'
         while True:
+            self.loop_t = time.monotonic()  # [수정 2026-12-17] T-134
             moved = math.hypot(self.odom[0] - x0, self.odom[1] - y0)
             if self.estop:
                 why = 'estop'
@@ -1481,7 +2022,7 @@ class MobileController(Node):
                 why = 'loc'
             elif moved >= self.backoff_dist:
                 why = 'done'
-            elif time.time() - t0 > self.backoff_timeout:
+            elif time.monotonic() - t0 > self.backoff_timeout:
                 why = 'timeout'
             else:
                 way = self._band_min(back=go_back)
@@ -1537,11 +2078,15 @@ class MobileController(Node):
         ox, oy, oyaw = self.odom
         dx, dy = m.pose.position.x - ox, m.pose.position.y - oy
         bx, by = math.cos(oyaw) * dx + math.sin(oyaw) * dy, -math.sin(oyaw) * dx + math.cos(oyaw) * dy
-        self.det = (yaw, time.time(), self.x + math.cos(self.yaw) * bx - math.sin(self.yaw) * by,
+        self.det = (yaw, time.monotonic(),
+                    self.x + math.cos(self.yaw) * bx - math.sin(self.yaw) * by,
                     self.y + math.sin(self.yaw) * bx + math.cos(self.yaw) * by)
 
     # [프로토A+ 2026-12-10] 조리대 마커 도킹 연결
     def _md_cb(self, m):
+        # [수정 2026-12-17] 작업 지시 69(C-01): 멈추기 직전 단계를 기억
+        if m.data and not m.data.startswith(MD_REST):
+            self.md_phase = m.data.split()[0]
         self.md_state = m.data
 
     # [수정 2026-12-15] 팀 저장소 반영(Hyunwoo0908, PR #27):
@@ -1549,7 +2094,8 @@ class MobileController(Node):
     def _md_ready(self, gh) -> bool:
         """도킹 프로그램(/<로봇>/dock/cmd 를 듣는 쪽)이 켜져 있는가.
 
-        없으면 도킹을 건너뛰고 원래 이동으로 간다.
+        조리대용. 없으면 도킹을 건너뛰고 원래 이동으로 간다. 충전소는
+        _charger_dock 이 따로 본다(원래 이동으로 넘기지 않음).
         """
         # 이 임무에서는 이미 건너뛰기로 정함(없음 또는 도킹 실패)
         if self.md_skip_gh is gh:
@@ -1564,6 +2110,85 @@ class MobileController(Node):
                 f'using the normal route to {self.md_last}')
         return False
 
+    # [수정 2026-12-17] 충전소 후진 도킹 삭제(사용자 결정, T-133): 신규
+    def _charger_dock(self, gh, pre: Waypoint, home: Waypoint,
+                      dt: float) -> str:
+        """앞 노드에서 충전소로 마커를 보고 전진 주차한다.
+
+        할 수 없거나 실패하면 다른 방법으로 들어가지 않는다. 몸체가 뒤로
+        길어 후진하면 벽과의 여유가 약 0.5 cm 라서다.
+
+        Args:
+            gh: 실행 중인 경로의 목표 핸들.
+            pre: 경로에서 충전소 바로 앞의 노드(로봇이 도착해 있음).
+            home: 충전소 노드.
+            dt: 확인 주기(초).
+
+        Returns:
+            '' = 주차함, 'STOPPED' = 비상 정지·취소·선점,
+            'MARKER_DOCK_OFF' = 도킹 프로그램이 없거나 마커 도킹을 끔,
+            'MARKER_DOCK_FAILED', 'MARKER_DOCK_TIMEOUT'.
+        """
+        front, mid = self.md_chg.get(home.node_id, ('', 0))
+        if (not self.md_on or not front
+                or self.md_pub.get_subscription_count() == 0):
+            self.get_logger().error(
+                f'{self.rid}: 마커 도킹이 꺼져 있음(/{self.rid}/dock/cmd 를 '
+                f'듣는 프로그램 없음 또는 설정으로 끔): {home.node_id} 로 '
+                f'들어가지 않고 {pre.node_id} 에서 멈춤(MARKER_DOCK_OFF)')
+            return 'MARKER_DOCK_OFF'
+        off = math.hypot(pre.x - self.x, pre.y - self.y)
+        if pre.node_id != front or off >= 0.15:
+            self.get_logger().error(
+                f'{self.rid}: {home.node_id} 마커 주차는 {front} 에서만 '
+                f'시작함(지금 {pre.node_id}, {off * 100:.0f} cm 벗어남)')
+            return 'MARKER_DOCK_FAILED'
+        why = self._md_turn(gh, self.md_chg_yaw, dt)
+        if not why:
+            why = self._marker_dock(gh, dt, mid, self.md_chg_yaw)
+        if why in ('OK', 'STOPPED'):
+            return '' if why == 'OK' else why
+        self.get_logger().error(
+            f'{self.rid}: {home.node_id} 마커 주차 실패({why}): 후진으로 '
+            '들어가지 않고 멈춤')
+        return 'MARKER_DOCK_FAILED' if why == 'TURN_TIMEOUT' else why
+
+    # [수정 2026-12-17] 작업 지시 72: 신규
+    def _counter_dock(self, gh, pre: Waypoint, dock: Waypoint,
+                      dt: float) -> str:
+        """도킹 시작 노드에서 벽 쪽으로 돌고 마커를 보며 조리대에 들어간다.
+
+        도크까지 13 cm 라 움직인 거리로는 들어가다 실패했는지 가를 수 없다.
+        그래서 실패하면 얼마나 움직였든 원래 이동으로 넘기지 않는다.
+
+        Args:
+            gh: 실행 중인 경로의 목표 핸들.
+            pre: 도킹 시작 노드(로봇이 도착해 있음).
+            dock: 조리대 도크.
+            dt: 확인 주기(초).
+
+        Returns:
+            '' = 도킹함, 'STOPPED' = 비상 정지·취소·선점,
+            'MARKER_DOCK_OFF' = 도킹 프로그램이 없거나 마커 도킹을 끔,
+            'MARKER_DOCK_FAILED', 'MARKER_DOCK_TIMEOUT'.
+        """
+        if not self.md_on or self.md_pub.get_subscription_count() == 0:
+            self.get_logger().error(
+                f'{self.rid}: 마커 도킹이 꺼져 있음(/{self.rid}/dock/cmd 를 '
+                f'듣는 프로그램 없음 또는 설정으로 끔): {dock.node_id} 로 '
+                f'들어가지 않고 {pre.node_id} 에서 멈춤(MARKER_DOCK_OFF)')
+            return 'MARKER_DOCK_OFF'
+        face = self._md_counter_yaw(dock)
+        why = '' if face is None else self._md_turn(gh, face, dt)
+        if not why:
+            why = self._marker_dock(gh, dt, self.md_id, face)
+        if why in ('OK', 'STOPPED'):
+            return '' if why == 'OK' else why
+        self.get_logger().error(
+            f'{self.rid}: {dock.node_id} 마커 도킹 실패({why}): 원래 이동으로 '
+            '넘기지 않고 멈춤')
+        return 'MARKER_DOCK_FAILED' if why == 'TURN_TIMEOUT' else why
+
     def _md_back_out(self, gh, node, dt) -> str:
         """충전대에서 앞 노드까지 처음 방향을 지키며 곧게 후진한다. '' = 도착, 'STOPPED' = 비상정지·취소, 그 밖은 실패 사유."""
         yaw0 = self.yaw
@@ -1576,12 +2201,13 @@ class MobileController(Node):
             return abs((node.x - self.x) * -uy + (node.y - self.y) * ux)
 
         r0 = remain()
-        t0, blocked_since = time.time(), None
+        t0, blocked_since = time.monotonic(), None
         self.nav_state = 'MOVING'
         self.get_logger().info(f'{self.rid}: backing straight out to {node.node_id} ({r0 * 100:.0f} cm, '
                                f'yaw {math.degrees(yaw0):.1f} deg, side {side() * 100:.1f} cm)')
         try:
             while rclpy.ok():
+                self.loop_t = time.monotonic()  # [수정 2026-12-17] T-134
                 if self.estop or gh is not self.cur or gh.is_cancel_requested or gh is self.void:
                     return 'STOPPED'
                 r = remain()
@@ -1592,19 +2218,26 @@ class MobileController(Node):
                     return ''
                 if self._loc_lost() or not self._fms_alive():   # 위치를 잃었거나 관제가 조용하면 후진을 멈추고 포기
                     return 'BACK_OUT_FAILED'
-                if r > r0 + 0.10 or side() > 0.08 or time.time() - t0 > 30.0:   # 반대로 가거나 옆으로 벗어나거나 너무 오래 걸림
+                # 반대로 가거나 옆으로 벗어나거나 너무 오래 걸림
+                if (r > r0 + 0.10 or side() > 0.08
+                        or time.monotonic() - t0 > 30.0):
                     return 'BACK_OUT_FAILED'
                 if self._rear_blocked():                        # 뒤가 막혔거나 뒤 스캔이 없음: 서서 기다리다 포기
                     self.pub_cmd.publish(Twist())
-                    blocked_since = blocked_since or time.time()
-                    if time.time() - blocked_since > 6.0:
+                    blocked_since = blocked_since or time.monotonic()
+                    if time.monotonic() - blocked_since > 6.0:
                         self.get_logger().warn(f'{self.rid}: way back to {node.node_id} is blocked')
                         return 'REAR_BLOCKED'
                     time.sleep(dt)
                     continue
                 blocked_since = None
                 cmd = Twist()
-                cmd.linear.x = -0.08 * min(1.0, r / 0.04 + 0.3)
+                # [수정 2026-12-17] 작업 지시 77(T-138): 뒤가 가까우면
+                # 절반 속도. 도착 앞 감속과 겹치면 더 느린 쪽
+                v = 0.08 * min(1.0, r / 0.04 + 0.3)
+                if self.rear is not None and self.rear < self.rear_slow:
+                    v = min(v, 0.04)
+                cmd.linear.x = -v
                 cmd.angular.z = 1.5 * wrap(yaw0 - self.yaw)
                 self.pub_cmd.publish(cmd)
                 time.sleep(dt)
@@ -1652,26 +2285,124 @@ class MobileController(Node):
         return (abs(wrap(self.yaw - wall - math.pi)) <= math.radians(30)
                 and -0.04 <= toward <= 0.12 and abs(side) <= 0.09)
 
+    # [수정 2026-12-17] 작업 지시 69(C-01): 아래 셋은 신규. 마커 도킹 중에도
+    # 관제 신호나 위치를 잃으면 서서 기다림(전에는 끝까지 움직였음)
+    def _md_lost(self) -> str:
+        """서서 기다려야 하면 그 상태 이름, 아니면 ''."""
+        if self._loc_lost():
+            return 'WAIT_LOC'
+        return '' if self._fms_alive() else 'WAIT_FMS'
+
+    def _md_hold(self, gh, dt: float, dock: bool) -> bool:
+        """관제 신호와 위치가 돌아올 때까지 서서 기다린다.
+
+        Args:
+            gh: 실행 중인 경로의 목표 핸들.
+            dt: 확인 주기(초).
+            dock: True 면 도킹 프로그램에 stop 을 되풀이해 보낸다(하나가
+                유실돼도 서게).
+
+        Returns:
+            True 면 돌아옴, False 면 비상 정지·취소·선점·관제 재시작.
+        """
+        resend = 0.0
+        while rclpy.ok():
+            self.loop_t = time.monotonic()  # [수정 2026-12-17] T-134
+            if (self.estop or gh is not self.cur or gh.is_cancel_requested
+                    or gh is self.void):
+                return False
+            why = self._md_lost()
+            if not why:
+                self.nav_state = 'DOCKING'
+                return True
+            self.nav_state = why
+            if time.monotonic() >= resend:
+                if dock:
+                    self.md_pub.publish(String(data='stop'))
+                self._stop()
+                resend = time.monotonic() + MD_STOP_EVERY
+            time.sleep(dt)
+        return False
+
+    def _md_resume(self, gh, dt: float, mid: int, face: float | None) -> str:
+        """끊겨서 세운 마커 도킹을, 돌아오면 다시 시작할 수 있게 준비한다.
+
+        다시 보낸 dock 은 벽을 보고 있다고 여기고 처음부터 찾으므로, 옆으로
+        옮기던 중이었어도 먼저 벽 쪽으로 돌린다. 벽에 붙는 중이거나 180도
+        도는 중이었으면 이어 가지 않는다(제자리로 훑다 벽에 닿거나, 벽이
+        아닌 쪽을 벽으로 볼 수 있음).
+
+        Args:
+            gh: 실행 중인 경로의 목표 핸들.
+            dt: 확인 주기(초).
+            mid: 마커 번호.
+            face: 벽 쪽 맵 방향(rad). 모르면 None.
+
+        Returns:
+            '' = dock 을 보내도 됨, 'OK' = 서기 직전에 도킹이 끝나 있었음,
+            'STOPPED', 'MARKER_DOCK_FAILED'.
+        """
+        self.get_logger().warn(
+            f'{self.rid}: 마커 도킹 중 {self._md_lost()}: 서서 기다림'
+            f'(단계 {self.md_phase or "시작 전"})')
+        if not self._md_hold(gh, dt, dock=True):
+            return 'STOPPED'
+        # 마지막 stop 뒤 도킹 프로그램이 내는 0 속도(0.7초)와 옛 상태
+        # (0.5초마다 재발행)가 지나간 다음의 상태로 정말 섰는지 확인
+        self.md_pub.publish(String(data='stop'))
+        self.md_state = ''
+        time.sleep(1.0)
+        if self.md_state.startswith('DONE') and self.md_phase:
+            return 'OK'
+        near = ('SETTLE', 'FLIP') if mid == self.md_id else (
+            'SETTLE', 'FLIP', 'FINAL')
+        if (face is None or self.md_phase in near
+                or not self.md_state.startswith(MD_REST)):
+            self.md_cut = True
+            self.get_logger().error(
+                f'{self.rid}: 마커 도킹을 이어 가지 않음(단계 '
+                f'{self.md_phase}, 상태 {self.md_state!r})')
+            return 'MARKER_DOCK_FAILED'
+        why = self._md_turn(gh, face, dt)
+        if why and why != 'STOPPED':
+            self.get_logger().error(
+                f'{self.rid}: 이어 가기 전에 벽 쪽으로 돌지 못함({why})')
+            return 'MARKER_DOCK_FAILED'
+        return why
+
     def _md_turn(self, gh, face, dt) -> str:
         """제자리에서 맵 방향 face(rad)로 돌린다. '' = 완료, 'STOPPED' = 비상정지·취소, 그 밖은 실패 사유."""
-        t0 = time.time()
+        t0 = time.monotonic()
         self.nav_state = 'DOCKING'
         while rclpy.ok():
+            self.loop_t = time.monotonic()  # [수정 2026-12-17] T-134
             if self.estop or gh is not self.cur or gh.is_cancel_requested or gh is self.void:
                 self._stop()
                 return 'STOPPED'
+            # [수정 2026-12-17] 작업 지시 69(C-01): 끊기면 서서 기다렸다
+            # 이어서 돎. 기다린 시간은 제한 시간에 넣지 않음
+            if self._md_lost():
+                held = time.monotonic()
+                if not self._md_hold(gh, dt, dock=False):
+                    self._stop()
+                    return 'STOPPED'
+                t0 += time.monotonic() - held
             if not self._rotate(wrap(face - self.yaw), math.radians(3.0), dt, 0.3):
                 self._stop()
                 time.sleep(0.5)                                   # 완전히 멈추고 마커 도킹 시작
                 return ''
-            if time.time() - t0 > self.md_turn_timeout:
+            if time.monotonic() - t0 > self.md_turn_timeout:
                 self._stop()
                 return 'TURN_TIMEOUT'
             time.sleep(dt)
         return 'STOPPED'
 
-    def _marker_dock(self, gh, dt, mid=None) -> str:
+    # [수정 2026-12-17] 작업 지시 69(C-01): face(벽 쪽 맵 방향) 추가
+    def _marker_dock(self, gh, dt, mid=None, face=None) -> str:
         """사용자 마커 도킹 프로그램에 dock 을 시키고 끝날 때까지 기다린다.
+
+        관제 신호나 위치를 잃으면 stop 을 보내고 서서 기다린다. 돌아오면
+        face 쪽으로 돌린 뒤 dock 을 다시 보낸다(_md_resume).
 
         Returns:
             'OK'(DONE), 'STOPPED'(비상정지·취소·선점으로 멈춤), 'MARKER_DOCK_FAILED'(FAIL), 'MARKER_DOCK_TIMEOUT'.
@@ -1680,12 +2411,15 @@ class MobileController(Node):
         self.nav_state = 'DOCKING'
         self.md_state = ''
         time.sleep(0.7)                    # 예전 상태 메시지(0.5초 주기 재발행)가 지나가게 한 뒤 비움
-        self.md_state = ''
+        self.md_state = self.md_phase = ''
+        self.md_cut = False
         mid = self.md_id if mid is None else mid
         self.md_pub.publish(String(data=f'dock {mid}'))
-        t0, seen_search = time.time(), False
+        t0, seen_search = time.monotonic(), False
+        sent, old = time.monotonic(), None  # dock 을 보낸 때, 그때의 옛 상태
         self.get_logger().info(f'{self.rid}: marker dock started (dock {mid})')
         while rclpy.ok():
+            self.loop_t = time.monotonic()  # [수정 2026-12-17] T-134
             if self.estop or gh is not self.cur or gh.is_cancel_requested or gh is self.void:
                 self.md_pub.publish(String(data='stop'))
                 self.get_logger().warn(f'{self.rid}: marker dock stopped (estop/cancel/preempt)')
@@ -1694,13 +2428,33 @@ class MobileController(Node):
             st = self.md_state
             if st.startswith('SEARCH'):
                 seen_search = True
-            if st.startswith('FAIL') and (seen_search or time.time() - t0 > 2.0):
+            if st.startswith('FAIL') and (
+                    seen_search
+                    or (st != old and time.monotonic() - sent > 2.0)):
                 self.get_logger().error(f'{self.rid}: marker dock failed: {st}')
                 return 'MARKER_DOCK_FAILED'
             if st.startswith('DONE') and seen_search:
                 self.get_logger().info(f'{self.rid}: marker dock done: {st}')
                 return 'OK'
-            if time.time() - t0 > self.md_timeout:
+            # [수정 2026-12-17] 작업 지시 69(C-01): 끊기면 세우고 기다렸다
+            # dock 을 다시 보냄. 멈춰 있던 시간은 제한 시간에 넣지 않음
+            if self._md_lost():
+                held = time.monotonic()
+                why = self._md_resume(gh, dt, mid, face)
+                if why == 'STOPPED':
+                    continue  # 반복 처음의 확인이 stop 을 보내고 끝냄
+                if why:
+                    return why
+                # 옛 FAIL(사용자가 정지시킴)을 새 도킹의 결과로 읽지 않음
+                old, seen_search, self.md_phase = self.md_state, False, ''
+                self.md_pub.publish(String(data=f'dock {mid}'))
+                sent = time.monotonic()
+                t0 += sent - held
+                self.get_logger().info(
+                    f'{self.rid}: 마커 도킹 이어 감(dock {mid}, '
+                    f'{sent - held:.1f}초 멈춤)')
+                continue
+            if time.monotonic() - t0 > self.md_timeout:
                 self.md_pub.publish(String(data='stop'))
                 self.get_logger().error(f'{self.rid}: marker dock timeout ({self.md_timeout:.0f} s)')
                 time.sleep(0.5)
@@ -1755,8 +2509,8 @@ class MobileController(Node):
                 k['still_t'] = None
                 return False
             if k.get('still_t') is None:          # 멈춘 뒤 위치 추정이 따라오게
-                k['still_t'] = time.time()
-            if time.time() - k['still_t'] < 0.5:
+                k['still_t'] = time.monotonic()
+            if time.monotonic() - k['still_t'] < 0.5:
                 return False
             k.update(stage='start', aligned=True, still_t=None, creep_t=None)
             return False
@@ -1810,7 +2564,7 @@ class MobileController(Node):
                 dist, stop_d = self.front, self.front_stop
             if k['state'] == 'ACTIVE' and (
                     front is False or front is None
-                    and time.time() - since > 1.0):
+                    and time.monotonic() - since > 1.0):
                 if k['handle'] is not None:
                     k['handle'].cancel_goal_async()
                 self.pub_cmd.publish(Twist())
@@ -1876,17 +2630,18 @@ class MobileController(Node):
         # and robot heading both in the odometry frame), otherwise from the localisation.
         self.nav_state = 'DOCKING'
         err = wrap(d['yaw'] - self.yaw)
-        if d['kind'] == 'marker' and self.det is not None and time.time() - self.det[1] < 1.0:
+        if (d['kind'] == 'marker' and self.det is not None
+                and time.monotonic() - self.det[1] < 1.0):
             err = wrap(self.det[0] - self.odom[2])
         # [수정 2026-11-20] trim 시간 제한: 넘으면 세우고 남은 오차를 남긴 뒤
         # 도킹 완료로 처리(허용 오차는 그대로)
         if k.get('trim_t') is None:
-            k['trim_t'] = time.time()
+            k['trim_t'] = time.monotonic()
         # [수정 2026-11-20] T-46: 앞 라이다로 멈춘 도킹은 회전하지 않음
         if k.get('front_stop'):
             self.pub_cmd.publish(Twist())
         elif self.trim_timeout > 0 and \
-                time.time() - k['trim_t'] > self.trim_timeout:
+                time.monotonic() - k['trim_t'] > self.trim_timeout:
             self.pub_cmd.publish(Twist())
             self.get_logger().warn(
                 f'{self.rid}: heading trim at {d["name"]} did not get within '
@@ -1900,8 +2655,8 @@ class MobileController(Node):
             # stand still for a moment and check again (coasting, a fresh
             # marker reading taken at rest)
             if k.get('still_t') is None:
-                k['still_t'] = time.time()
-            if time.time() - k['still_t'] < 0.5:
+                k['still_t'] = time.monotonic()
+            if time.monotonic() - k['still_t'] < 0.5:
                 return False
         note = ''  # 도착 로그 덧붙임
         if d['kind'] == 'marker':
@@ -1909,10 +2664,11 @@ class MobileController(Node):
                     f', marker puts the dock {(self.det[2] - d["x"]) * 1000:+.0f} / {(self.det[3] - d["y"]) * 1000:+.0f} mm '
                     f'(x / y) from its map position')
         # [수정 2026-11-20] T-46: 앞 라이다 거리도 남김(front_stop_dist 조정용)
-        if self.front is not None and time.time() - self.front_t < 1.0:
+        if self.front is not None and time.monotonic() - self.front_t < 1.0:
             note += f', front lidar {self.front * 1000:.0f} mm'
         # [수정 2026-11-26] 후진 도킹: 뒤 라이다 거리(rear_stop_dist 조정용)
-        if back and self.rear is not None and time.time() - self.rear_t < 1.0:
+        if (back and self.rear is not None
+                and time.monotonic() - self.rear_t < 1.0):
             note += f', rear lidar {self.rear * 1000:.0f} mm, backwards'
         self.get_logger().info(f'{self.rid}: docked at {d["name"]} ({self.x:.3f}, {self.y:.3f}, '
                                f'{math.degrees(self.yaw):.1f} deg): {along * 1000:+.0f} mm short, {lat * 1000:+.0f} mm '
@@ -1932,7 +2688,7 @@ class MobileController(Node):
         # 목표점까지 로봇 진행 방향 성분(m, 음수면 지나침)
         f = (tx - self.x) * math.cos(self.yaw) + (ty - self.y) * math.sin(self.yaw)
         if k.get('creep_t') is None:
-            k['creep_t'] = time.time()
+            k['creep_t'] = time.monotonic()
         # [수정 2026-11-20] T-46: 앞으로 기어갈 때 앞이 막혔거나 새 스캔이
         # 없으면 더 가지 않음(도크 노드 바로 앞은 벽이 가까움)
         if f > 0 and self.drive == 'nav2' and \
@@ -1943,7 +2699,7 @@ class MobileController(Node):
                 self._rear_clear() is not True:
             f = 0.0
         # 3 mm~3 cm 남았고 4초 안이면 0.02 m/s 로 앞뒤 이동
-        if 0.003 < abs(f) <= 0.03 and time.time() - k['creep_t'] < 4.0:
+        if 0.003 < abs(f) <= 0.03 and time.monotonic() - k['creep_t'] < 4.0:
             self.nav_state = 'DOCKING'
             cmd = Twist()
             cmd.linear.x = math.copysign(0.02, f)
@@ -2016,7 +2772,7 @@ class MobileController(Node):
         n = self.n2
         # Progress watch per target node (not per plan version: the Task Manager may re-send the same segment under
         # a new version every few seconds, which used to reset the failure count so the fallback never triggered).
-        fk, now = (round(tx, 3), round(ty, 3)), time.time()
+        fk, now = (round(tx, 3), round(ty, 3)), time.monotonic()
         if n.get('try_fk') != fk or math.hypot(self.x - n['try_pos'][0], self.y - n['try_pos'][1]) > 0.02:
             if n.get('try_fk') != fk and n.get('direct') != fk:
                 n['direct'] = None
@@ -2068,7 +2824,7 @@ class MobileController(Node):
                 self.nav_state = 'WAIT_NAV2'
                 return False
             # 실패 직후 1초는 다시 보내지 않음
-            if n['state'] == 'FAILED' and time.time() - n['t_fail'] < 1.0:
+            if n['state'] == 'FAILED' and time.monotonic() - n['t_fail'] < 1.0:
                 return False
             # [수정 2026-11-17] UR-03: 이 구간에 쓸 제어기를 먼저 알림. 바뀌었을
             # 때는 한 주기 뒤에 목표를 보내 선택이 먼저 도착하게 함
@@ -2119,7 +2875,7 @@ class MobileController(Node):
                 gh.cancel_goal_async()
             return
         if not gh.accepted:
-            n.update(state='FAILED', t_fail=time.time())
+            n.update(state='FAILED', t_fail=time.monotonic())
             return
         n['handle'] = gh
         gh.get_result_async().add_done_callback(lambda f, key=key: self._nav2_result(f, key))
@@ -2133,7 +2889,7 @@ class MobileController(Node):
             n['state'] = 'SUCCEEDED'
         else:
             fails = n['fails'] + 1 if n.get('fail_key') in (None, n.get('goal_fk')) else 1
-            n.update(state='FAILED', t_fail=time.time(), fails=fails)
+            n.update(state='FAILED', t_fail=time.monotonic(), fails=fails)
 
     def _nav2_cancel(self):
         """회전·직접 주행을 세우고 진행 중인 Nav2 목표를 취소한다."""
@@ -2218,9 +2974,9 @@ class MobileController(Node):
             return fail('ARM_OFFLINE')
         sent = self.arm_cli.send_goal_async(gh.request,
                                             feedback_callback=feedback)
-        t0 = time.time()
+        t0 = time.monotonic()
         while not sent.done():
-            if time.time() - t0 > self.arm_wait:
+            if time.monotonic() - t0 > self.arm_wait:
                 return fail('ARM_OFFLINE')     # 보낸 목표에 답이 없음
             time.sleep(ARM_POLL_SEC)
         child = sent.result()
@@ -2233,7 +2989,7 @@ class MobileController(Node):
             if not stop and (gh.is_cancel_requested or self.estop):
                 stop = 'CANCELED' if gh.is_cancel_requested else 'E_STOP'
                 child.cancel_goal_async()
-                t_stop = time.time()
+                t_stop = time.monotonic()
                 self.get_logger().warn(
                     f'{self.rid}: arm job {gh.request.job}: {stop}, '
                     'canceling the arm goal')
@@ -2241,10 +2997,10 @@ class MobileController(Node):
             if self.arm_cli.server_is_ready():
                 lost = None
             elif lost is None:
-                lost = time.time()
-            if lost is not None and time.time() - lost > self.arm_wait:
+                lost = time.monotonic()
+            if lost is not None and time.monotonic() - lost > self.arm_wait:
                 return fail(stop or 'ARM_OFFLINE')   # 작업 중 구동부가 사라짐
-            if stop and time.time() - t_stop > ARM_CANCEL_WAIT_SEC:
+            if stop and time.monotonic() - t_stop > ARM_CANCEL_WAIT_SEC:
                 self.get_logger().error(
                     f'{self.rid}: the arm did not confirm the cancel in '
                     f'{ARM_CANCEL_WAIT_SEC:.0f} s')
@@ -2295,9 +3051,9 @@ class MobileController(Node):
             # 보낸 뒤로는 팔이 움직일 수 있음
             self.arm_posture = 'UNKNOWN'
             sent = self.arm_cli.send_goal_async(goal)
-            t0 = time.time()
+            t0 = time.monotonic()
             while not sent.done():
-                if time.time() - t0 > self.arm_wait:
+                if time.monotonic() - t0 > self.arm_wait:
                     return 'ARM_OFFLINE'
                 time.sleep(ARM_POLL_SEC)
             child = sent.result()
@@ -2308,15 +3064,15 @@ class MobileController(Node):
             while not done.done():
                 if t_stop is None and stop_if():
                     child.cancel_goal_async()
-                    t_stop = time.time()
+                    t_stop = time.monotonic()
                 if (t_stop is not None
-                        and time.time() - t_stop > ARM_CANCEL_WAIT_SEC):
+                        and time.monotonic() - t_stop > ARM_CANCEL_WAIT_SEC):
                     return 'STOPPED'
                 if self.arm_cli.server_is_ready():
                     lost = None
                 elif lost is None:
-                    lost = time.time()
-                if lost is not None and time.time() - lost > self.arm_wait:
+                    lost = time.monotonic()
+                if lost is not None and time.monotonic() - lost > self.arm_wait:
                     return 'ARM_OFFLINE'
                 time.sleep(ARM_POLL_SEC)
             if t_stop is not None:
@@ -2358,6 +3114,10 @@ class MobileController(Node):
         실측 지도에서 위치를 모르면 자동 위치 추정 상태만 보낸다. 상태는
         충전 > 팔 작업 > 주행 상태 순, 오류는 비상 정지 > 통신 > 센서 > 주행.
         """
+        self._fms_log_lost()  # [수정 2026-12-17] 작업 지시 69(R09-15)
+        # [수정 2026-12-17] 작업 지시 82(T-140)
+        if self.guard is not None:
+            self._hit_step()
         if self.measured_map and not self.have_truth:
             # [수정 2026-11-20] T-49: 자동 위치 추정 중·실패도 보고(위치 없이)
             st = self.locz.tick_state() if self.locz is not None else ''
@@ -2383,6 +3143,11 @@ class MobileController(Node):
         error = ''
         if self.estop:
             state, error = 'E_STOP', 'EMERGENCY_STOP'
+            # [수정 2026-12-17] 작업 지시 82(T-140): 충돌로 스스로 섰으면
+            # 풀릴 때까지 충돌 값을 계속 알림(관제가 늦게 이어져도 등록됨)
+            guard = self.guard
+            if guard is not None and guard.locked and guard.hit.done:
+                state = guard.hit.text()
         elif self.nav_state == 'WAIT_FMS':
             error = 'COMMUNICATION_ERROR'
         # [수정 2026-11-17] D4: 위치 추정이 끊김(굳은 위치를 보고 중)

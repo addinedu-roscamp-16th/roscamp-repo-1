@@ -53,7 +53,7 @@ class _Robot:
 
     def refresh(self):
         self.c.last_scan = _scan(self.c.odom[0], self.fw, self.rw)
-        self.c.last_scan_t = time.time()
+        self.c.last_scan_t = time.monotonic()
 
     def publish(self, m):
         self.msgs.append(m)
@@ -140,6 +140,6 @@ def test_reverse_segment_backs_off_forwards():
 def test_no_scan_skips():
     """새 스캔이 없으면 물러나지 않음."""
     c, gh, _ = _ctrl(front_wall=0.09)
-    c.last_scan_t = time.time() - 5.0
+    c.last_scan_t = time.monotonic() - 5.0
     assert c._blocked_backoff(False, gh) == 'no_scan'
     assert c.pub_cmd.msgs == []

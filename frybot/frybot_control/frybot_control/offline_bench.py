@@ -31,7 +31,9 @@
                                  의도된 대기 20초 0
                                  [수정 2026-11-18] W11 추가,
                                  같은 목적지 계획 실패가 20초 넘게 이어진
-                                 경우 0, 최소 간격 0.155 m)
+                                 경우 0, 최소 간격 0.155 m,
+                                 [수정 2026-12-17] 작업 지시 70:
+                                 지도별 값 layout.safe_dist, v07 은 0.20)
                                  [수정 2026-11-18] W4: PLAN_FAIL 연속
                                  3회 기준을 20초 기준으로 바꿈
     --only-seed N                씨앗 하나만 실행(문제 실행을 다시 볼 때)
@@ -51,6 +53,8 @@ import random
 import statistics as st
 
 from .layout import robot_ids
+from .layout import safe_dist
+from .map_catalog import active_map_id
 from .mock_fleet import MEASURED_OVERHEAD
 from .mock_fleet import MEASURED_SPEED
 from .mock_fleet import MockFleet
@@ -84,7 +88,8 @@ MOVES_PER_ROBOT = 8  # 로봇마다 보낼 이동 명령 수
 MOVE_RETRIES = 60
 # [수정 2026-11-18] W3: --check 통과 기준
 # (작업 지시서 0장 중 모의로 볼 수 있는 것)
-CHECK_MIN_SEP = 0.155  # 최소 간격 기준(m), layout.SAFE_DIST 와 같은 값
+# [수정 2026-12-17] 작업 지시 70: CHECK_MIN_SEP(0.155) 삭제.
+# layout.safe_dist(지도별)를 바로 씀
 # [수정 2026-11-18] W4: PLAN_FAIL 연속 3회 기준(CHECK_FAIL_RUN)을 지우고
 # 같은 목적지 계획 실패 20초 넘는 묶음 0건 기준으로 바꿈(mock_fleet 참고)
 
@@ -517,7 +522,9 @@ def _moves_plan(graph, rids: list[str], seed: int, per_robot: int) -> dict:
     rng = random.Random(seed * 7919 + 1)
     # 이름에 '_' 가 없는 노드만 목적지 후보(D1_IN·D1_STOP 같은 보조
     # 노드 제외)
-    major = sorted(n for n in graph.nodes if '_' not in n)
+    # [수정 2026-12-17] 작업 지시 72: 조리대 대기 자리도 뺌(이동 명령으로 못 감)
+    skip = set((graph.queue or {}).get('spots', ()))
+    major = sorted(n for n in graph.nodes if '_' not in n and n not in skip)
     plan = {}
     for rid in rids:
         last, dests = graph.home_of(rid), []
@@ -795,7 +802,7 @@ def _passes(rows: list[dict]) -> tuple[bool, str]:
     # [수정 2026-11-18] W4: 같은 목적지 계획 실패가 20초 넘게 이어진 경우
     if sum(r['plan_fail_long'] for r in rows):
         why.append(f"계획 실패 20초 {sum(r['plan_fail_long'] for r in rows)}")
-    if min(r['min_sep'] for r in rows) < CHECK_MIN_SEP - 1e-6:
+    if min(r['min_sep'] for r in rows) < safe_dist(active_map_id()) - 1e-6:
         why.append(f"최소 간격 {min(r['min_sep'] for r in rows):.3f}")
     return not why, ', '.join(why)
 

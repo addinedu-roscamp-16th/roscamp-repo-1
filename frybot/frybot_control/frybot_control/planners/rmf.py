@@ -53,11 +53,15 @@ class RmfServer:
 
     Args:
         graph: 로드맵(layout.Graph).
-        safe_dist: 두 로봇 중심 사이 최소 거리(m). 반씩 나눠
+        safe_dist: 두 로봇 중심 사이 최소 거리(m). None 이면 지도별 값
+            (graph.safe_dist). 반씩 나눠
             footprint·vicinity 반지름으로 보냄.
     """
 
-    def __init__(self, graph, safe_dist=0.155):
+    # [수정 2026-12-17] 작업 지시 70: 기본 0.155 -> 지도별 값
+    def __init__(self, graph, safe_dist=None):
+        if safe_dist is None:
+            safe_dist = graph.safe_dist
         self.proc = subprocess.Popen([SERVER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         self.graph = graph
         self.ids = sorted(graph.nodes)  # 번호 -> 노드 이름
