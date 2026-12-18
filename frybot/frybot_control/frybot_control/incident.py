@@ -26,6 +26,14 @@ _RETRY_SEC = 2.0   # 구역 안에 선 로봇을 다시 내보내 보는 간격(
 _BAD_FILE = '사고 기록 파일을 읽지 못해 모든 로봇을 잠금'
 
 
+# [수정 2026-12-17] 작업 지시 85 후속: 로봇이 보낸 이유 이름 -> 화면 문구
+# (frybot_mobile/collision.py 의 REASONS 와 같은 이름)
+_REASONS = {'turn': '스스로 돌던 중이라 회전은 근거 아님',
+            'still': '회전이 거의 없음',
+            'wall': '가까운 것은 지도 벽뿐',
+            'none': '라이다에 물체 없음'}
+
+
 # [수정 2026-12-17] 작업 지시 82(T-140): 신규
 def _side(text: str) -> str:
     """부딪힌 쪽의 도(앞 0, 왼쪽 90)를 말로 바꾼다."""
@@ -375,11 +383,22 @@ class IncidentManager:
             text: COLLISION 또는 COLLISION_CHECK 로 시작하는 상태
                 (frybot_mobile/collision.py).
         """
+        # [수정 2026-12-17] 작업 지시 85 후속: 여섯째 칸의 이유로 문구를
+        # 만듦(전: 확인 필요면 늘 "라이다에 물체 없음", 넘어져도 충격으로만
+        # 보임). 이유 칸이 없는 예전 로봇은 전과 같은 문구
         name, _, rest = text.partition(':')
-        key, size, side, near = (rest.split(':') + [''] * 4)[:4]
-        detail = f'충격 {size} m/s², {_side(side)}'
-        detail += f', 물체 {near} cm' if name == 'COLLISION' \
-            else ', 라이다에 물체 없음'
+        key, size, side, near, why = (rest.split(':') + [''] * 5)[:5]
+        codes = [c for c in why.split('+') if c]
+        if 'tip' in codes:
+            detail = f'넘어짐({_side(side)}), 충격 {size} m/s²'
+        else:
+            detail = f'충격 {size} m/s², {_side(side)}'
+            if near not in ('', '-'):
+                detail += f', 물체 {near} cm'
+            if name != 'COLLISION' and not codes:
+                codes = ['none']
+            detail += ''.join(f', {_REASONS[c]}' for c in codes
+                              if c in _REASONS)
         row = self.items.get(r.id)
         if row is not None:
             if row['hit'] != key:    # 버튼을 먼저 눌렀거나 사고 중 또 충돌

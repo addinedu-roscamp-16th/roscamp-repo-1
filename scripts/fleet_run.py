@@ -41,6 +41,7 @@ from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 import robot_side as rs
 from sensor_msgs.msg import LaserScan
+from std_msgs.msg import Bool  # [수정 2026-12-18] 작업 지시 89: drive_ok
 from std_msgs.msg import String
 
 from frybot_control.layout import Graph
@@ -56,6 +57,97 @@ TIMELINE = ('t', 'time', 'robot', 'x', 'y', 'yaw', 'state', 'task', 'type',
             'table', 'node', 'battery', 'online', 'activity', 'cpu', 'temp',
             'throttled', 'mem', 'wifi', 'wifi_changes', 'hub_age', 'ping',
             'status_gap', 'status_hz')
+# [수정 2026-12-18] 작업 지시 89: 차례 기동·출발 전 통신 안정 확인의 기본값.
+# 설정 파일의 bringup: 에 적은 것만 바꿈(bringup_config)
+BRINGUP = dict(
+    stagger=True,       # 로봇 프로그램을 한 대씩 띄움(false: 예전처럼 동시)
+    stagger_wait=60.0,  # 앞 로봇 준비를 기다리는 상한(초)
+    stable_sec=30.0,    # go 전에 통신이 이어서 안정해야 하는 시간(초)
+    stable_gap=0.5,     # 상태 보고·drive_ok 가 이보다 오래 끊기면 다시 셈(초)
+    stable_limit=180.0)  # 이 안에 통과 못 하면 go 를 묻지 않고 끝냄(초)
+ONLINE_WAIT = 240.0  # 로봇 연결 대기(초, 동시 기동 기준)
+
+
+def bringup_config(config: dict) -> dict:
+    """설정의 bringup: 을 기본값 위에 얹는다."""
+    out = dict(BRINGUP)
+    out.update(config.get('bringup') or {})
+    return out
+
+
+def online_wait(b: dict, robots: int) -> float:
+    """로봇 연결을 기다릴 시간(초).
+
+    차례 기동이면 마지막 로봇이 앞 로봇들을 기다린 만큼(많아야
+    (대수-1) x stagger_wait) 늦게 시작하므로 그만큼 늘린다.
+    """
+    if not b['stagger'] or robots < 2:
+        return ONLINE_WAIT
+    return ONLINE_WAIT + (robots - 1) * float(b['stagger_wait'])
+
+
+class Steady:
+    """세 대의 통신이 이어서 stable_sec 초 안정한지 센다(시뮬·실기기 공통).
+
+    한 대라도 아래 중 하나면 그때부터 다시 센다.
+    - 관제가 받은 상태 보고가 stable_gap 초 넘게 끊김
+    - 관제가 그 로봇의 ROBOT_OFFLINE 을 냄
+    - 로봇의 drive_ok 가 stable_gap 초 넘게 안 오거나 false 를 냄. 로봇은
+      관제 생존 신호를 놓치면(또는 정지면) false 를 낸다(mobile_controller).
+      서 있을 때는 상태 보고에 생존 신호 끊김이 드러나지 않아 이것으로 봄.
+    """
+
+    def __init__(self, robots: list[str], b: dict, now: float) -> None:
+        """기준과 시작 시각을 받는다."""
+        self.robots, self.b = list(robots), b
+        self.start = self.since = now
+        self.resets = 0  # 안정하다가 끊긴 횟수(끊긴 동안은 한 번으로 셈)
+        self.bad = False
+        self.why = ''
+        self.seen: dict[str, tuple] = {}
+
+    def step(self, now: float, look: dict) -> str:
+        """지금 값을 보고 다시 셀 이유를 돌려준다(없으면 '').
+
+        Args:
+            now: 단조 시각(초).
+            look: 로봇 -> dict(last=마지막 상태 보고 시각 또는 None,
+                offline=ROBOT_OFFLINE 수, ok=마지막 drive_ok 값 또는 None,
+                ok_t=받은 시각 또는 None, ok_false=false 받은 수).
+        """
+        gap, why = float(self.b['stable_gap']), []
+        for rid in self.robots:
+            v = look[rid]
+            old = self.seen.get(rid, (v['offline'], v['ok_false']))
+            self.seen[rid] = (v['offline'], v['ok_false'])
+            if v['last'] is None or now - v['last'] > gap:
+                late = '-' if v['last'] is None else f"{now - v['last']:.1f}"
+                why.append(f'{rid} 상태 보고 {late}초 끊김')
+            if v['offline'] > old[0]:
+                why.append(f'{rid} ROBOT_OFFLINE')
+            if v['ok_t'] is None or now - v['ok_t'] > gap:
+                late = '-' if v['ok_t'] is None else f"{now - v['ok_t']:.1f}"
+                why.append(f'{rid} drive_ok {late}초 안 옴')
+            elif v['ok'] is False or v['ok_false'] > old[1]:
+                why.append(f'{rid} drive_ok false(로봇이 관제 생존 신호를 '
+                           '놓침 또는 정지)')
+        if why:
+            self.since, self.why = now, '; '.join(why)
+            self.resets += not self.bad
+        self.bad = bool(why)
+        return '; '.join(why)
+
+    def held(self, now: float) -> float:
+        """이어서 안정한 시간(초)."""
+        return now - self.since
+
+    def passed(self, now: float) -> bool:
+        """stable_sec 초를 채웠는지."""
+        return self.held(now) >= float(self.b['stable_sec'])
+
+    def expired(self, now: float) -> bool:
+        """상한이 지났는지."""
+        return now - self.start >= float(self.b['stable_limit'])
 
 
 class Comm:
@@ -151,6 +243,14 @@ class Watcher(Node):
                 lambda m, r=r: self._dock(r, m.data), 10)
         self.dock_cmd = {r: self.create_publisher(
             String, f'/{r}/dock/cmd', 10) for r in robots} if probes else {}
+        # [수정 2026-12-18] 작업 지시 89: 출발 전 통신 안정 확인용.
+        # 로봇 -> (마지막 값, 받은 단조 시각), false 받은 수
+        self.drive_ok: dict[str, tuple] = dict.fromkeys(robots, (None, None))
+        self.drive_false = collections.Counter()
+        for r in robots:
+            self.create_subscription(
+                Bool, f'/{r}/drive_ok',
+                lambda m, r=r: self._drive_ok(r, m.data), 10)
         self.cli_task = self.create_client(SubmitTask, '/fms/submit_task')
         self.cli_cmd = self.create_client(FleetCommand, '/fms/command')
 
@@ -209,6 +309,22 @@ class Watcher(Node):
                 if m.plan_version == sent[0]:
                     self._latency(rid, '경로', now - sent[1])
                 del self._routed[rid]
+
+    # [수정 2026-12-18] 작업 지시 89: 신규
+    def _drive_ok(self, rid: str, ok: bool) -> None:
+        with self.lock:
+            self.drive_ok[rid] = (ok, time.monotonic())
+            if not ok:
+                self.drive_false[rid] += 1
+
+    def steady_look(self) -> dict:
+        """Steady.step 에 줄 로봇별 값."""
+        with self.lock:
+            return {r: dict(last=self.comm[r].last,
+                            offline=self.offline[r],
+                            ok=self.drive_ok[r][0], ok_t=self.drive_ok[r][1],
+                            ok_false=self.drive_false[r])
+                    for r in self.robots}
 
     def _latency(self, rid: str, kind: str, sec: float) -> None:
         self.w_lat.writerow([f'{self.now():.2f}', rid, kind,
@@ -627,7 +743,17 @@ def real_launch(config: dict, robots: list[str], registry: str,
             'planner:=ccbs', 'serving_robots:=all',
             'guest_track_required:=false', 'guest_follow_check:=false',
             'ceiling_camera:=false', 'cooking:=false', 'store:=false',
-            'imu:=true', 'voice:=true', 'rviz:=false', f'run_id:={run_id}']
+            'imu:=true', 'voice:=true', 'rviz:=false', f'run_id:={run_id}',
+            # [수정 2026-12-18] 작업 지시 89: 로봇 프로그램 차례 기동
+            *_stagger_words(config)]
+
+
+# [수정 2026-12-18] 작업 지시 89: 신규
+def _stagger_words(config: dict) -> list[str]:
+    """real.launch.py 의 차례 기동 인자."""
+    b = bringup_config(config)
+    return [f"bringup_stagger:={'true' if b['stagger'] else 'false'}",
+            f"bringup_wait_sec:={float(b['stagger_wait']):g}"]
 
 
 def sim_launch(config: dict, run_dir: pathlib.Path) -> list[str]:
@@ -637,7 +763,11 @@ def sim_launch(config: dict, run_dir: pathlib.Path) -> list[str]:
     return ['frybot_bringup', 'sim.launch.py', f"map_id:={config['map_id']}",
             f"robots:={len(config['robots'])}", 'planner:=ccbs',
             'store:=false', 'voice:=false', 'rviz:=false', 'auto_home:=false',
-            f'run_id:={where}']
+            f'run_id:={where}'] + (
+        # [수정 2026-12-18] 작업 지시 89: --domain 으로 격리했으면 그 도메인
+        # 그대로(sim.launch 의 net:=sim 은 도메인 74·SUBNET 으로 바꿈)
+        ['net:=local'] if os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE')
+        == 'LOCALHOST' else [])
 
 
 class Session:
@@ -688,6 +818,8 @@ class Session:
             spin = threading.Thread(target=executor.spin, daemon=True)
             spin.start()
             self._start_fleet()
+            # [수정 2026-12-18] 작업 지시 89: go 를 묻기 전 통신 안정 확인
+            self._steady()
             if self._go():
                 drive(self.watch, plan, overlap, self.sides, self.recorder,
                       self.interrupted)
@@ -700,7 +832,9 @@ class Session:
                 result = save(self.watch, plan, overlap,
                               # [수정 2026-12-17] 작업 지시 73: map_id
                               dict(stage=self.a.stage, left=self.off,
-                                   map_id=self.config['map_id']))
+                                   map_id=self.config['map_id'],
+                                   # [수정 2026-12-18] 작업 지시 89
+                                   steady=self.steady))
                 self.executor.shutdown()
                 spin.join(3.0)
                 rclpy.try_shutdown()
@@ -793,14 +927,14 @@ class Session:
         (self.run_dir / 'launch_cmd.txt').write_text(
             'ros2 launch ' + ' '.join(words) + '\n')
         self.proc = launch(words, self.run_dir / 'launch.log')
-        self._wait('로봇이 연결되지 않음', self._online, 240.0)
+        # [수정 2026-12-18] 작업 지시 89: 차례 기동이면 마지막 로봇이 늦게
+        # 시작하는 만큼 연결 대기를 늘림(240초 + (대수-1) x 한 대 상한)
+        b = bringup_config(self.config)
+        wait = online_wait(b, len(self.robots)) if self.real else ONLINE_WAIT
+        self._wait('로봇이 연결되지 않음', self._online, wait)
         if self.sides:
             self.step('도킹 프로그램')
-            for side in self.sides.values():
-                side.start('dock')
-            self._wait('/<로봇>/dock/cmd 를 듣는 쪽이 하나가 아님',
-                       lambda r: w.count_subscribers(f'/{r}/dock/cmd') == 1,
-                       30.0)
+            self._start_docks()
             time.sleep(3.0)  # 늦게 보이는 두 번째가 없는지 한 번 더
             self._wait('/<로봇>/dock/cmd 를 듣는 쪽이 하나가 아님',
                        lambda r: w.count_subscribers(f'/{r}/dock/cmd') == 1,
@@ -813,6 +947,92 @@ class Session:
                 break
         if bad:
             raise RuntimeError('자세가 맞지 않음: ' + '; '.join(bad))
+
+    # [수정 2026-12-18] 작업 지시 89: 신규. 세 대를 한꺼번에 켜면 새 끝점이
+    # 몰려 탐색이 폭주함(86) -> 한 대 켜고 그 로봇의 dock/cmd 를 듣는 쪽이
+    # 하나가 된 것을 본 뒤 다음 로봇
+    def _start_docks(self) -> None:
+        """도킹 프로그램을 한 대씩 켠다.
+
+        Raises:
+            RuntimeError: 30초 안에 듣는 쪽이 하나가 되지 않음.
+        """
+        w = self.watch
+        for rid, side in self.sides.items():
+            t0 = time.monotonic()
+            side.start('dock')
+            ok = rs.wait_until(
+                lambda rid=rid: self._check_stop() or w.count_subscribers(
+                    f'/{rid}/dock/cmd') == 1, 30.0)
+            if not ok:
+                raise RuntimeError('/<로봇>/dock/cmd 를 듣는 쪽이 하나가 '
+                                   f'아님: [{rid!r}]')
+            print(f'  {rid} 도킹 프로그램 켬 ({time.strftime("%H:%M:%S")}, '
+                  f'{time.monotonic() - t0:.1f}초)', flush=True)
+
+    def _check_stop(self) -> bool:
+        """멈춤 요청·런치 종료면 예외(기다리는 중에 부름)."""
+        if self.interrupted.is_set():
+            raise RuntimeError('사용자가 멈춤(Ctrl-C)')
+        if self.proc and self.proc.poll() is not None:
+            raise RuntimeError('런치가 끝남: launch.log 를 볼 것')
+        return False
+
+    # [수정 2026-12-18] 작업 지시 89: 신규. go 를 묻기 전에 통신 안정 확인
+    def _steady(self) -> None:
+        """세 대 통신이 이어서 stable_sec 초 안정할 때까지 기다린다.
+
+        0.1초마다 보고, 1초마다 기록(timeline)을 남기며, 5초마다와 다시
+        셀 때 진행을 보여 준다. 출발 전 이상(온도 등)이면 바로 멈춘다.
+
+        Raises:
+            RuntimeError: stable_limit 안에 통과 못 함(이유를 담음).
+        """
+        b = bringup_config(self.config)
+        if float(b['stable_sec']) <= 0:
+            return
+        self.step(f"통신 안정 확인({float(b['stable_sec']):g}초 이어서, "
+                  f"끊김 기준 {float(b['stable_gap']):g}초, "
+                  f"상한 {float(b['stable_limit']):g}초)")
+        w, t0 = self.watch, time.monotonic()
+        check = Steady(self.robots, b, t0)
+        shown = said = t0
+        told = 0
+        while True:
+            self._check_stop()
+            now = time.monotonic()
+            why = check.step(now, w.steady_look())
+            # 끊김이 시작될 때와 끊긴 동안 2초마다 한 줄
+            if why and (check.resets != told or now - said >= 2.0):
+                print(f'  다시 셈({now - t0:.0f}초): {why}', flush=True)
+                told, said = check.resets, now
+            if check.passed(now):
+                self.steady = dict(sec=round(now - t0, 1),
+                                   resets=check.resets, last_why=check.why)
+                print(f'  통과: {now - t0:.1f}초 걸림, 다시 셈 '
+                      f'{check.resets}번', flush=True)
+                return
+            if check.expired(now):
+                self.steady = dict(sec=None, resets=check.resets,
+                                   last_why=check.why)
+                raise RuntimeError(
+                    f"통신 안정 확인 {float(b['stable_limit']):g}초 안에 통과 "
+                    f"못 함(가장 길게 이어진 것이 모자람, 다시 셈 "
+                    f"{check.resets}번, 마지막 이유: {check.why or '-'})")
+            if now - shown >= 1.0:
+                shown = now
+                w.sample()
+                with w.lock:
+                    stop, _, _ = w.safety.check(now)
+                if stop:
+                    raise RuntimeError('출발 전 이상: ' + '; '.join(stop))
+                held = check.held(now)
+                if int(now - t0) % 5 == 0:
+                    print(f"  통신 안정 {held:.0f}/"
+                          f"{float(b['stable_sec']):g}초", flush=True)
+            time.sleep(0.1)
+
+    steady: dict | None = None
 
     def _camera_ok(self, rid: str) -> bool:
         h = self.watch.safety.health.get(rid, {})
@@ -840,8 +1060,10 @@ class Session:
     def _go(self) -> bool:
         """출발해도 되는지. 실기기는 사용자가 go 를 쳐야 한다."""
         self.watch.sample()
+        # [수정 2026-12-18] 작업 지시 89: 시뮬도 --stage ready 면 확인만 하고
+        # 끝냄(예전에는 ready 여도 출발)
         if not self.real:
-            return True
+            return self.a.stage != 'ready'
         if self.a.stage == 'ready':
             input_text = '확인만 하고 끝냅니다. Enter 를 누르면 끕니다: '
         else:
@@ -959,7 +1181,8 @@ def main() -> int:
                     default='full')
     ap.add_argument('--robots', default='', help='쉼표. 비우면 설정의 세 대')
     ap.add_argument('--domain', type=int, default=0,
-                    help='estop 을 보낼 ROS 도메인. 0 이면 실기기')
+                    help='estop 을 보낼 ROS 도메인. 0 이면 실기기. '
+                    'sim 에 주면 그 도메인·LOCALHOST 로 격리(작업 지시 89)')
     ap.add_argument('--duration', type=float, default=0.0,
                     help='임무를 내는 시간(초). 0 이면 설정값')
     ap.add_argument('--run-dir', type=pathlib.Path,
@@ -977,7 +1200,12 @@ def main() -> int:
         ap.error('--run-dir 이 필요합니다')
     if a.command == 'real' and a.run_dir.resolve().parent != ROOT / 'runs':
         ap.error('실기기 기록은 runs/YYYYMMDD_NN_이름 이어야 합니다')
-    if a.command == 'sim':
+    if a.command == 'sim' and a.domain:
+        # [수정 2026-12-18] 작업 지시 89: 시험용 격리(T-148). 이 PC 안에서만
+        os.environ['ROS_DOMAIN_ID'] = str(a.domain)
+        os.environ['ROS_AUTOMATIC_DISCOVERY_RANGE'] = 'LOCALHOST'
+        os.environ.pop('ROS_STATIC_PEERS', None)
+    elif a.command == 'sim':
         os.environ['ROS_DOMAIN_ID'] = '74'
         os.environ['ROS_AUTOMATIC_DISCOVERY_RANGE'] = 'SUBNET'
     return Session(a, config).run()

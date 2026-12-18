@@ -112,12 +112,12 @@ ros2 launch frybot_arm cooking.launch.py
 
 ## 3. 실기기 (Pinky)
 
-실기기는 도메인 73을 씁니다. 로봇·서빙 팔 주소와 계정은 저장소 밖의 `~/.config/frybot/robots.yaml`에 등록합니다. 비밀번호가 들어가므로 저장소에 올리지 않습니다.
+실기기는 도메인 73을 씁니다. 로봇·서빙 팔 주소와 계정은 저장소의 `frybot/frybot_bringup/config/registry/` 등록부(`robots.yaml`, 공유기별 `robots_509.yaml`·`robots_ax6000.yaml`)에 있습니다. 2026-12-18 사용자 결정으로 비밀번호를 포함해 저장소에 둡니다(예전 위치 `~/.config/frybot/`는 저장소 파일이 없을 때만 읽음).
 
 ```bash
-mkdir -p ~/.config/frybot
-cp ~/frybot_ws/src/roscamp-repo-1/frybot/frybot_bringup/config/robots.example.yaml ~/.config/frybot/robots.yaml
-chmod 600 ~/.config/frybot/robots.yaml      # 그다음 주소·계정을 채움
+# 새 등록부가 필요할 때만: 예시를 복사해 주소·계정을 채운 뒤 빌드
+cd ~/frybot_ws/src/roscamp-repo-1/frybot/frybot_bringup/config
+cp robots.example.yaml registry/robots_<공유기>.yaml
 ```
 
 ### 배포와 점검

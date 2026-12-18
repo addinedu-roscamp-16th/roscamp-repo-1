@@ -19,6 +19,9 @@ CHIP_ID = 0xA0
 
 REG_CHIP_ID = 0x00
 REG_DATA = 0x08  # 가속도 X 하위 바이트. 여기부터 쿼터니언 Z 까지 32바이트
+# [수정 2026-12-17] 작업 지시 85(T-149): 각속도 X 부터 중력 Z 까지 32바이트.
+# 선형가속도 + 중력 = 가속도라서, 의심값을 다른 자리에서 읽어 확인함
+REG_CHECK = 0x14
 REG_OPR_MODE = 0x3D
 REG_PWR_MODE = 0x3E
 REG_SYS_TRIGGER = 0x3F
@@ -39,6 +42,11 @@ QUAT_LSB = 16384.0  # 2^14
 QUAT_NORM_TOLERANCE = 0.01
 ACC_MAX = 40.0  # m/s^2, 융합 모드의 측정 범위 4 g
 GYRO_MAX = 5.0  # rad/s, 로봇 회전 속도보다 훨씬 큼
+# [수정 2026-12-17] 작업 지시 85(T-149): 세게 치면 6 rad/s 까지 돌아 위 한도에
+# 걸림. 충돌 감지 중에는 센서의 측정 범위(2000도/초)까지 받고 따로 확인함
+GYRO_FULL = 35.0  # rad/s
+# 두 자리에서 읽은 가속도가 이 안이면 같은 값(추정, 실기기 확인 필요)
+ACC_MATCH = 2.0  # m/s^2
 # 앞 값과 이보다 다르면 다음 값이 비슷할 때만 받는다(한 번 튄 값은 버림)
 ACC_JUMP = 5.0  # m/s^2
 GYRO_JUMP = 0.5  # rad/s
@@ -92,7 +100,7 @@ class ImuSample(NamedTuple):
     orientation: tuple[float, float, float, float]  # x, y, z, w
 
 
-def decode(data: bytes) -> ImuSample:
+def decode(data: bytes, gyro_max: float = GYRO_MAX) -> ImuSample:
     """0x08 부터 읽은 32바이트를 SI 단위로 바꾼다.
 
     배치(int16, 하위 바이트 먼저): 가속도 3, 지자기 3, 각속도 3, 오일러 3,
@@ -100,6 +108,7 @@ def decode(data: bytes) -> ImuSample:
 
     Args:
         data: 레지스터 값 32바이트.
+        gyro_max: 각속도 한도(rad/s).
 
     Returns:
         가속도·각속도·자세.
@@ -109,31 +118,66 @@ def decode(data: bytes) -> ImuSample:
         BadDataError: 쿼터니언 크기가 1 이 아니거나 가속도·각속도가 한도를
             넘을 때. 설정 모드로 돌아가면 값이 모두 0 이라 여기서 걸린다.
     """
+    _check_length(data)
+    raw = struct.unpack('<3h6x3h6x4h', data)
+    return _sample(raw[:3], raw[3:6], raw[6:], gyro_max)
+
+
+# [수정 2026-12-17] 작업 지시 85(T-149): 아래 셋은 decode 에서 나눔과 신규
+def decode_check(data: bytes, gyro_max: float = GYRO_FULL) -> ImuSample:
+    """REG_CHECK 부터 읽은 32바이트를 decode 와 같은 값으로 바꾼다.
+
+    배치: 각속도 3, 오일러 3, 쿼터니언 4, 선형가속도 3, 중력 3.
+
+    Args:
+        data: 레지스터 값 32바이트.
+        gyro_max: 각속도 한도(rad/s).
+
+    Raises:
+        ValueError: 길이가 다르거나 값이 깨졌을 때(decode 와 같음).
+    """
+    _check_length(data)
+    raw = struct.unpack('<3h6x4h3h3h', data)
+    acc = [a + b for a, b in zip(raw[7:10], raw[10:], strict=True)]
+    return _sample(acc, raw[:3], raw[3:7], gyro_max)
+
+
+def _check_length(data: bytes) -> None:
+    """길이가 다르면 ValueError."""
     if len(data) != DATA_LEN:
         raise ValueError(f'BNO055 data is {len(data)} bytes, not {DATA_LEN}')
-    raw = struct.unpack('<3h6x3h6x4h', data)
-    w, x, y, z = (value / QUAT_LSB for value in raw[6:])
+
+
+def _sample(acc, gyro, quat, gyro_max: float) -> ImuSample:
+    """원값을 SI 단위로 바꾸고 크기와 범위를 본다."""
+    w, x, y, z = (value / QUAT_LSB for value in quat)
     norm = math.hypot(w, x, y, z)
     if abs(norm - 1.0) > QUAT_NORM_TOLERANCE:
         raise BadDataError('quaternion',
                            f'BNO055 quaternion norm is {norm:.3f}, not 1')
     sample = ImuSample(
-        acceleration=tuple(value / ACC_LSB for value in raw[:3]),
+        acceleration=tuple(value / ACC_LSB for value in acc),
         angular_velocity=tuple(
-            math.radians(value / GYRO_LSB) for value in raw[3:6]),
+            math.radians(value / GYRO_LSB) for value in gyro),
         orientation=(x, y, z, w))
     if (max(map(abs, sample.acceleration)) > ACC_MAX
-            or max(map(abs, sample.angular_velocity)) > GYRO_MAX):
+            or max(map(abs, sample.angular_velocity)) > gyro_max):
         raise BadDataError('range', f'BNO055 value is out of range: {sample}')
     return sample
 
 
-def _close(a: ImuSample, b: ImuSample) -> bool:
-    """두 값이 이어진 움직임으로 볼 만큼 가까운지 본다."""
+def close(a: ImuSample, b: ImuSample, acc: float = ACC_JUMP) -> bool:
+    """두 값이 이어진 움직임으로 볼 만큼 가까운지 본다.
+
+    Args:
+        a: 한 값.
+        b: 다른 값.
+        acc: 가속도 차이의 한도(m/s^2).
+    """
     # q 와 -q 는 같은 자세
     dot = abs(sum(p * q for p, q in zip(a.orientation, b.orientation,
                                          strict=True)))
-    return (math.dist(a.acceleration, b.acceleration) <= ACC_JUMP
+    return (math.dist(a.acceleration, b.acceleration) <= acc
             and math.dist(a.angular_velocity, b.angular_velocity) <= GYRO_JUMP
             and 2 * math.acos(min(1.0, dot)) <= ANGLE_JUMP)
 
@@ -165,9 +209,18 @@ class JumpFilter:
         """
         near = [old for old in (self._last, self._suspect) if old is not None]
         # 첫 값도 기준이 없으므로 다음 값이 맞을 때까지 미룬다
-        if not any(_close(sample, old) for old in near):
+        if not any(close(sample, old) for old in near):
             self._suspect = sample
             raise BadDataError('jump', 'BNO055 value jumped')
+        return self.accept(sample)
+
+    # [수정 2026-12-17] 작업 지시 85(T-149): 아래 둘은 신규(따로 확인할 때)
+    def far(self, sample: ImuSample) -> bool:
+        """마지막으로 받은 값에서 튀었는지(받은 값이 없으면 True)."""
+        return self._last is None or not close(sample, self._last)
+
+    def accept(self, sample: ImuSample) -> ImuSample:
+        """확인한 값을 새 기준으로 받는다."""
         self._last, self._suspect = sample, None
         return sample
 
@@ -188,6 +241,13 @@ class Baseline:
     def __init__(self) -> None:
         """기준 없이 시작한다."""
         self._mean, self._count, self._good = (0.0, 0.0, 0.0), 0, 0.0
+
+    # [수정 2026-12-17] 작업 지시 85(T-149): 신규
+    def gap(self, acc: tuple) -> float:
+        """기준에서 벗어난 크기(기준은 안 바꿈). 기준이 없으면 0."""
+        if self._count < self.SETTLE:
+            return 0.0
+        return math.dist(acc, self._mean)
 
     def off(self, acc: tuple, now: float) -> tuple | None:
         """기준에서 벗어난 벡터(m/s^2). 기준이 아직 없으면 None.

@@ -1,7 +1,8 @@
 # [수정 2026-11-18] T-30: 비밀번호 없는 로봇 등록부 예시.
-# 실제 등록부는 저장소 밖에 둡니다. 이 파일을 복사해 값을 채우세요.
-#   mkdir -p ~/.config/frybot && chmod 700 ~/.config/frybot
-#   cp <이 파일> ~/.config/frybot/robots.yaml && chmod 600 ~/.config/frybot/robots.yaml
+# [수정 2026-12-18] 작업 지시 92: 실제 등록부는 저장소의 config/registry/
+# (robots.yaml, robots_509.yaml, robots_ax6000.yaml, 비밀번호 포함, 사용자
+# 결정)에 있습니다. 새 공유기용은 이 파일을 복사해 값을 채운 뒤 빌드하세요.
+#   cp <이 파일> config/registry/robots_<공유기>.yaml
 # 쓰는 곳:
 #   ros2 launch frybot_bringup real.launch.py map_id:=test_map_v001     -> 등록된 로봇을 모두 기동
 #   ros2 run frybot_bringup robot_remote --all --check                  -> 접속·설치 상태 점검

@@ -1,6 +1,8 @@
 """외부 충돌 판정과 로봇 안의 잠금(작업 지시 82, T-140).
 
 [수정 2026-12-17] 신규. 판정 표, 짧은 충격, 관제 끊김, 잠금이 풀리는 조건.
+[수정 2026-12-17] 작업 지시 85(T-149): 세기 구분에 맞춰 시험 충격을 8 에서
+12 m/s^2(강함, 회전 1 rad/s)로 올리고, 판정이 창 끝(0.5초)에 남는 것으로 고침.
 """
 import math
 import pathlib
@@ -37,22 +39,24 @@ class _Run:
         self.g = co.CollisionGuard(mode, SHAPE, **kw)
         self.t, self.n, self.scan, self.out = 0.0, 0, _scan(), []
 
-    def go(self, sec: float, acc=G, held: bool = False) -> None:
+    def go(self, sec: float, acc=G, held: bool = False,
+           spin: float = 0.0) -> None:
         """SEC 초 동안 같은 가속도를 넣는다."""
         for _ in range(round(sec * 30)):
             self.t += 1 / 30
             self.n += 1
             if self.n % 3 == 0:
                 self.g.on_scan(self.scan, self.t)
-            self.g.on_imu(acc, self.t, 1000.0 + self.t, held)
+            self.g.on_imu(acc, self.t, 1000.0 + self.t, held, spin)
             hit = self.g.step(self.t)
             if hit:
                 self.out.append((round(self.t, 2), hit.text()))
 
-    def hit(self, off=(-8.0, 0.0, 0.0), held: bool = False) -> None:
+    def hit(self, off=(-12.0, 0.0, 0.0), held: bool = False,
+            spin: float = 1.0) -> None:
         """한 표본짜리 충격(33 ms)."""
         self.go(1 / 30, tuple(a + b for a, b in zip(G, off, strict=True)),
-                held)
+                held, spin)
 
 
 @pytest.mark.parametrize('where', [
@@ -64,10 +68,11 @@ def test_impact_with_something_near_is_a_collision(where):
     r.scan = _scan(*where)
     r.go(1.0)
     r.hit()
-    assert r.g.locked
+    assert r.g.locked and r.out == []            # 기다리지 않고 섬
+    r.go(0.6)
     assert r.out[0][1].split(':')[0] == 'COLLISION'
     assert r.out[0][1].split(':')[4] == '4.0'
-    assert r.out[0][0] - 1.0 < 0.05              # 기다리지 않고 판정
+    assert 0.49 <= r.out[0][0] - r.g.hit.at <= 0.57
 
 
 @pytest.mark.parametrize('scan', [_scan(), _scan(0.062 + 0.06)])
@@ -80,7 +85,7 @@ def test_impact_alone_needs_a_check(scan):
     assert r.g.locked and r.out == []
     r.go(0.6)
     assert r.out[0][1].startswith('COLLISION_CHECK:')
-    assert r.out[0][1].endswith(':-')
+    assert r.out[0][1].endswith(':-:none')
     assert 0.49 <= r.out[0][0] - r.g.hit.at <= 0.57
 
 
@@ -91,7 +96,7 @@ def test_object_seen_just_after_counts():
     r.hit()
     r.go(0.2)
     r.scan = _scan(0.08, 0.0)
-    r.go(0.2)
+    r.go(0.4)
     assert r.out[0][1].startswith('COLLISION:')
 
 
@@ -104,13 +109,16 @@ def test_something_near_without_impact_is_nothing():
     assert r.out == [] and not r.g.locked
 
 
-@pytest.mark.parametrize(('size', 'locked'), [(4.9, False), (5.1, True)])
-def test_threshold(size, locked):
-    """시작값 5 m/s^2."""
+@pytest.mark.parametrize(('size', 'seen', 'locked'), [
+    (4.9, 0, False), (5.1, 1, False), (10.9, 1, False), (11.1, 1, True)])
+def test_threshold(size, seen, locked):
+    """5 부터 기록, 11 m/s^2 부터 세움."""
     r = _Run()
     r.go(1.0)
     r.hit((0.0, size, 0.0))
     assert r.g.locked is locked
+    r.go(0.6)
+    assert len(r.out) == seen
 
 
 @pytest.mark.parametrize(('off', 'side'), [
@@ -134,7 +142,7 @@ def test_one_impact_is_one_hit_with_its_peak():
     r.go(0.7)
     assert [o[1].split(':')[2] for o in r.out] == ['11.0']
     r.go(1.0)
-    r.hit()
+    r.hit((-6.0, 0, 0))
     r.go(1.0)
     assert len(r.out) == 2
 
@@ -245,13 +253,16 @@ class _Robot:
             to_msg=lambda: mcm.RobotStatus().stamp))
         c.get_clock = lambda: clock
         c.pub_status = types.SimpleNamespace(publish=self.sent.append)
-        c.pub_arm_js = types.SimpleNamespace(publish=lambda m: None)
+        # [수정 2026-12-18] 작업 지시 87: _publish 가 구독자 수를 봄
+        c.pub_arm_js = types.SimpleNamespace(
+            publish=lambda m: None, get_subscription_count=lambda: 0)
 
     def imu(self, *off) -> None:
         """가속도 하나를 넣는다."""
         m = mcm.Imu()
         m.linear_acceleration.x = float(off[0]) if off else 0.0
         m.linear_acceleration.z = 9.8
+        m.angular_velocity.z = 1.0 if off else 0.0
         self.c._imu(m)
 
     def calm(self) -> None:
@@ -277,7 +288,7 @@ def test_robot_stops_itself_and_keeps_reporting(monkeypatch):
     r = _Robot(monkeypatch)
     r.calm()
     assert r.state() == ('MOVING', '')
-    r.imu(-8)
+    r.imu(-12)
     assert r.c.estop and r.ok == [False]
     assert r.cmd[-1] == mcm.Twist()
     assert r.state() == ('E_STOP', 'EMERGENCY_STOP')      # 라이다 확인 전
@@ -303,7 +314,7 @@ def test_log_and_off_drive_as_before(monkeypatch, mode):
         r.c.guard = None
     else:
         r.calm()
-        r.imu(-8)
+        r.imu(-12)
         r.t += 0.6
     assert r.state() == ('MOVING', '')
     assert r.cmd == [] and r.ok == []
@@ -319,5 +330,5 @@ def test_not_watching_before_localized(monkeypatch):
     r = _Robot(monkeypatch)
     r.c.have_truth = False
     r.calm()
-    r.imu(-8)
+    r.imu(-12)
     assert not r.c.estop

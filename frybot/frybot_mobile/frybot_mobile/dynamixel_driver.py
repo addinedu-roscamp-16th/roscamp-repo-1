@@ -8,6 +8,7 @@ dynamixel_sdk(프로토콜 2.0)로 포트를 열고, 모터를 속도 제어 모
 # 커밋 014a09f)의 pinky_bringup/dynamixel_driver.py 를 복사해 옴
 # 복사 뒤 바꾼 곳이 있음(아래
 # 표기: import 명시 11-20, 토크 끄기·통신 정리 T-59 11-25, 재부팅 예외 12-05)
+from collections.abc import Callable
 import time
 
 # [수정 2026-11-20] import * 금지 규칙: 쓰는 이름만 명시해서 가져옴(동작 같음)
@@ -20,6 +21,13 @@ from dynamixel_sdk import GroupBulkRead
 from dynamixel_sdk import GroupSyncWrite
 from dynamixel_sdk import PacketHandler
 from dynamixel_sdk import PortHandler
+
+# [수정 2026-12-17] 작업 지시 84(T-147): 모터 초기화 재시도
+INIT_TRIES = 3         # 단계마다 시도할 횟수
+PING_WAIT = 2.0        # 재부팅 뒤 응답을 기다릴 최대 시간(초)
+ERR_MASK = 0x7F        # 상태 패킷 오류 번호(0x80 은 하드웨어 경고 표시)
+GOAL_NOT_ZERO = -9001  # 이 파일의 코드: 목표 속도가 0 이 되지 않음
+PORT_ERROR = -9002     # 이 파일의 코드: 직렬 포트 예외
 
 
 class DynamixelDriver:
@@ -117,33 +125,145 @@ class DynamixelDriver:
             time.sleep(0.02)
         return False
 
-    def initialize_motors(self, profile_accel=200):
+    # [수정 2026-12-17] 작업 지시 84(T-147): 재부팅 뒤 응답 확인, 단계마다
+    # 재시도, 실패 로그, 토크 켜기 전 목표 속도 확인. 전에는 쓰기 한 번만
+    # 실패해도 이유 없이 끝나 로봇이 odom 없이 남았음
+    def initialize_motors(
+            self, profile_accel: int = 200,
+            log: Callable[[str], None] = print) -> bool:
         """모터마다 재부팅 후 속도 제어 모드, 가속 프로파일, 토크·LED 를 켠다.
 
-        재부팅 실패는 경고만 하고 넘어간다.
+        재부팅 실패는 알리기만 하고 넘어간다(토크를 먼저 꺼서 이어 감).
 
         Args:
             profile_accel: Profile Acceleration 값(단위는 모델 문서 확인 필요).
+            log: 실패한 모터 ID·단계·결과 코드를 남길 함수.
 
         Returns:
-            모든 쓰기가 COMM_SUCCESS 이면 True, 하나라도 실패하면 False.
+            모든 단계가 성공하면 True. 한 단계라도 INIT_TRIES 번 실패하면
+            False(부른 쪽이 terminate 로 토크를 끔).
         """
-        for dxl_id in self.DXL_IDS:
-            try: 
-                self.packetHandler.reboot(self.portHandler, dxl_id)
-                time.sleep(0.5)
-            # [수정 2026-12-05] 작업 지시 29 Q-1: reboot 은 통신 결과를 값으로
-            # 돌려주고, 직렬 포트 쓰기 오류만 pyserial SerialException
-            # (OSError 의 하위)으로 냄. 실기기 확인 필요
-            except OSError as e:
-                print(f"Warning: Could not reboot motor {dxl_id}. Error: {e}")
-
-            # 운영 모드 1 = 속도 제어
-            if self.packetHandler.write1ByteTxRx(self.portHandler, dxl_id, self.ADDR_OPERATING_MODE, 1)[0] != COMM_SUCCESS: return False
-            if self.packetHandler.write4ByteTxRx(self.portHandler, dxl_id, self.ADDR_PROFILE_ACCEL, profile_accel)[0] != COMM_SUCCESS: return False
-            if self.packetHandler.write1ByteTxRx(self.portHandler, dxl_id, self.ADDR_TORQUE_ENABLE, 1)[0] != COMM_SUCCESS: return False
-            if self.packetHandler.write1ByteTxRx(self.portHandler, dxl_id, self.ADDR_LED_RED, 1)[0] != COMM_SUCCESS: return False
+        pkt, port = self.packetHandler, self.portHandler
+        # [수정 2026-12-17] T-147 후속: 지난 실행이 남긴 속도로 돌고 있을 수
+        # 있어 재부팅을 기다리기 전에 두 바퀴를 세움. 실패해도 이어 감
+        try:
+            sent = self.set_double_rpm(0, 0)
+        except OSError as e:
+            log(f'처음 속도 0 포트 오류: {e}')
+        else:
+            if not sent:
+                log('처음 속도 0 을 보내지 못함')
+        port.is_using = False
+        for i in self.DXL_IDS:
+            self._init_step(i, '재부팅', lambda i=i: pkt.reboot(port, i),
+                            log, tries=1)
+            time.sleep(0.5)
+            if not self._wait_ping(i, log):
+                return False
+            # 1 = 속도 제어. 운영 모드는 토크가 꺼져 있어야 써짐
+            for step, call in (
+                    ('토크 끄기', lambda i=i: pkt.write1ByteTxRx(
+                        port, i, self.ADDR_TORQUE_ENABLE, 0)),
+                    ('운영 모드', lambda i=i: pkt.write1ByteTxRx(
+                        port, i, self.ADDR_OPERATING_MODE, 1)),
+                    ('가속 프로파일', lambda i=i: pkt.write4ByteTxRx(
+                        port, i, self.ADDR_PROFILE_ACCEL, profile_accel)),
+                    ('목표 속도 0 확인', lambda i=i: self._zero_goal(i)),
+                    ('토크 켜기', lambda i=i: pkt.write1ByteTxRx(
+                        port, i, self.ADDR_TORQUE_ENABLE, 1)),
+                    ('LED', lambda i=i: pkt.write1ByteTxRx(
+                        port, i, self.ADDR_LED_RED, 1))):
+                if not self._init_step(i, step, call, log):
+                    return False
         return True
+
+    # [수정 2026-12-17] 작업 지시 84(T-147): 아래 셋은 신규
+    def _init_step(self, dxl_id: int, step: str,
+                   call: Callable[[], tuple[int, int]],
+                   log: Callable[[str], None],
+                   tries: int = INIT_TRIES) -> bool:
+        """초기화 한 단계를 성공할 때까지 tries 번 시도한다.
+
+        Args:
+            dxl_id: 모터 ID.
+            step: 단계 이름(로그용).
+            call: (통신 결과, 모터 오류)를 주는 함수.
+            log: 실패를 남길 함수.
+            tries: 시도 횟수.
+
+        Returns:
+            통신이 COMM_SUCCESS 이고 모터 오류 번호가 0 이면 True.
+        """
+        for n in range(1, tries + 1):
+            try:
+                res, err = call()
+            except OSError as e:  # pyserial SerialException 의 상위
+                res, err, why = PORT_ERROR, 0, str(e)
+            else:
+                why = ('목표 속도가 0 이 아님' if res == GOAL_NOT_ZERO
+                       else self.packetHandler.getTxRxResult(res))
+            if res == COMM_SUCCESS and not err & ERR_MASK:
+                if err:
+                    log(f'모터 {dxl_id} {step}: 하드웨어 경고(오류 {err})')
+                return True
+            log(f'모터 {dxl_id} {step} 실패 {n}/{tries}: 결과 {res}, '
+                f'오류 {err} {why}')
+            # 끊긴 통신이 남긴 '사용 중' 표시를 지움(T-59 와 같음)
+            self.portHandler.is_using = False
+            time.sleep(0.02)
+        return False
+
+    def _wait_ping(self, dxl_id: int, log: Callable[[str], None]) -> bool:
+        """재부팅한 모터가 응답할 때까지 PING_WAIT 초 기다린다.
+
+        Args:
+            dxl_id: 모터 ID.
+            log: 실패를 남길 함수.
+
+        Returns:
+            응답하면 True.
+        """
+        res, end = PORT_ERROR, time.monotonic() + PING_WAIT
+        while True:
+            try:
+                _, res, _ = self.packetHandler.ping(self.portHandler, dxl_id)
+            except OSError as e:
+                log(f'모터 {dxl_id} ping 포트 오류: {e}')
+            if res == COMM_SUCCESS:
+                return True
+            self.portHandler.is_using = False
+            if time.monotonic() >= end:
+                log(f'모터 {dxl_id} ping 실패: {PING_WAIT:g}초 동안 응답 '
+                    f'없음(결과 {res})')
+                return False
+            time.sleep(0.05)
+
+    def _zero_goal(self, dxl_id: int) -> tuple[int, int]:
+        """목표 속도를 읽어 0 이 아니면 0 을 쓰고 다시 읽는다.
+
+        토크를 켜는 순간 옛 목표 속도로 바퀴가 돌지 않게 한다.
+
+        Args:
+            dxl_id: 모터 ID.
+
+        Returns:
+            (통신 결과, 모터 오류). 끝내 0 이 아니면 GOAL_NOT_ZERO.
+        """
+        def read() -> tuple[int, int, int]:
+            return self.packetHandler.read4ByteTxRx(
+                self.portHandler, dxl_id, self.ADDR_GOAL_VELOCITY)
+
+        goal, res, err = read()
+        if res != COMM_SUCCESS or err & ERR_MASK or goal == 0:
+            return res, err
+        res, err = self.packetHandler.write4ByteTxRx(
+            self.portHandler, dxl_id, self.ADDR_GOAL_VELOCITY, 0)
+        if res != COMM_SUCCESS or err & ERR_MASK:
+            return res, err
+        goal, res, err = read()
+        if res == COMM_SUCCESS and goal != 0:
+            return GOAL_NOT_ZERO, err
+        return res, err
 
     def set_double_rpm(self, rpm_l, rpm_r):
         """두 바퀴의 목표 속도를 한 SyncWrite 패킷으로 보낸다.

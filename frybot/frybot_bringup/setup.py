@@ -13,6 +13,10 @@ setup(
                 ('share/' + package_name, ['package.xml']),
                 ('share/' + package_name + '/launch', glob('launch/*.py')),
                 ('share/' + package_name + '/config', glob('config/*.yaml')),
+                # [수정 2026-12-18] 작업 지시 92: 로봇 등록부(비밀번호 포함,
+                # 사용자 결정으로 저장소에 둠). backup/ 은 설치하지 않음
+                ('share/' + package_name + '/config/registry',
+                 glob('config/registry/*.yaml')),
                 ('share/' + package_name + '/rviz', glob('rviz/*.rviz'))],
     install_requires=['setuptools'], zip_safe=True,
     maintainer='OneTeam', maintainer_email='oneteam@example.com',

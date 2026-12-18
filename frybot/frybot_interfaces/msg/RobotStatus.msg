@@ -12,8 +12,11 @@ string robot_id
 # [수정 2026-11-27] T-63: BACKOFF (Nav2 가 장애물 앞에서 구간을 포기한 뒤
 #        NAV2_FAILED 를 돌려주기 전에 조금 물러나는 중)
 # [수정 2026-12-17] 작업 지시 82(T-140): 외부 충돌로 스스로 선 로봇(collision_mode stop, I/F 승인 전). 풀릴 때까지 계속 보냄
-#        COLLISION:<번호>:<충격 m/s^2>:<부딪힌 쪽 도(앞 0, 왼쪽 90) 또는 v(위아래)>:<라이다 물체 거리 cm>
-#        COLLISION_CHECK:<번호>:<충격>:<쪽>:-   (라이다에 가까운 물체가 없음. 관리자가 사고·이상 없음을 고름)
+#        COLLISION:<번호>:<충격 m/s^2>:<부딪힌 쪽 도(앞 0, 왼쪽 90) 또는 v(위아래)>:<라이다 물체 거리 cm>[:<이유>]
+#        COLLISION_CHECK:<번호>:<충격>:<쪽>:<거리 cm 또는 ->:<이유>   (관리자가 사고·이상 없음을 고름)
+#        [수정 2026-12-17] 작업 지시 85 후속: 이유는 + 로 이음. tip 넘어짐(이때 쪽은 넘어진 쪽),
+#        turn 스스로 돌던 중, still 회전이 거의 없음, wall 가까운 것이 지도 벽뿐, none 라이다에 물체 없음.
+#        확실한 충돌이면 이유 칸이 없음. 강한 충격(11 m/s^2 이상)과 넘어짐만 보냄
 #        WAIT_FMS (no heartbeat from the Task Manager)  E_STOP (held by the emergency-stop channel)
 #        or, while the serving arm works, the arm job name (LOAD UNLOAD COLLECT_DISHES RETURN_DISHES)
 #        ARM_FOLD (주행 전 서빙 팔을 접는 중), WAIT_LOC (위치 추정이 끊겨
