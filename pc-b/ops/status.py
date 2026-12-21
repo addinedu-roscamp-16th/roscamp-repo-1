@@ -28,7 +28,7 @@ def check():
     missing = sorted({'pinky1','pinky2','pinky3'} -
                      {d['name'] for d in hw['devices'] if d['kind']=='robot' and d['age']<3 and not d.get('error')})
     fms = ros['channels'].get('fms',0)
-    print('REAL',ros['domain'],'missing or faulted',missing,'FMS publishers',fms,'control',hw['control'])
+    print('REAL',ros['domain'],'missing or faulted',missing,'FMS publishers',fms,'monitoring',hw.get('monitoring'), 'control',hw['control'])
     if not sim_ok:
         return 1
     return 0 if ros['domain']==73 and not missing and fms==1 and hw['control'] else 2

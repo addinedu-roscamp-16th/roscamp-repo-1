@@ -21,7 +21,7 @@ def poll(key,url,delay):
    else:
     d=json.loads(raw)
     if key=='hardware':
-     data={k:d[k] for k in ('devices','ros','control')}
+     data={k:d.get(k) for k in ('devices','ros','control','monitoring')}
      assert data['ros']['domain']==73
     elif key=='ros':
      f,t=d['fms'],d['rest']
@@ -61,7 +61,7 @@ def state():
   if k in out.get('duplicates73',[]):text+=' · ID 중복 감지'
   if ch.get(k,0)>1:text+=' · 액션 발행자 중복'
   rows.append(dict(name=k,text=text,live=bool(x),warn=not x or bool(x.get('error')) or '중복' in text or '미수신' in text))
- out['equipment']=dict(rows=rows,summary=('관측기 연결 실패' if not hw['ok'] else f"상태 수신 {len(dev)}대 · FMS 발행자 {ch.get('fms','?')} · 실물 관제 "+('연결' if v.get('control') else '미연결'))+(' · 중복 검사 대기' if 'duplicates73' not in out else ''))
+ out['equipment']=dict(rows=rows,summary=('관측기 연결 실패' if not hw['ok'] else f"상태 수신 {len(dev)}대 · FMS 발행자 {ch.get('fms','?')} · 실물 관제 "+('연결' if v.get('control') else '연결 · 조회 전용' if v.get('monitoring') else '미연결'))+(' · 중복 검사 대기' if 'duplicates73' not in out else ''))
  return json.dumps(out,ensure_ascii=False).encode()
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a): pass

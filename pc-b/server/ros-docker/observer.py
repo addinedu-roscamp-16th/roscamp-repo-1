@@ -57,10 +57,15 @@ def status():
         tables, lab = frames_from_monitor(report, time.time(), nonce=nonce)
     except (OSError, HTTPException, ValueError, TypeError, AttributeError):
         tables, lab = [], 'OFFLINE'
+    monitoring = False
     try:
         with urlopen('http://127.0.0.1:8180/api/state', timeout=.35) as response:
             state = json.load(response)
-        control = state['rest']['run_id'].startswith('hardware73_') and not state.get('world')
+        run = state['rest']['run_id']
+        monitoring = bool(run and state.get('domain') == 73 and state.get('scenario') == 'real'
+                          and state.get('read_only') is True and not state.get('world')
+                          and isinstance(state.get('fms', {}).get('robots'), list))
+        control = not state.get('read_only') and run.startswith('hardware73_') and not state.get('world')
     except (OSError, HTTPException, ValueError, TypeError, KeyError, AttributeError):
         control = False
     try:
@@ -80,7 +85,7 @@ def status():
                    for (k, n), (t, s, e) in sorted(reports.items()) if now-t < 3]
     return dict(devices=devices, ros=ros, cameras=sorted(p.name for p in
                 Path('/dev/v4l/by-id').glob('*-index0') if p.name.startswith(('usb-046d_HD_Pro_Webcam_C920-', 'usb-LKZC_USB_Camera_')) and (Path('/sys/class/video4linux') / p.resolve().name).exists()),
-                lab=lab, tables=tables, control=control, streams=streams)
+                lab=lab, tables=tables, control=control, monitoring=monitoring or control, streams=streams)
 
 
 class Handler(BaseHTTPRequestHandler):

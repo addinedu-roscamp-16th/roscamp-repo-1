@@ -1,0 +1,32 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PC B 실물 관제</title>
+<style>body{background:#101925;color:#e7eff8;font:16px/1.65 system-ui;margin:5vw auto;padding:0 5vw;max-width:860px}h1{font-size:26px}h2{font-size:17px;margin-top:2em}small{color:#9cb6d4}article{padding:1em;border-bottom:1px solid #31455a;background:#172536;display:flex;gap:1em;justify-content:space-between;flex-wrap:wrap}b{color:#74e5c0}.warn{color:#ffbf77}#info{overflow-wrap:anywhere}</style>
+<small>FRYBOT　 /　 PC B　 /　 ROS 73</small><h1>실물 관제 · 조회 전용</h1>
+<b id="status">연결 확인 중</b><p id="info"></p><main></main>
+<script>
+const el=id=>document.getElementById(id), main=document.querySelector('main')
+function section(name){const h=document.createElement('h2');h.textContent=name;main.append(h)}
+function row(id,state,issue=false){const a=document.createElement('article'),b=document.createElement('b'); b.textContent=state;if(issue)b.className='warn';a.append(String(id),b);main.append(a)}
+async function update(){
+ try{
+ const r=await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(1600)})
+ if(!r.ok)throw Error()
+ const {rest,fms}=await r.json()
+ main.replaceChildren()
+ el('info').textContent=[rest.run_id,fms.map_id,new Date().toLocaleTimeString('ko-KR')].join(' · ')
+ section('AMR · FMS 등록 기준')
+ for(const robot of fms.robots)row(robot.id,robot.online?[robot.state,robot.error].filter(Boolean).join(' · '):'오프라인',!robot.online||!!robot.error)
+ if(!fms.robots.length)row('등록된 AMR 없음','대기',true)
+ section('조리 로봇팔 · FMS 보고 상태')
+ for(const [id,a] of Object.entries(fms.cooking?.arms||{}))row(id,a.ko||a.state,a.error&&a.error!=='NO_ERROR')
+ section('운영 현황')
+ row('전체 정지',fms.all_stopped?'정지 중':'해제',fms.all_stopped)
+ row('테이블',(rest.tables||[]).length)
+ const tasks=(fms.tasks||[]).filter(t=>!['CANCELED','DONE','COMPLETED'].includes(t.state))
+ row('미종결 작업',tasks.length)
+ for(const t of tasks)row(t.id+' · '+t.type,t.state==='SUSPENDED'?'일시 중단':t.state,t.state==='SUSPENDED')
+ el('status').textContent='실물 관제 연결 · 장비별 상태는 아래에서 확인';el('status').className=''
+ }catch{main.replaceChildren();el('info').textContent='';el('status').className='warn';el('status').textContent='실물 상태 수신 대기 · 최근 데이터 없음'}
+ setTimeout(update,1000)
+}update()
+</script></html>

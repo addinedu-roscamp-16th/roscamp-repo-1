@@ -9,6 +9,7 @@ type Status = {
   tables: {table_id: number, occupied_seats: number, seats: number}[]
   lab: string
   control: boolean
+  monitoring?: boolean
 }
 
 const card = { background: 'var(--panel)', padding: '4px 24px 12px', borderRadius: 12 }
@@ -88,9 +89,11 @@ export function Hardware() {
         </section>
       })}
       <section style={{...card, gridColumn:'1 / -1'}}>
-        <h2>실제 로봇 제어</h2>
+        <h2>실물 관제 · ROS 73</h2>
         {status.control ? <a style={link} href="http://127.0.0.1:8180/admin" target="_blank" rel="noreferrer">실장비 제어 화면 열기 ↗</a>
-          : <p>제어 서버 대기 중 · 로봇 연결과 실측 지도를 확인한 뒤 별도로 시작합니다.</p>}
+          : status.monitoring
+            ? <a style={link} href="http://127.0.0.1:8180/admin" target="_blank" rel="noreferrer">실물 관제 열기 · 조회 전용 ↗</a>
+            : <p>실물 관제 데이터 수신 대기 중</p>}
       </section>
     </div>
   </main>
