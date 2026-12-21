@@ -172,7 +172,7 @@ class _FakeV:
     def imwrite(self, *a):
         pass
 
-    def groove(self, img):
+    def groove(self, img, near=None):
         g = self.seq.pop(0) if len(self.seq) > 1 else self.seq[0]
         return None if g is None else dict(ok=True, area=50000, c=list(g[:2]), ang=g[2])
 
@@ -341,3 +341,202 @@ def test_rest_unknown_start_stops(tr):
     with pytest.raises(tr.Stop, match='REST_START_UNKNOWN'):
         job.rest()
     assert names == []
+
+
+# ---- [수정 2026-12-21] 바닥 파란 테이프 거르기 + 쟁반 홈 두 개 중 하나 고르기 ----
+
+def _blue_img():
+    cv2 = pytest.importorskip('cv2')
+    img = np.full((480, 640, 3), 200, np.uint8)
+    return cv2, img
+
+
+BLUE = (200, 60, 0)   # BGR: HSV 색상 약 110, 채도·밝기 충분
+
+
+def test_groove_skips_filled_tape():
+    # 12:36 po0: 테이프(속 찬 띠)를 홈으로 잡음 → 속 찬 것은 후보에서 뺌. 테이프가 테두리보다 넓어도 테두리를 고름
+    cv2, img = _blue_img()
+    cv2.rectangle(img, (60, 100), (180, 220), BLUE, 10)          # 홈 테두리(속 빈)
+    cv2.rectangle(img, (40, 330), (440, 400), BLUE, -1)          # 바닥 테이프(속 찬 띠)
+    gs = arm_vision.grooves(img)
+    assert len(gs) == 1 and gs[0]['ok']
+    g = arm_vision.groove(img)
+    assert abs(g['c'][0] - 120) < 3 and abs(g['c'][1] - 160) < 3
+
+
+def test_groove_near_picks_closer_outline():
+    # 쟁반 홈 테두리 두 개: near 가 없으면 넓은 것, 있으면 가까운 것
+    cv2, img = _blue_img()
+    cv2.rectangle(img, (40, 100), (160, 220), BLUE, 10)
+    cv2.rectangle(img, (300, 90), (440, 230), BLUE, 10)          # 조금 더 큼
+    assert arm_vision.groove(img)['c'][0] > 300
+    assert arm_vision.groove(img, near=(100, 160))['c'][0] < 160
+    assert len(arm_vision.grooves(img)) == 2
+
+
+def test_groove_outline_cut_at_edge_kept_tape_at_edge_dropped():
+    # 화면 끝에 잘린 테두리는 partial 후보로 남고, 화면 끝에 잘린 테이프는 빠짐
+    cv2, img = _blue_img()
+    cv2.rectangle(img, (-80, 260), (120, 460), BLUE, 18)         # 왼쪽 끝에 잘린 테두리
+    cv2.rectangle(img, (420, -10), (500, 200), BLUE, -1)         # 위쪽 끝에 잘린 테이프
+    gs = arm_vision.grooves(img)
+    assert len(gs) == 1 and not gs[0]['ok'] and gs[0]['box'][0] == 0
+
+
+def _plan_job(tr, monkeypatch, looks, dxys):
+    """tray_plan 만 돌리는 가짜: looks = 반복마다 groove_look 결과, dxys = 홈 중심 x → 이번 이동 dxy."""
+    r, _ = _runner(M.POSE_TRAY_OBS)
+    job = tr.Transfer(r, lambda: False, lambda n, p: None)
+    logs = []
+    job.log = lambda **k: logs.append(k)
+    job.goto_po = lambda qo, it: None
+    job.seen_shift = lambda qo, d: np.zeros(2)
+    seq = list(looks)
+    job.groove_look = lambda tag, n=3, near=None: seq.pop(0)
+    job.groove_dxy = lambda g, d: (np.array(dxys[g['c'][0]], float), np.zeros(2), np.eye(2), np.zeros(2))
+    monkeypatch.setattr(tr, '_ikT', lambda t, seed, what: np.zeros(6))
+    monkeypatch.setattr(tr, 'place_qs', lambda dxy, dyaw, z: dict(place=0, pre=0, down=[]))
+    monkeypatch.setitem(tr.TR, 'start_dxy', [-16.0, 0.0])
+    return job, logs
+
+
+def _g(x, others=()):
+    return dict(c=[x, 220.0], ang=2.9, side=220.0, n=3, others=list(others))
+
+
+def test_tray_plan_switches_to_other_groove_when_far(tr, monkeypatch):
+    # 가까운 홈 A 가 한계(70 mm) 밖이면 같은 사진의 다른 홈 B 로 바꿔 거기에 놓음
+    b = dict(c=[600.0, 220.0], ang=2.9, side=220.0, n=1)
+    job, logs = _plan_job(tr, monkeypatch, [_g(300.0, [b]), _g(320.0)],
+                          {300.0: (-80.0, 0.0), 600.0: (-10.0, 0.0), 320.0: (0.5, 0.0)})
+    pl = job.tray_plan()
+    assert np.allclose(pl['dxy'], [-25.5, 0.0])
+    assert [k['step'] for k in logs].count('groove_switch') == 1
+
+
+def test_tray_plan_both_grooves_far_stops(tr, monkeypatch):
+    b = dict(c=[600.0, 220.0], ang=2.9, side=220.0, n=1)
+    job, logs = _plan_job(tr, monkeypatch, [_g(300.0, [b])], {300.0: (-80.0, 0.0), 600.0: (-70.0, 0.0)})
+    with pytest.raises(tr.Stop, match='GROOVE_TOO_FAR'):
+        job.tray_plan()
+    assert 'groove_switch' not in [k['step'] for k in logs]
+
+
+# ---- [수정 2026-12-21] J1 한 방향 접근(유격 시험 aa1f_backlash.md, 사용자 OK) ----
+
+def test_push_overshoot_reenters_from_below(tr):
+    """J1 이 목표를 넘어 섰으면(+0.46°, 14:57 실물) 더 밀지 않고 목표 앞 pre 도로 물렀다가 다시 들어감."""
+    q = np.zeros(6)
+    goal = q + tr.BIAS
+    over, ok = goal.copy(), goal.copy()
+    over[0] += 0.46
+    ok[0] -= 0.2
+    job, sent = _push_job(tr, [over, ok])
+    job.push('05_approach', q)
+    pre = float(tr.GR['uni']['pre'])
+    assert len(sent) == 2
+    assert np.isclose(sent[0][0], goal[0] - pre) and np.isclose(sent[1][0], goal[0])
+    assert np.allclose(sent[0][1:], goal[1:])
+
+
+def test_push_1457_sequence_ends_from_below(tr):
+    """14:57 실물 순서: 덜 감 2.97 → 밀기 → 넘침 1.69 → 물렀다 다시 들어감 → 덜 감 0.59 → 위로 밀어 맞춤."""
+    q = np.zeros(6)
+    goal = q + tr.BIAS
+    r1, r2, r3 = goal.copy(), goal.copy(), goal.copy()
+    r1[0] -= 2.97
+    r2[0] += 1.69
+    r3[0] -= 0.59
+    job, sent = _push_job(tr, [r1, r2, r3, r3, goal])   # 다시 들어간 뒤 기록용으로 한 번 더 읽음
+    short = job.push('05_approach', q)
+    pre = float(tr.GR['uni']['pre'])
+    assert np.isclose(sent[0][0], goal[0] + 2.97)          # 처음엔 예전처럼 덜 간 만큼 밂
+    assert np.isclose(sent[1][0], goal[0] - pre)           # 넘치자 목표 앞으로 물러남
+    assert np.isclose(sent[2][0], goal[0])                 # 목표로 다시 들어감
+    assert np.isclose(sent[3][0], goal[0] + 0.59)          # 덜 간 것은 위로(같은 방향) 밂
+    assert abs(short[0]) <= tr.GR['push_tol']
+
+
+def test_push_without_uni_keeps_old_behaviour(tr, monkeypatch):
+    """calib 에 uni 가 없으면 예전 push 그대로(넘쳐도 되밀기만)."""
+    monkeypatch.setitem(tr.GR, 'uni', {})
+    q = np.zeros(6)
+    goal = q + tr.BIAS
+    over = goal.copy()
+    over[0] += 0.46
+    job, sent = _push_job(tr, [over, goal])
+    job.push('05_approach', q)
+    assert len(sent) == 1 and np.isclose(sent[0][0], goal[0] - 0.46)
+
+
+def test_first_arrival_stops_short_on_safe_side(tr):
+    """첫 도착은 J1 을 목표 앞 first_back 도(테두리가 화면 안에 남는 쪽)에 세우고 그 자리 기준으로 밂."""
+    job, names = _approach_job(tr, [[0.1, 0.0]])
+    calls, pushed = [], []
+    job.moves = lambda name, *qs, **k: calls.append((name, [np.array(x, float) for x in qs]))
+    job.push = lambda name, q, joints=None: (pushed.append(np.array(q, float)), np.array([0.1, 0.0]))[1]
+    qi = tr.G0.copy()
+    job.approach(qi)
+    back = float(tr.GR['uni']['first_back'])
+    assert np.isclose(calls[0][1][-1][0], qi[0] - back) and np.allclose(calls[0][1][-1][1:], qi[1:])
+    assert np.isclose(pushed[0][0], qi[0] - back)
+
+
+# [수정 2026-12-21] aa1f 이송도 공통 구동부와 같은 규칙: 목표에서 먼 채 멈추면 마지막 명령을 1번 다시 보냄
+def _settle_job(tr, drops):
+    r, fake = _runner(M.POSE_TRAY_OBS)
+    r.resend_no_start = r.cfg['resend_no_start']
+    r.stall_resend = r.cfg['stall_resend']
+    job = tr.Transfer(r, lambda: False, lambda n, p: None)
+    logs = []
+    job.log = lambda **k: logs.append(k)
+    real = fake.stream_angles
+    left = [drops]
+
+    def stream(target, speed):
+        if left[0] > 0:   # 팔이 명령을 놓친 것처럼(기록만)
+            left[0] -= 1
+            fake.log.append(('dropped', list(target), speed))
+            return None
+        return real(target, speed)
+    fake.stream_angles = stream
+    return job, fake, logs
+
+
+def test_settle_resends_once_when_no_start(tr):
+    job, fake, logs = _settle_job(tr, 1)
+    goal = np.array(M.POSE_TRAY_OBS, float) + np.array([3.0, 0, 0, 0, 0, 0])
+    job._send(goal, 20)
+    qa = job.settle(goal)
+    assert qa is not None and np.max(np.abs(qa - goal)) < 1.0
+    assert [k['kind'] for k in logs if k.get('step') == 'resend'] == ['no_start']
+
+
+def test_settle_resend_only_once(tr):
+    job, fake, logs = _settle_job(tr, 2)
+    goal = np.array(M.POSE_TRAY_OBS, float) + np.array([3.0, 0, 0, 0, 0, 0])
+    job._send(goal, 20)
+    qa = job.settle(goal)
+    assert qa is not None and np.max(np.abs(qa - goal)) > 2.0   # 두 번째도 놓쳐 그 자리
+    assert len([k for k in logs if k.get('step') == 'resend']) == 1
+
+
+def test_settle_no_resend_when_flag_off(tr):
+    job, fake, logs = _settle_job(tr, 1)
+    job.r.resend_no_start = False
+    goal = np.array(M.POSE_TRAY_OBS, float) + np.array([3.0, 0, 0, 0, 0, 0])
+    job._send(goal, 20)
+    qa = job.settle(goal)
+    assert np.max(np.abs(qa - goal)) > 2.0
+    assert not [k for k in logs if k.get('step') == 'resend']
+
+
+def test_settle_skips_resend_on_error(tr):
+    job, fake, logs = _settle_job(tr, 1)
+    goal = np.array(M.POSE_TRAY_OBS, float) + np.array([3.0, 0, 0, 0, 0, 0])
+    job._send(goal, 20)
+    fake.error_code = 19
+    qa = job.settle(goal)
+    assert np.max(np.abs(qa - goal)) > 2.0
+    assert [k['step'] for k in logs if k.get('step', '').startswith('resend')] == ['resend_skip']

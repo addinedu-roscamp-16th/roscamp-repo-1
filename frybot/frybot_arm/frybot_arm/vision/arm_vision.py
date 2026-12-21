@@ -261,26 +261,76 @@ BLUE_H, BLUE_S, BLUE_V = (95, 130), 70, 90
 GROOVE_MIN_AREA = 5000
 
 
-def groove(img):
-    """가장 큰 파란 덩어리 → 중심(모멘트), 최소 사각형 크기·각도(±45로 접음). ok = 충분히 크고 화면 안."""
+# [수정 2026-12-21] 사용자: 바닥 파란 테이프를 홈으로 잡지 않게(12:36 po0 이 테이프를 'partial 홈' 으로 잡아 GROOVE_TOO_FAR).
+# 홈은 속이 빈 얇은 테두리, 테이프는 속이 찬 굵은 띠. 사진 33 장(aa1f_last, 12-18~21)에서
+# 테두리: 선 두께/짧은 변 0.09~0.10(화면 끝에 잘린 것 0.29), 채움 0.21~0.23 / 테이프: 0.40~1.0, 채움 1.02~1.10.
+GROOVE_THICK_MAX = 0.35   # 선 두께 / 최소 사각형 짧은 변. 넘으면 속 찬 띠(테이프)
+GROOVE_FILL_MAX = 0.5     # 화면 안에 다 보이는 것: 바깥 윤곽 넓이 중 파란 비율. 넘으면 속 찬 덩어리
+GROOVE_CAND_AREA = 1500   # 이보다 작은 파란 조각은 후보로 보지 않음
+
+
+def grooves(img):
+    """[신규 2026-12-21] 속이 빈 파란 테두리 후보 전부(넓이 큰 순). 쟁반에 홈 테두리가 둘(기본·예비)이고
+    바닥에 파란 테이프가 있어서, 가장 큰 덩어리 하나만 고르면 테이프나 다른 홈을 잡을 수 있다.
+
+    Args:
+        img: BGR 사진.
+
+    Returns:
+        list[dict]: 후보마다 ok·area·c·wh·ang·box(예전 groove 와 같은 키)와 fill(채움 비율)·thick(선 두께 px).
+    """
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     m = ((hsv[..., 0] >= BLUE_H[0]) & (hsv[..., 0] <= BLUE_H[1]) & (hsv[..., 1] > BLUE_S)
          & (hsv[..., 2] >= BLUE_V)).astype(np.uint8)
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-    c, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not c:
+    cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    dist = cv2.distanceTransform(m, cv2.DIST_L2, 5)
+    out = []
+    for c in cs:
+        area = cv2.contourArea(c)
+        if area < GROOVE_CAND_AREA:
+            continue
+        x, y, w, hh = cv2.boundingRect(c)
+        (_, _), (a, b), ang = cv2.minAreaRect(c)
+        one = np.zeros_like(m)
+        cv2.drawContours(one, [c], -1, 1, -1)
+        ink = int((m & one).sum())
+        fill = ink / max(area, 1.0)
+        thick = 2.0 * float(dist[one > 0].max())
+        inside = x > 4 and y > 4 and x + w < img.shape[1] - 4 and y + hh < img.shape[0] - 4
+        if thick / max(min(a, b), 1.0) > GROOVE_THICK_MAX or (inside and fill > GROOVE_FILL_MAX):
+            continue   # 속 찬 띠·덩어리(테이프)
+        ang = ((ang + 45) % 90) - 45
+        mo = cv2.moments(c)
+        mc = (mo['m10'] / mo['m00'], mo['m01'] / mo['m00']) if mo['m00'] else (x + w / 2, y + hh / 2)
+        ok = bool(area > GROOVE_MIN_AREA and inside and 0.7 < a / max(b, 1) < 1.4)
+        out.append(dict(ok=ok, area=int(area), c=[round(mc[0], 1), round(mc[1], 1)],
+                        wh=[round(a, 1), round(b, 1)], ang=round(ang, 2), box=[x, y, w, hh],
+                        fill=round(fill, 2), thick=round(thick, 1)))
+    return sorted(out, key=lambda g: -g['area'])
+
+
+def groove(img, near=None):
+    """파란 홈 테두리 하나 → 중심(모멘트), 최소 사각형 크기·각도(±45로 접음). ok = 충분히 크고 화면 안.
+
+    [수정 2026-12-21] 테이프 등 속 찬 파란 것은 뺀 후보(grooves) 중에서 고름.
+    near 가 없으면 넓이가 가장 큰 것(예전과 같음), 있으면 그 px 에 가장 가까운 것.
+    ok 인 후보가 있으면 그중에서 고름(화면 끝에 잘린 것은 ok 인 것이 없을 때만).
+
+    Args:
+        img: BGR 사진.
+        near: (x, y) px. 쟁반 위 사진에서는 놓기 기준 px, 기다릴 때는 앞 사진의 중심.
+
+    Returns:
+        dict | None: 고른 홈. 후보가 없으면 None.
+    """
+    cand = grooves(img)
+    if not cand:
         return None
-    c = max(c, key=cv2.contourArea)
-    area = cv2.contourArea(c)
-    x, y, w, hh = cv2.boundingRect(c)
-    (_, _), (a, b), ang = cv2.minAreaRect(c)
-    ang = ((ang + 45) % 90) - 45
-    mo = cv2.moments(c)
-    mc = (mo['m10'] / mo['m00'], mo['m01'] / mo['m00']) if mo['m00'] else (x + w / 2, y + hh / 2)
-    inside = x > 4 and y > 4 and x + w < img.shape[1] - 4 and y + hh < img.shape[0] - 4
-    ok = bool(area > GROOVE_MIN_AREA and inside and 0.7 < a / max(b, 1) < 1.4)
-    return dict(ok=ok, area=int(area), c=[round(mc[0], 1), round(mc[1], 1)],
-                wh=[round(a, 1), round(b, 1)], ang=round(ang, 2), box=[x, y, w, hh])
+    pool = [g for g in cand if g['ok']] or cand
+    if near is None:
+        return pool[0]
+    return min(pool, key=lambda g: float(np.hypot(g['c'][0] - near[0], g['c'][1] - near[1])))
 
 
 # ---- 배경 맞춤 (cycle.cam_register) ----

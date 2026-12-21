@@ -77,9 +77,10 @@ def test_on_goal_cell_job_is_claimed_too():
 
 
 def test_real_cell_motions_file_arms():
-    """설치된 cell_motions.yaml 의 COOK_FRIED_RICE 는 세 팔을 씀.
+    """설치된 cell_motions.yaml 의 COOK_FRIED_RICE 는 두 팔을 씀.
 
     [수정 2026-12-19] 이름 동작 순서: aa85·aab4 + 이송 팔 aa1f.
+    [수정 2026-12-21] aa1f 는 조리 순서에서 뺌(서빙 LOAD 로 이송): aa85·aab4.
     """
     from ament_index_python.packages import get_package_share_directory
 
@@ -89,7 +90,7 @@ def test_real_cell_motions_file_arms():
     m = _master()
     m._motions = tool_motion.load_config(path)
     assert m._goal_arms(_goal('cook_cell', 'COOK_FRIED_RICE')) == [
-        'cook_arm_a', 'cook_arm_b', 'jetcobot_aa1f']
+        'cook_arm_a', 'cook_arm_b']
 
 
 def test_one_arm_tool_motion_leaves_other_arm_free():
