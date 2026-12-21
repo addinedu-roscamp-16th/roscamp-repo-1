@@ -1,0 +1,10 @@
+# [수정 2026-12-03] test_map_v06b 에서 조리대 쪽(-x) 벽만 10 cm 바깥으로 옮긴 지도.
+# v06b 통로 길이 1.900 m 가 줄자(2.010 m)·pinky3 라이다(2.004 m)보다 짧아
+# 2.000 m 로 늘림. 원점 x 만 -0.201 -> -0.301, 나머지 칸·좌표는 v06b 와 같음.
+image: test_map_v07.pgm
+mode: trinary
+resolution: 0.01
+origin: [-0.3010, -0.3610, 0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196

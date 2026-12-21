@@ -1,0 +1,9 @@
+[Unit]
+Description=FryBot read-only main comparison
+[Service]
+WorkingDirectory=%h/FryBot/monitor/metrics
+ExecStart=/usr/bin/sg docker -c "/usr/bin/python3 %h/FryBot/monitor/audit.py"
+Restart=on-failure
+RestartSec=10
+[Install]
+WantedBy=default.target

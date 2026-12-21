@@ -1,0 +1,26 @@
+services:
+  monitor:
+    image: backend-api:latest
+    pull_policy: never
+    container_name: frybot-monitor
+    network_mode: host
+    environment:
+      PC_A_IP: ${PC_A_IP:?Set PC_A_IP}
+      PC_B_IP: ${PC_B_IP:?Set PC_B_IP}
+    entrypoint: ["python","-I","-B","/monitor/server.py"]
+    working_dir: /monitor
+    user: "65534:65534"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 160m
+    cpus: 0.6
+    volumes:
+      - ./web:/monitor:ro
+      - ./metrics:/metrics:ro
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request as u;u.urlopen('http://127.0.0.1:8787/state', timeout=2)"]
+      interval: 15s
+      timeout: 4s
+      retries: 3

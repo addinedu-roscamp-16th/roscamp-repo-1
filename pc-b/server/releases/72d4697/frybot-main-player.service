@@ -1,0 +1,11 @@
+[Unit]
+Description=FryBot main SIM voice output
+After=pipewire.service
+[Service]
+WorkingDirectory=%h/FryBot/releases/72d4697
+ExecStart=/usr/bin/python3 -B %h/FryBot/releases/72d4697/player.py
+Restart=always
+RestartSec=4
+NoNewPrivileges=yes
+[Install]
+WantedBy=default.target

@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(status73)
+find_package(ament_cmake REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(frybot_interfaces REQUIRED)
+add_executable(status73 main.cpp)
+ament_target_dependencies(status73 rclcpp frybot_interfaces)

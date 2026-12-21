@@ -1,0 +1,9 @@
+[Unit]
+Description=FryBot read-only Docker status collector
+[Service]
+WorkingDirectory=%h/FryBot/monitor/metrics
+ExecStart=/usr/bin/sg docker -c "/usr/bin/python3 %h/FryBot/monitor/collect.py"
+Restart=on-failure
+RestartSec=10
+[Install]
+WantedBy=default.target

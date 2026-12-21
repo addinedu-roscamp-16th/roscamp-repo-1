@@ -1,0 +1,10 @@
+[Unit]
+Description=FryBot simulation voice announcements (domain 74)
+After=pipewire.service
+[Service]
+WorkingDirectory=%h/FryBot/sim-voice
+ExecStart=/usr/bin/sg docker -c "/usr/bin/python3 -B %h/FryBot/sim-voice/speaker.py"
+Restart=always
+RestartSec=6
+[Install]
+WantedBy=default.target
