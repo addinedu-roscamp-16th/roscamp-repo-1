@@ -22,8 +22,8 @@ python3 -m unittest -v
 Python 3.12, FFmpeg, 신뢰하는 로컬 가중치가 필요합니다. 검증 버전은 torch 2.15.0+cu132, ultralytics 8.4.203, openai-whisper 20250625, OpenCV 5.0.0입니다. CPU 추론으로 실행했습니다. 영상·음성 파일과 모델은 저장소에 넣지 않습니다.
 
 ```bash
-python3 recorded.py --video recording.mp4 --yolo yolo11n.pt --text '휴대폰을 찾아 주세요' > result.json
-python3 recorded.py --video recording.mp4 --yolo yolo11n.pt --audio command.wav --whisper small.pt --language ko > voice.json
+python3 recorded.py --video recording.mp4 --yolo yolo11n.pt --text '휴대폰을 찾아 주세요' --offline > result.json
+python3 recorded.py --video recording.mp4 --yolo yolo11n.pt --audio command.wav --whisper small.pt --language ko --offline > voice.json
 python3 -B -m unittest -v
 ```
 
@@ -31,7 +31,7 @@ python3 -B -m unittest -v
 
 ### Colab CPU와 GCP용 작업 이미지
 
---colab 옵션을 붙이면 로그인된 colab CLI로 decide.py를 CPU 세션에서 실행하고 결과를 로컬 판단과 대조합니다. 입력은 허용된 대상 이름과 표본별 검출 이름 목록입니다. 영상·음성·전사문은 보내지 않습니다. 세션은 CLI가 실행 후 종료합니다. 통신 실패 시 작업을 진행하지 마세요. colab --public-api status로 남은 세션을 확인하세요.
+기본 실행은 Colab CPU 세션을 할당하며 컴퓨팅 단위가 소모될 수 있습니다. --offline은 로컬 전용입니다. 기본값 또는 --colab을 사용하면 로그인된 colab CLI로 decide.py를 CPU 세션에서 실행하고 결과를 로컬 판단과 대조합니다. 입력은 허용된 대상 이름과 표본별 검출 이름 목록입니다. 영상·음성·전사문은 보내지 않습니다. 세션은 CLI가 실행 후 종료합니다. 통신 실패 시 작업을 진행하지 마세요. colab --public-api status로 남은 세션을 확인하세요.
 
 ```bash
 docker build -t frybot-vla:colab-1221 .
@@ -49,3 +49,23 @@ python3 -B sim_preview.py < result.json
 ```
 
 동일한 실행 ID를 ROS와 로컬 SIM API에서 확인하고 /frybot_demo/vla/preview에 결과만 한 번 발행합니다. 자체 확인용 구독자가 수신하면 SIM_RECEIVED를 출력합니다. FMS 명령, 실제 로봇 동작, 관리자 화면 표시 기능은 없습니다. ROS 도메인 73은 실행 전에 거부합니다.
+
+## JetCobot aa85 연결 준비
+
+목표는 FryBot의 jetcobot3 / jetcobot_aa85 / cook_arm_a입니다. recorded.py는 기본적으로 Colab에서 규칙 기반 판단을 받고 로컬에서 같은 결과인지 확인합니다. Codex API 호출이 없습니다. 대상 표시 요청은 접시 집기 지시로 변환되지 않습니다. 아직 SmolVLA 모델 학습·추론은 포함하지 않습니다.
+
+PC B에서 검증된 ROS 환경을 불러온 뒤 실행합니다.
+
+```bash
+cd ~/FryBot/integration-1221/tools/vla_demo
+source ~/FryBot/ros-docker/host-env.bash 74
+source ~/FryBot/releases/verify-c37a6cb/install/local_setup.bash
+python3 -B arm_check.py
+python3 -B arm_check.py --observe 74
+```
+
+첫 명령은 네트워크 없이 실제 ArmJob Goal/Feedback/Result 직렬화와 접시 집기 5단계, 놓기 6단계를 검사합니다. 두 번째는 SIM의 마스터와 팔 상태를 6초간 읽습니다. --observe 73은 실물 점검 시간에 해당 도메인 설정으로만 사용하세요. 어느 경로에도 명령 전송 기능은 없습니다. 관찰 결과는 구동 허가가 아닙니다.
+
+- 관제 인터페이스는 /frybot_arm/arm_job, cook_cell입니다. PICK_PLATE와 PLACE_PLATE는 기존 조리 공정 일부로, 독립 실행의 시작·종료 자세를 확인해야 합니다.
+- /cook_arm_a/joint_states 6축은 라디안입니다. 대기 자세 설정은 도 단위입니다. off_base는 설정한 기준 자세와 다르다는 뜻입니다. 그리퍼 위치와 실제 파지 여부는 이 6개 값만으로 알 수 없습니다.
+- SmolVLA 데이터 수집 전 aa85 카메라의 실제 보정 상태와 그리퍼 피드백을 확인하세요. 같은 시각 기준으로 카메라 영상·관절 관측·별도 그리퍼 실측·제어 목표·지시·성공 여부를 기록해야 합니다. 현재 녹화 영상의 휴대폰 검출 결과는 로봇 시연 데이터로 쓰지 않습니다.

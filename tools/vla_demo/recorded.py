@@ -58,7 +58,12 @@ def main():
     p.add_argument("--end", type=int)
     p.add_argument("--samples", type=int, default=5)
     p.add_argument("--previews", type=Path)
-    p.add_argument("--colab", action="store_true")
+    backend = p.add_mutually_exclusive_group()
+    backend.add_argument("--colab", dest="colab", action="store_true",
+                         help="Use a disposable Colab CPU job (default)")
+    backend.add_argument("--offline", dest="colab", action="store_false",
+                         help="Local checks only, no Colab session")
+    p.set_defaults(colab=True)
     a = p.parse_args()
     try:
         if a.audio and not a.whisper:
@@ -69,12 +74,14 @@ def main():
         text = listen(a.audio, a.whisper, a.language) if a.audio else a.text
         data = dict(target=target_for(text), frames=scan(
             a.video, a.yolo, a.start, a.end, a.samples, a.previews))
-        if a.colab:
+        backend = "offline"
+        if a.colab and data["target"] is not None:
             from colab_job import run
             result = run(data)
+            backend = "colab"
         else:
             result = decide(data)
-        print(json.dumps(dict(observation=data, decision=result), ensure_ascii=False))
+        print(json.dumps(dict(observation=data, decision=result, backend=backend), ensure_ascii=False))
     except Exception as exc:
         print(json.dumps(dict(decision=dict(mode="SIM_ONLY", action="HOLD",
                                             reason=type(exc).__name__))))

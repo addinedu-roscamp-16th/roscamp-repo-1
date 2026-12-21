@@ -20,6 +20,9 @@ def run(data):
     result = subprocess.run(args, capture_output=True, text=True)
     records = [s.partition("FRYBOT_RESULT=")[2] for s in result.stdout.splitlines()
                if "FRYBOT_RESULT=" in s]
-    if result.returncode or len(records) != 1 or json.loads(records[0]) != expected:
+    if result.returncode or len(records) != 1:
+        raise RuntimeError("Colab result unavailable")
+    response = json.loads(records[0])
+    if response != expected:
         raise RuntimeError("Colab result unavailable or inconsistent")
-    return expected
+    return response
