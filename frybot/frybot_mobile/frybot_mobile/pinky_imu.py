@@ -8,7 +8,10 @@ robot.launch.py 가 드라이버와 함께 띄운다(기본 켜짐, 끄기 imu:=
 # [수정 2026-12-15] 작업 지시 60: 새 파일(pinky_pro 의 pinky_imu_bno055 참고)
 import collections
 from collections.abc import Callable
+import logging
+from logging import handlers
 import math
+import os
 import time
 
 import rclpy
@@ -25,7 +28,13 @@ RATE_DEFAULT = 30.0  # Hz
 RATE_MAX = 100.0  # Hz, 센서 융합 주기
 # [수정 2026-12-17] 작업 지시 82(T-140): 충돌 감지를 켜면(read_rate > rate) 튄
 # 값을 바로 다시 읽어 확인하고, 발행 사이에 지나간 충격을 다음 발행에 실음
-REREADS = 2  # 튄 값 하나에 다시 읽는 횟수
+# [수정 2026-12-17] 작업 지시 85(T-149): REREADS 2 -> READS_MAX 4. 의심값은
+# 값 블록과 확인 블록(bno055.REG_CHECK)을 번갈아 읽어, 이어 읽은 둘이 맞아야
+# 받음. 같은 자리를 다시 읽기만 하면 같은 모양으로 이어 깨진 값이 통과했음
+READS_MAX = 4
+SUSPECT_ACC = 4.0  # m/s^2, 기준에서 이보다 벗어나면 확인하고 원본을 남김
+RAW_FILE = '~/.ros/imu_hits.csv'  # 의심값의 원본 바이트
+RAW_BYTES = 2_000_000  # 파일 하나의 상한. 넘으면 .1 로 옮기고 새로 씀
 HOLD_ACC = 3.0  # m/s^2, 기준에서 이보다 벗어난 값만 실음(추정)
 RETRY_SEC = 10.0  # 초기화 실패 뒤 다시 시도하는 간격
 LOST_SEC = 1.0  # 읽기가 이만큼 이어서 실패하면 다시 초기화
@@ -84,6 +93,7 @@ class PinkyImu(Node):
         # [수정 2026-12-15] 작업 지시 61: I2C 값이 깨지는 로봇이 있어 튄 값을
         # 버리고, 버린 비율을 이유별로 남김
         self._filter = bno055.JumpFilter()
+        self._raw = None  # 원본 기록기(처음 쓸 때 엶)
         self._counts = collections.Counter()  # 'ok' 또는 버린 이유 -> 횟수
         self._next_report = 0.0  # time.monotonic 기준
         self._publisher = self.create_publisher(Imu, 'imu_raw', 10)
@@ -128,23 +138,78 @@ class PinkyImu(Node):
 
     # [수정 2026-12-17] 작업 지시 82(T-140): 신규
     def _read(self) -> bno055.ImuSample:
-        """한 번 읽는다. 빨리 읽을 때는 튄 값을 바로 다시 읽어 본다.
+        """한 번 읽는다. 빨리 읽을 때는 의심값을 바로 확인한다.
 
-        센서 값은 10 ms 마다 바뀌고 한 번 읽는 데 약 3 ms 걸리므로, 실제
-        충격이면 다시 읽어도 거의 같고 깨진 값이면 다르다.
+        [수정 2026-12-17] 작업 지시 85(T-149): 깨졌거나, 튀었거나, 평소에서
+        SUSPECT_ACC 넘게 벗어난 값은 확인 블록(선형가속도 + 중력)과 번갈아
+        읽는다. 이어 읽은 둘이 맞으면 실제 움직임으로 받는다. 센서 값은
+        10 ms 마다 바뀌어 사이에 걸리면 안 맞을 수 있으므로 READS_MAX 번까지
+        읽는다. 의심값은 원본을 파일에 남긴다.
 
         Raises:
             OSError: I2C 읽기 실패.
-            ValueError: 깨진 값이거나, 다시 읽은 값과 맞지 않을 때.
+            ValueError: 깨진 값이거나, 끝까지 맞지 않을 때.
         """
-        for left in range(REREADS if self._fast else 0, -1, -1):
+        if not self._fast:
+            return self._filter.check(bno055.read(self._bus, self._address))
+        start, blocks = time.monotonic(), []
+        got = last = error = None
+        size = 0.0
+        while got is None and len(blocks) < READS_MAX:
+            check = len(blocks) % 2 == 1
+            blocks.append(bytes(self._bus.read_i2c_block_data(
+                self._address, bno055.REG_CHECK if check else bno055.REG_DATA,
+                bno055.DATA_LEN)))
             try:
-                return self._filter.check(
-                    bno055.read(self._bus, self._address))
-            except bno055.BadDataError as error:
-                if error.reason != 'jump' or not left:
-                    raise
-        raise AssertionError('unreachable')
+                sample = (bno055.decode_check if check else bno055.decode)(
+                    blocks[-1], bno055.GYRO_FULL)
+            except bno055.BadDataError as bad:
+                error, last = bad, None
+                continue
+            gap = self._base.gap(sample.acceleration)
+            size = max(size, gap)
+            if gap <= SUSPECT_ACC and not self._filter.far(sample):
+                got = sample  # 평소 값(앞에 읽은 것이 깨진 값)
+            elif last is not None and bno055.close(sample, last,
+                                                   bno055.ACC_MATCH):
+                got = last if check else sample
+            last = sample
+        if len(blocks) > 1:
+            self._note_raw(
+                'ok' if got else getattr(error, 'reason', 'jump'), size,
+                time.monotonic() - start, blocks)
+        if got is not None:
+            return self._filter.accept(got)
+        error = error or bno055.BadDataError(
+            'jump', f'BNO055 value jumped by {size:.1f} m/s^2')
+        # 한 번 깨진 값은 다시 읽으면 풀리므로 여기까지 오면 충격일 수 있음
+        self.get_logger().warning(
+            f'충격 의심: {len(blocks)}번 읽어도 맞지 않아 버림({error})',
+            throttle_duration_sec=1.0)
+        raise error
+
+    # [수정 2026-12-17] 작업 지시 85(T-149): 신규
+    def _note_raw(self, result: str, size: float, took: float,
+                  blocks: list[bytes]) -> None:
+        """의심값의 원본을 RAW_FILE 에 한 줄 남긴다(평소 값은 안 남김).
+
+        칸: 벽시계(초), 결과, 벗어난 크기, 읽은 횟수, 걸린 ms, 블록들(16진수,
+        값 블록과 확인 블록이 번갈아 있음).
+        """
+        if self._raw is None:
+            # 다른 로그 설정과 섞이지 않게 이름으로 공유하지 않음
+            self._raw = logging.Logger('imu_hits')  # noqa: LOG001
+            path = os.path.expanduser(RAW_FILE)
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                self._raw.addHandler(handlers.RotatingFileHandler(
+                    path, maxBytes=RAW_BYTES, backupCount=1))
+            except OSError as error:
+                self._raw.addHandler(logging.NullHandler())
+                self.get_logger().warning(f'IMU 원본을 남기지 못함: {error}')
+        self._raw.info('%.3f,%s,%.2f,%d,%.1f,%s', time.time(), result, size,
+                       len(blocks), took * 1000,
+                       ' '.join(b.hex() for b in blocks))
 
     # [수정 2026-12-17] 작업 지시 82(T-140): 신규
     def _pick(self, stamp, sample: bno055.ImuSample) -> tuple | None:

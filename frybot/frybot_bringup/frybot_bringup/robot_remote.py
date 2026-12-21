@@ -7,10 +7,11 @@
     # [수정 2026-11-20] 팔 Pi 에서 칠 명령 출력
     ros2 run frybot_bringup robot_remote jetcobot1 --arm-command
 
-Hosts, user and password come from the registry ~/.config/frybot/robots.yaml.
-[수정 2026-11-18] T-30·P2: 비밀번호가 든 등록부는 저장소 밖에만 둠. 패키지에는
-비밀번호 없는 config/robots.example.yaml 만 있으니 ~/.config/frybot/robots.yaml
-로 복사해 채움(패키지의 config/robots.yaml 을 대신 읽던 것은 없앰).
+Hosts, user and password come from the registry config/registry/robots.yaml.
+[수정 2026-12-18] 작업 지시 92: 등록부(비밀번호 포함)를 저장소의
+frybot_bringup/config/registry/ 로 옮김(사용자 결정, T-30 의 저장소 밖 보관을
+되돌림). 기본은 설치된 share/frybot_bringup/config/registry/robots.yaml.
+그것이 없고 예전 위치 ~/.config/frybot/robots.yaml 이 있으면 그것을 읽음.
 robots_file 인자로 다른 파일을 줄 수 있음.
 real.launch.py runs one "up" process per robot, so one launch on the central PC starts the whole fleet.
 [수정 2026-11-20] 등록부의 arms 구역(서빙 팔)을 읽음. enabled 이고 mount 가
@@ -36,7 +37,10 @@ import time
 
 import yaml
 
-USER_FILE = os.path.expanduser('~/.config/frybot/robots.yaml')  # 기본 등록부
+# [수정 2026-12-18] 작업 지시 92: 기본 등록부는 저장소(registry/), 예전
+# 위치(~/.config/frybot)는 저장소 파일이 없을 때의 예비
+USER_FILE = os.path.expanduser('~/.config/frybot/robots.yaml')  # 예전 위치
+REGISTRY_DIR = os.path.join('config', 'registry')  # 패키지 share 기준
 # STACK: pgrep/pkill -f 패턴. '[r]obot' 처럼 한 글자를 []로 감싸면 패턴
 # 글자 자체와는 맞지 않아, 이 명령을 실행하는 셸을 스스로 죽이지 않음
 # what belongs to the robot-side stack: stopped before a start and by --stop
@@ -67,13 +71,30 @@ def registry_file(path=''):
         path: robots_file 인자. 비었으면 기본 위치.
 
     Returns:
-        path 가 있으면 그대로, 없으면 USER_FILE. 있는지는 보지 않음.
+        path 가 있으면 그대로, 없으면 저장소 등록부(없고 USER_FILE 이
+        있으면 USER_FILE).
     """
     if path:
         return path
-    # [수정 2026-11-18] P2: 사용자 파일 경로(머리말 참고). 파일이 없으면
-    # registry_missing 이 안내함
-    return USER_FILE
+    # [수정 2026-12-18] 작업 지시 92: 저장소 등록부 → 없으면 예전 위치.
+    # 둘 다 없으면 저장소 경로를 돌려주고 registry_missing 이 안내함
+    repo = repo_registry()
+    if not os.path.isfile(repo) and os.path.isfile(USER_FILE):
+        return USER_FILE
+    return repo
+
+
+# [수정 2026-12-18] 작업 지시 92: 신규
+def repo_registry() -> str:
+    """설치된 패키지의 기본 등록부 경로(있는지는 보지 않음)."""
+    from ament_index_python.packages import PackageNotFoundError
+    from ament_index_python.packages import get_package_share_directory
+    try:
+        share = get_package_share_directory('frybot_bringup')
+    except PackageNotFoundError:
+        # 설치 전(소스에서 바로 실행): 이 파일 옆 패키지 폴더 기준
+        share = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(share, REGISTRY_DIR, 'robots.yaml')
 
 
 # [수정 2026-11-18] T-30: 등록부가 없으면 빈 목록·traceback 대신 안내 한 줄
@@ -93,8 +114,10 @@ def registry_missing(path: str = '') -> str:
     from ament_index_python.packages import get_package_share_directory
     example = os.path.join(get_package_share_directory('frybot_bringup'),
                            'config', EXAMPLE_NAME)
+    # [수정 2026-12-18] 작업 지시 92: 안내할 위치를 저장소 등록부로
     return (f'로봇 등록부가 없습니다: {found}. {example} 을 '
-            f'{USER_FILE} 로 복사해 채우세요(권한 600)')
+            'src/frybot/frybot_bringup/config/registry/robots.yaml 로 '
+            '복사해 채우고 빌드하세요')
 
 
 def load_registry(path=''):
@@ -730,7 +753,10 @@ def main(argv=None):
     # 등록된 로봇 전부(--arm-command 면 켜진 팔 전부)
     ap.add_argument('--all', action='store_true')
     ap.add_argument('--robots-file', default='',
-                    help='registry yaml (default: ~/.config/frybot/robots.yaml;'
+                    # [수정 2026-12-18] 작업 지시 92: 기본 위치 설명
+                    help='registry yaml (default: config/registry/robots.yaml'
+                         ' of frybot_bringup, else'
+                         ' ~/.config/frybot/robots.yaml;'
                          ' exits with a hint if missing)')
     ap.add_argument('--map-id', default='', help='measured map id for robot.launch.py')
     # [수정 2026-11-18] --map(로봇의 지도 yaml)을 지움. map_id 지도만 씀

@@ -4,8 +4,9 @@
   ros2 launch frybot_bringup robots.launch.py map_id:=test_map_v001 robots:=2  # only pinky1 and pinky2
 
 real.launch.py includes the same processes, so normally that one launch is all you run.
-[수정 2026-11-18] T-30: 등록부는 ~/.config/frybot/robots.yaml
-(형식은 config/robots.example.yaml). 없으면 안내 로그만 남김.
+[수정 2026-12-18] 작업 지시 92: 등록부는 config/registry/robots.yaml(저장소,
+없으면 예전 ~/.config/frybot/robots.yaml). 형식은 config/robots.example.yaml.
+없으면 안내 로그만 남김.
 """
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction

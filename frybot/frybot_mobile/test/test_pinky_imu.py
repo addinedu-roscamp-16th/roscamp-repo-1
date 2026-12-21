@@ -8,6 +8,7 @@ import pytest
 import rclpy
 
 from frybot_mobile import bno055
+from frybot_mobile import collision
 from frybot_mobile import pinky_imu
 
 NO_REPLY = OSError(121, 'Remote I/O error')
@@ -17,6 +18,13 @@ def _frame(acc=(0, 0, 981), gyro=(0, 0, 0), quat=(16384, 0, 0, 0)) -> bytes:
     """원본 배치의 32바이트. 쓰지 않는 지자기·오일러는 눈에 띄는 값."""
     return struct.pack('<16h', *acc, 111, 222, 333, *gyro, 444, 555, 666,
                        *quat)
+
+
+def _check(data: bytes) -> bytes:
+    """_frame 과 같은 순간의 확인 블록(선형가속도 + 중력 = 가속도)."""
+    raw = struct.unpack('<16h', data)
+    return struct.pack('<16h', *raw[6:9], 444, 555, 666, *raw[12:],
+                       raw[0], raw[1], raw[2] - 980, 0, 0, 980)
 
 
 class _Clock:
@@ -61,10 +69,11 @@ class _Bus:
         self.writes.append((register, value))
 
     def read_i2c_block_data(self, address, register, length):
-        assert (register, length) == (0x08, 32)
+        # [수정 2026-12-17] 작업 지시 85(T-149): 확인 블록(0x14)도 냄
+        assert register in (0x08, 0x14) and length == 32
         if isinstance(self.data, Exception):
             raise self.data
-        return list(self.data)
+        return list(self.data if register == 0x08 else _check(self.data))
 
     def close(self):
         self.closed = True
@@ -189,8 +198,9 @@ def test_initialize_waits_for_valid_data():
 
 
 @pytest.fixture(name='make_node')
-def _make_node(monkeypatch):
+def _make_node(monkeypatch, tmp_path):
     """이 PC 안에서만 보이는 노드를 만들고 발행 메시지를 모은다."""
+    monkeypatch.setattr(pinky_imu, 'RAW_FILE', str(tmp_path / 'hits.csv'))
     monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
     monkeypatch.setattr(pinky_imu.time, 'sleep', lambda s: None)
     rclpy.init(domain_id=99)
@@ -338,6 +348,92 @@ def test_short_impact_reaches_the_topic(make_node, monkeypatch, ticks):
     # 튄 첫 값은 바로 다시 읽으므로 한 번 더 같은 값이 읽힘
     out = node.run(0.5, hit, hit, *[hit] * (ticks - 1))
     assert out.count(-9.0) >= 1 and out[-1] == 0.0
+
+
+# [수정 2026-12-17] 작업 지시 85(T-149): 아래 여섯은 신규
+@pytest.mark.parametrize('z', [512, 640, 672])
+@pytest.mark.parametrize('reads', [1, 2, 3, 4, 8])
+def test_repeated_corruption_of_the_value_block(make_node, monkeypatch, z,
+                                                reads):
+    """같은 모양으로 이어 깨져도(5.12, 6.40, 6.72) 확인 블록과 달라 버린다."""
+    node = _Fast(make_node, monkeypatch)
+    real, left = node.bus.read_i2c_block_data, [reads]
+
+    def read(address, register, length):
+        data = real(address, register, length)
+        if register == 0x08 and left[0]:
+            left[0] -= 1
+            return list(_frame(acc=(0, 0, 981 - z)))
+        return data
+
+    monkeypatch.setattr(node.bus, 'read_i2c_block_data', read)
+    node.run(0.5)
+    assert left == [0]
+    assert {round(m.linear_acceleration.z, 2) for m in node.node.sent} \
+        == {9.81}
+
+
+@pytest.mark.parametrize('z', [512, 640, 672])
+def test_both_blocks_broken_the_same_way_is_never_strong(
+        make_node, monkeypatch, z):
+    """두 블록이 똑같이 깨지면 통과하지만 강한 충격은 아니다."""
+    node = _Fast(make_node, monkeypatch)
+    guard = collision.CollisionGuard('stop', ((0.06, 0.06), (-0.11, -0.06)))
+    node.run(0.5, *[_frame(acc=(0, 0, 981 - z))] * 6)
+    for k, m in enumerate(node.node.sent * 3):
+        a = m.linear_acceleration
+        guard.on_imu((a.x, a.y, a.z), k / 30, 0.0)
+    assert not guard.locked
+
+
+def test_fast_spin_of_a_hard_hit_is_kept(make_node, monkeypatch):
+    """6 rad/s 로 도는 강한 충격도 버리지 않는다(전에는 range 로 버림)."""
+    hit = _frame(acc=(-2000, 500, 981), gyro=(0, 0, 344 * 16))
+    node = _Fast(make_node, monkeypatch)
+    assert -20.0 in node.run(0.5, hit, hit)
+    assert max(m.angular_velocity.z for m in node.node.sent) \
+        == pytest.approx(math.radians(344), abs=0.01)
+
+
+def test_value_that_changes_between_two_reads(make_node, monkeypatch):
+    """두 블록 사이에 센서 값이 바뀌어도 다음 읽기로 맞는다."""
+    first, then = _frame(acc=(-900, 0, 981)), _frame(acc=(1500, 0, 981))
+    out = _Fast(make_node, monkeypatch).run(0.5, first, then, then)
+    assert 15.0 in out and -9.0 not in out
+
+
+def test_unconfirmed_reads_are_reported(make_node, monkeypatch):
+    """끝까지 안 맞으면 버리고 '충격 의심'을 남긴다."""
+    node = _Fast(make_node, monkeypatch)
+    said = []
+    monkeypatch.setattr(node.node.get_logger(), 'warning',
+                        lambda text, **kw: said.append(text))
+    out = node.run(0.5, *[_frame(acc=(a, 0, 981))
+                          for a in (-900, 900, 30000, 2000)])
+    assert set(out) == {0.0}
+    assert len(said) == 1 and '충격 의심: 4번' in said[0]
+
+
+def test_raw_file_only_for_suspects(make_node, monkeypatch, tmp_path):
+    """평소에는 파일이 없고, 의심값만 원본과 함께 남으며 크기가 묶인다."""
+    monkeypatch.setattr(pinky_imu, 'RAW_BYTES', 2000)
+    node, path = _Fast(make_node, monkeypatch), tmp_path / 'hits.csv'
+    path.unlink(missing_ok=True)     # 첫 값(기준 없음)의 기록
+    node.node._raw = None
+    node.run(1.0)
+    assert not path.exists()
+    hit = _frame(acc=(-900, 0, 981))
+    node.run(0.1, hit, hit)
+    rows = path.read_text(encoding='utf-8').splitlines()
+    assert len(rows) == 2            # 충격과 평소로 돌아온 값
+    cells = rows[0].split(',')
+    assert cells[1:4] == ['ok', '9.00', '2']
+    assert cells[5].split() == [hit.hex(), _check(hit).hex()]
+    for _ in range(40):
+        node.run(0.1, hit, hit)
+    names = sorted(p.name for p in tmp_path.iterdir())
+    assert names == ['hits.csv', 'hits.csv.1']
+    assert all(p.stat().st_size <= 2000 for p in tmp_path.iterdir())
 
 
 @pytest.mark.parametrize('bad', [

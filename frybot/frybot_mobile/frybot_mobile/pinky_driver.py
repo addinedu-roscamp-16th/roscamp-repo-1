@@ -119,7 +119,9 @@ class Pinky(Node):
             return
 
         self.get_logger().info("2. Initializing motors...")
-        if not self.driver.initialize_motors():
+        # [수정 2026-12-17] 작업 지시 84(T-147): 실패한 모터·단계·코드를 남김
+        if not self.driver.initialize_motors(
+                log=lambda text: self.get_logger().warning(text)):
             self.get_logger().error("Failed to initialize motors! Shutting down.")
             self.driver.terminate()
             return

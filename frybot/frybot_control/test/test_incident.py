@@ -612,6 +612,29 @@ def test_old_number_right_after_the_end_is_ignored(world):
     assert _row(w)['detail'].startswith('충격 5.5 m/s², 위아래')
 
 
+# [수정 2026-12-17] 작업 지시 85 후속: 로봇이 보낸 이유가 화면 문구로
+@pytest.mark.parametrize(('text', 'check', 'detail'), [
+    ('COLLISION:18001:24.9:90:-:tip', False,
+     '넘어짐(왼쪽), 충격 24.9 m/s²'),
+    ('COLLISION_CHECK:18002:12.6:0:1.8:still', True,
+     '충격 12.6 m/s², 앞, 물체 1.8 cm, 회전이 거의 없음'),
+    ('COLLISION_CHECK:18003:13.2:180:-:wall', True,
+     '충격 13.2 m/s², 뒤, 가까운 것은 지도 벽뿐'),
+    ('COLLISION_CHECK:18004:15.6:-90:-:still+none', True,
+     '충격 15.6 m/s², 오른쪽, 회전이 거의 없음, 라이다에 물체 없음'),
+    ('COLLISION:18005:11.4:0:2.0:turn', False,
+     '충격 11.4 m/s², 앞, 물체 2.0 cm, 스스로 돌던 중이라 회전은 근거 아님'),
+    ('COLLISION_CHECK:18006:12.0:0:-:new', True, '충격 12.0 m/s², 앞'),
+    (CHECK, True, '충격 6.0 m/s², 앞, 라이다에 물체 없음'),
+    (HIT, False, '충격 8.3 m/s², 왼쪽, 물체 3.1 cm')])
+def test_reason_reaches_the_screen(world, text, check, detail):
+    """이유 칸대로 문구가 나오고, 이유가 없는 예전 로봇은 전과 같다."""
+    w = world()
+    _report(w, 'pinky1', text, 0.3)
+    row = _row(w)
+    assert (row['check'], row['detail']) == (check, detail)
+
+
 def test_check_is_locked_until_the_admin_chooses(world):
     """확인 필요: 잠긴 채로 기다리고, 종료가 아니라 둘 중 하나를 고른다."""
     w = world()

@@ -20,6 +20,7 @@ safety:                   # 근거는 fleet_scenario.SafetyLimits
   probe_gap: 30.0         # 온도 기록이 끊긴 시간(초): 새 임무만 멈춤
 real:
   ssid: ax6000m_003_5G
-  robots_file: ~/.config/frybot/robots_ax6000.yaml
+  # [수정 2026-12-18] 작업 지시 92: 등록부를 저장소로 옮김(이전 ~/.config/frybot)
+  robots_file: ~/frybot_ws/src/frybot/frybot_bringup/config/registry/robots_ax6000.yaml
   domain_id: 73
   robot_dir: ~/pinky_reverse   # 로봇의 camera_hub.py, aruco_dock_counter.py

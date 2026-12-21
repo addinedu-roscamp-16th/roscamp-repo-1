@@ -133,6 +133,18 @@ class KnownFront:
         dy = np.maximum(np.maximum(j + j0 - fy, fy - j - j0 - 1), 0.0)
         return bool((np.hypot(dx, dy) <= k + 1e-9).any())
 
+    # [수정 2026-12-17] 작업 지시 85(T-149): 신규(충돌 확인용)
+    def wall_at(self, u: float, v: float, pose: tuple) -> bool:
+        """로봇 기준 점 (u, v)가 지도 벽 자리인지.
+
+        Args:
+            u: 앞 방향(m).
+            v: 왼쪽 방향(m).
+            pose: 이 로봇의 (x, y, yaw).
+        """
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        return self._wall(pose[0] + c * u - s * v, pose[1] + s * u + c * v)
+
     def unknown(self, scan, pose: tuple, lidar_yaw: float, half_w: float,
                 reach: float, now: float) -> float:
         """앞 띠에서 설명되지 않는 가장 가까운 점까지의 거리.

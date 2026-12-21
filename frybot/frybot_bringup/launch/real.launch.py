@@ -4,9 +4,13 @@
 
 Starts the central side (Web Service, Central Control, Task Manager) AND, over SSH, the robot side
 (`ros2 launch frybot_mobile robot.launch.py`) on every robot registered in
-~/.config/frybot/robots.yaml (address, user and password per robot).
+frybot_bringup/config/registry/robots.yaml (address, user and password
+per robot).
 Ctrl-C stops both sides.
-[수정 2026-11-18] T-30: 등록부는 저장소 밖(~/.config/frybot/robots.yaml)에 둠.
+[수정 2026-12-18] 작업 지시 92: 등록부를 저장소의 config/registry/ 로 옮김
+(사용자 결정, 비밀번호 포함). 그 파일이 없으면 예전
+~/.config/frybot/robots.yaml.
+[수정 2026-11-18] T-30: (옛 기록) 등록부는 저장소 밖에 뒀음.
 없으면 관제만 뜨고 그 사실을 로그로 알림. 형식은 config/robots.example.yaml.
   robots:=N        pinky1..pinkyN (default: every registered robot; pinky1
                    when nothing is registered or with remote:=false)
@@ -26,6 +30,10 @@ Ctrl-C stops both sides.
       출발 노드(roadmap.json 의 homes, 대기 위치)로 한 번 스스로 이동함
       ([수정 2026-11-17]).
   prefer_yield:=false   let robots drive round each other as before instead of waiting / stepping aside
+  bringup_stagger:=false  [수정 2026-12-18] 작업 지시 89: 로봇 프로그램을
+                   예전처럼 한꺼번에 띄움. 기본(true)은 한 대씩: 앞 로봇의 상태
+                   보고를 관제가 받거나 bringup_wait_sec(기본 60)초가 지나면
+                   다음 로봇(세 대 동시 기동의 DDS 탐색 폭주를 나눔)
 [수정 2026-11-17] B4: map_id 는 필수이며 실측 지도여야 함(비었거나 proto 이거나 없는 지도면 런치를 멈춤).
 실물 조리 팔은 아래 cooking:=true(작업 지시 20)로 연결함.
   plan_overhead:=2.27  [수정 2026-11-18] W6: 계획의 구간 지연(초), 기본 0.0.
@@ -333,9 +341,14 @@ def setup(context):
         # [수정 2026-12-15] 작업 지시 60: 로봇 런치의 기본이 켬이라 끌 때만 넘김
         if g('imu') != 'true':
             extra.append('imu:=false')
+        # [수정 2026-12-18] 작업 지시 89: bringup_stagger:=true 면 한 대씩
+        # (앞 로봇의 상태 보고 또는 bringup_wait_sec 초 뒤 다음 로봇)
+        stagger_sec = (float(g('bringup_wait_sec'))
+                       if g('bringup_stagger') == 'true' else 0.0)
         nodes += remote_bringup(robots, map_id, robots_file=g('robots_file'),
                                 poses=poses,
-                                discovery=discovery, extra_args=extra)
+                                discovery=discovery, extra_args=extra,
+                                stagger_sec=stagger_sec)
     # [수정 2026-11-18] T-38: 관제 PC 노드가 로봇을 직접 찾도록 로봇
     # 주소를 탐색 상대로 지정(터미널에 있던 값은 앞에 유지). 노드보다
     # 먼저 적용되도록 FRYBOT_MAP_ID 바로 뒤에 넣음
@@ -455,6 +468,9 @@ def generate_launch_description():
             # [수정 2026-12-15] 작업 지시 55: 송신기 입력(lab·oneview),
             # OneView 융합 판정 주소
             ('occupancy_source', 'lab'),
-            ('occupancy_oneview_url', 'http://127.0.0.1:5185')]
+            ('occupancy_oneview_url', 'http://127.0.0.1:5185'),
+            # [수정 2026-12-18] 작업 지시 89: 로봇 프로그램 차례 기동(기본
+            # 켬)과 한 대를 기다리는 상한(초). false 면 예전처럼 동시에
+            ('bringup_stagger', 'true'), ('bringup_wait_sec', '60')]
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in args] +
                              [OpaqueFunction(function=setup)])

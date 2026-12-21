@@ -9,7 +9,8 @@
                                    (robots_file)의 모든 로봇. 등록부의
                                    camera_rotate 키가 있으면 그 회전
   robots_file:=<경로>              로봇 등록부
-                                   (기본 ~/.config/frybot/robots.yaml)
+                                   (기본 frybot_bringup/config/registry/
+                                   robots.yaml, 작업 지시 92)
   model:=yolov8s.pt                yolov8s.pt / yolo11s.pt / yolo26s.pt 등
   python:=<경로>                   ultralytics 가 설치된 가상 환경의 Python
                                    (기본 ~/venv/yolo/bin/python)
@@ -110,8 +111,10 @@ def generate_launch_description() -> LaunchDescription:
         LaunchDescription.
     """
     decl = [DeclareLaunchArgument('cameras', default_value=''),
-            DeclareLaunchArgument('robots_file',
-                                  default_value='~/.config/frybot/robots.yaml'),
+            # [수정 2026-12-18] 작업 지시 92: 등록부를 저장소로 옮김
+            DeclareLaunchArgument(
+                'robots_file',
+                default_value='~/frybot_ws/src/frybot/frybot_bringup/config/registry/robots.yaml'),
             DeclareLaunchArgument('python',
                                   default_value='~/venv/yolo/bin/python')]
     decl += [DeclareLaunchArgument(k, default_value=v) for k, v, _ in _ARGS]

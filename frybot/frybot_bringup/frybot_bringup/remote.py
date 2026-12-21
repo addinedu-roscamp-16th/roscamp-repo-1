@@ -1,6 +1,7 @@
 """Launch actions that start the registered robots over SSH.
 
-See robot_remote.py and the registry ~/.config/frybot/robots.yaml.
+See robot_remote.py and the registry config/registry/robots.yaml.
+[수정 2026-12-18] 작업 지시 92: 등록부를 저장소(config/registry/)로 옮김.
 [수정 2026-11-18] P2: 등록부 위치를 실제 경로로(예전 config/robots.yaml).
 """
 # [수정 2026-12-05] 작업 지시 29 11.5 B-7a: RViz 임시 폴더를 런치 종료 때 삭제
@@ -8,8 +9,14 @@ import atexit
 import os
 import shutil
 
+# [수정 2026-12-18] 작업 지시 89: 차례 기동(time, 사건 처리, wait_online 노드)
+import time
+
 from ament_index_python.packages import get_package_prefix
 from launch.actions import ExecuteProcess, LogInfo
+from launch.actions import RegisterEventHandler
+from launch.event_handlers import OnProcessExit
+from launch_ros.actions import Node
 
 # [수정 2026-11-20] T-47: load_arms, mounted_arms 추가(서빙 팔을 올린 로봇)
 from .robot_remote import load_arms
@@ -241,14 +248,21 @@ def static_peers(robot_ids: list, reg: dict) -> str:
 # [수정 2026-11-18] T-38: discovery 인자를 robot_remote 에 넘김
 # [수정 2026-11-23] T-57: extra_args(robot.launch.py 인자 '키:=값' 목록)를
 # 모든 로봇에 --arg 로 넘김. real.launch 의 ceiling_camera:=false 용
+# [수정 2026-12-18] 작업 지시 89: stagger_sec 추가(0 보다 크면 한 대씩)
 def remote_bringup(robot_ids, map_id='', robots_file='', poses=None,
-                   discovery='peers', extra_args=()):
-    """One SSH bring-up process per robot. Ctrl-C on the launch stops the robots too."""
+                   discovery='peers', extra_args=(), stagger_sec=0.0):
+    """One SSH bring-up process per robot.
+
+    Ctrl-C on the launch stops the robots too.
+    stagger_sec 가 0 보다 크면 세 대를 한꺼번에 띄우지 않고 stagger() 로
+    한 대씩 띄운다(앞 로봇이 상태를 보고하거나 stagger_sec 초가 지나면 다음).
+    """
     # 로봇마다 robot_remote <rid> 프로세스 하나(robot_remote.up). 등록부에
     # 없는 로봇은 기동하지 않고 손으로 띄우라는 로그만 남김
     reg = registered(robots_file)
     exe = os.path.join(get_package_prefix('frybot_bringup'), 'lib', 'frybot_bringup', 'robot_remote')
     acts = []
+    steps = []  # [수정 2026-12-18] 작업 지시 89: (로봇, 기동 동작) 순서
     for rid in robot_ids:
         if rid not in reg:
             acts.append(LogInfo(msg=f'{rid} is not in {registry_file(robots_file)}: start it on the robot by hand'))
@@ -267,4 +281,61 @@ def remote_bringup(robot_ids, map_id='', robots_file='', poses=None,
         # 스택 정지를 재시도(최대 4회, 회당 22초 제한)할 시간을 줌
         acts.append(ExecuteProcess(cmd=cmd, name=f'remote_{rid}', output='screen', emulate_tty=True,
                                    sigterm_timeout='100', sigkill_timeout='20'))
+        steps.append((rid, acts[-1]))
+    # [수정 2026-12-18] 작업 지시 89: 차례 기동이면 기동 프로세스만 사슬로
+    if stagger_sec > 0 and len(steps) > 1:
+        notes = [a for a in acts if not isinstance(a, ExecuteProcess)]
+        return notes + stagger(steps, stagger_sec)
     return acts
+
+
+# [수정 2026-12-18] 작업 지시 89: 신규. 세 대 동시 기동의 DDS 탐색 폭주를
+# 나누려고(86: 기동 중 PC→로봇 바이트의 97 % 가 탐색) 한 대씩 띄움
+def wait_online_node(rid: str, wait_sec: float) -> Node:
+    """로봇 한 대가 상태를 보고하거나 wait_sec 이 지나면 끝나는 노드.
+
+    Args:
+        rid: 기다릴 로봇.
+        wait_sec: 상한(초). 넘으면 경고를 남기고 끝남(wait_online).
+
+    Returns:
+        wait_online 노드 동작.
+    """
+    return Node(package='frybot_bringup', executable='wait_online',
+                name=f'wait_online_{rid}', output='screen',
+                parameters=[{'robot_ids': [rid],
+                             'timeout_sec': float(wait_sec)}])
+
+
+def stagger(steps: list, wait_sec: float, waiter=wait_online_node) -> list:
+    """기동 동작을 한 대씩 이어지게 묶는다.
+
+    로봇을 띄운 뒤 waiter(그 로봇)가 끝나면 다음 로봇을 띄운다. 기본
+    waiter 는 관제가 그 로봇의 상태 보고(/fleet/robot_status)를 처음 받을
+    때 끝난다. mobile_controller 가 준비돼 상태를 내기 시작한 때라서 Nav2·
+    위치 추정까지 올라온 뒤다. 런치를 내리는 중이면 다음 로봇을 띄우지 않음.
+
+    Args:
+        steps: [(로봇 이름, 그 로봇의 기동 동작), ...] 띄울 순서.
+        wait_sec: 한 대를 기다리는 상한(초).
+        waiter: (로봇, 상한) -> 끝나면 다음으로 넘어갈 프로세스 동작.
+
+    Returns:
+        런치에 넣을 동작 목록(첫 로봇 것. 나머지는 사건 처리로 이어짐).
+    """
+    total = len(steps)
+
+    def chain(i: int) -> list:
+        rid, act = steps[i]
+        out = [LogInfo(msg=f'차례 기동 {i + 1}/{total}: {rid} 시작 '
+                           f'({time.strftime("%H:%M:%S")})'), act]
+        if i + 1 == total:
+            return out
+        wait = waiter(rid, wait_sec)
+
+        def go_next(event, context):
+            # Ctrl-C 로 런치를 내리는 중에 끝난 것이면 다음을 띄우지 않음
+            return None if context.is_shutdown else chain(i + 1)
+        return out + [wait, RegisterEventHandler(OnProcessExit(
+            target_action=wait, on_exit=go_next))]
+    return chain(0) if steps else []
