@@ -12,3 +12,40 @@ python3 -m unittest -v
 ```
 
 01은 왼쪽, 02는 가운데, 03은 오른쪽입니다. 빨간 블록과 파란 블록을 지원합니다. 장면이 정의된 픽셀과 다르거나 대상이 모호하거나 경로가 막혔으면 HOLD로 화면을 유지합니다. PICK_PLACE는 미리보기용 표기입니다.
+
+## 녹화 영상과 음성으로 대상 찾기
+
+기존 합성 이미지 예제와 별도로 recorded.py가 영상의 일부 프레임에서 YOLO로 사람과 물체를 검출합니다. 명령은 텍스트 또는 Whisper 음성 전사 중 하나를 사용합니다. 학습된 로봇 행동 정책은 사용하지 않습니다. 허용 대상은 컵, 그릇, 숟가락, 포크, 휴대폰입니다. 원하는 대상이 매 표본에 하나씩 있고 사람 검출이 없을 때만 SHOW_TARGET을 제안합니다. 나머지는 HOLD입니다. 표본 사이의 변화, 누락된 사람, 손, 다른 장애물 및 물체의 동일성은 판정할 수 없습니다. 로봇 안전 판정에 사용하지 마세요.
+
+### PC A에서 파일로 검증
+
+Python 3.12, FFmpeg, 신뢰하는 로컬 가중치가 필요합니다. 검증 버전은 torch 2.15.0+cu132, ultralytics 8.4.203, openai-whisper 20250625, OpenCV 5.0.0입니다. CPU 추론으로 실행했습니다. 영상·음성 파일과 모델은 저장소에 넣지 않습니다.
+
+```bash
+python3 recorded.py --video recording.mp4 --yolo yolo11n.pt --text '휴대폰을 찾아 주세요' > result.json
+python3 recorded.py --video recording.mp4 --yolo yolo11n.pt --audio command.wav --whisper small.pt --language ko > voice.json
+python3 -B -m unittest -v
+```
+
+--start는 첫 프레임 번호, --end는 마지막 다음 번호입니다. --samples 기본값은 5입니다. --previews 디렉터리를 지정하면 주석을 붙인 원본 프레임을 로컬에 저장하므로 개인정보에 유의하세요. 처리 오류는 HOLD와 종료 코드 1을 반환합니다.
+
+### Colab CPU와 GCP용 작업 이미지
+
+--colab 옵션을 붙이면 로그인된 colab CLI로 decide.py를 CPU 세션에서 실행하고 결과를 로컬 판단과 대조합니다. 입력은 허용된 대상 이름과 표본별 검출 이름 목록입니다. 영상·음성·전사문은 보내지 않습니다. 세션은 CLI가 실행 후 종료합니다. 통신 실패 시 작업을 진행하지 마세요. colab --public-api status로 남은 세션을 확인하세요.
+
+```bash
+docker build -t frybot-vla:colab-1221 .
+# google-colab-cli 0.8.1이 설치된 로그인 환경에서 수행합니다.
+GOOGLE_CLOUD_QUOTA_PROJECT=oneteam-colab python3 docker_check.py < result.json
+```
+
+docker_check.py는 로컬에서 직접 빌드한 이미지에 단기 사용자 인증을 표준 입력으로 전달합니다. 신뢰할 수 있는 로컬 Docker에서만 사용하세요. 이미지·Git에 자격 증명을 넣지 않습니다. Cloud Run Job용 진입점은 cloud_entry.py입니다. 배포하려면 프로젝트 설정, 작업 실행 권한, 만료 전 교체할 단기 인증 파일(FRYBOT_ACCESS_FILE), GOOGLE_CLOUD_QUOTA_PROJECT와 FRYBOT_OBSERVATION이 필요합니다. FRYBOT_OBSERVATION은 result.json의 observation 객체만 JSON 문자열로 지정합니다. Cloud Run 배포와 인증 갱신 자동화는 검증하지 않았습니다.
+
+### PC B에서 SIM 미리보기 수신 확인
+
+```bash
+source ~/FryBot/ros-docker/host-env.bash 74
+python3 -B sim_preview.py < result.json
+```
+
+동일한 실행 ID를 ROS와 로컬 SIM API에서 확인하고 /frybot_demo/vla/preview에 결과만 한 번 발행합니다. 자체 확인용 구독자가 수신하면 SIM_RECEIVED를 출력합니다. FMS 명령, 실제 로봇 동작, 관리자 화면 표시 기능은 없습니다. ROS 도메인 73은 실행 전에 거부합니다.
