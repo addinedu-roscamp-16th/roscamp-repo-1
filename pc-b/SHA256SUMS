@@ -73,6 +73,13 @@ fe13bf8ab33c61349c9826067a844992439e934e79c20a4ed0d3825d0bc99b3a  ./operations/t
 2470bf1b4c669d6a23551f92476e915a23fda32de35d56a65cf7bcb064364d5d  ./operations/tools/occupancy_lab/scripts/validate_relocated.py
 bbeca60f61cca7c5393caab30414d225de42714ae60f6d7b557bc2aea6b716a9  ./operations/tools/occupancy_lab/scripts/validate_side_edges.py
 ac25aacb7bae2dd715738ea65f2e1cd305252b0c9783ee18bdb4d18fdd1b3f9d  ./operations/tools/occupancy_lab/scripts/validate_views.py
+f16c4a6632735e75378f847d7de41b8e7b487d51355ff83cd1ede868ce21eca3  ./ops/README.md
+89a25bf22dec5d0ae67cdce79761303f1625363cf50aa1c06959ac63879a4fab  ./ops/activate-sim.sh
+c3bc4685d4b0aadc5989a98751a4884e5b7073247aa3338b9324bc01487e5486  ./ops/build-sim.sh
+bef533dcca32ad63d96acc3f8befa387d8efed0e5037e81f3573329cc8ebd409  ./ops/check-api.sh
+6a0a4cca072fa32af561183db27d5e87f4b3805f9ff2192cce4e98048db54702  ./ops/check-sim.sh
+00d6a09e32665c93c55bc0269f10a4f61bb36faf00d69711a82426532bcea0ca  ./ops/frybot-frontend.service
+9b31c3be9500eaa4bdd0c03c06d83969d2780d425f7be4962e7e32d291dd964d  ./ops/status.py
 2d1073c3b1e978cfabe5ed545b5c762671dd7844a7c2f2a916f5a28ae8c0dd27  ./runtime/frybot_mobile/mobile_controller.py
 3df3dbb5cba54be16e1a287cd1f2aec3047ea9f184813e845c2c9b5b82f8cd48  ./runtime/frybot_web/httpd.py
 7e2255ba6de852c18470c2763e607624d12ede76e2aa84743854483390818ccb  ./server/amr.sh
@@ -93,9 +100,9 @@ b6060a2f36b59a1c1187e41985d373c91b64ad68447d7adaa416c81acaad6087  ./server/inspe
 1be93615215e7b44fdd9dfb6016b8e3c7116acc9eaf257935fba98c6b498fe7e  ./server/inspect_latest.py
 5b6b6f14f30e5f124bc583df217fc30d8b2169484abcad162609fb283317c9b9  ./server/live-hardware73.sh
 dacf962dd9af5865dcd98cd5bbeac79521d1812df8c31005ea018b9b31fe81e0  ./server/localdb.py
-88c806b3e35ea74b173a3fc36a8b7c99c448ef3b571d71b347ea83500fd67724  ./server/main-sync/pull.sh
+fe795a8e1545c5e4419e4d515923ac93ddba15b507c148dddff744e674aaf22f  ./server/main-sync/pull.sh
 e5e2a1e18edac071b994468f2cce6cf567fd211749ad2b6641610d207bb4aae1  ./server/migrate_api.py
-e32e8d2c9b7116ce5e39ffebcaa825309af3574476cbc56d6ab528717c2e78dc  ./server/monitor/audit.py
+65624602bb86b48b39dd9a9ac54882e2f0142d63fca4249f5735191f3d9a6eb8  ./server/monitor/audit.py
 05c2c7275ed16ae87fc7cfe2a3dbd2f3fde1965769c4598ea490c7c1d5047bfc  ./server/monitor/check-ids.sh
 22dfebfd392c0a96dbf88b7ceb57136ecfe0786197b3d0e20b21a1ba2852e8ae  ./server/monitor/collect.py
 f07b4c043e8abe8aa4f0f64ed64238e702659e170d4a0b2a1047ecbcbfa81ee1  ./server/monitor/compose.yaml

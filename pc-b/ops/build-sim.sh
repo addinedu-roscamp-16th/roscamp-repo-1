@@ -18,10 +18,13 @@ export ROS_DOMAIN_ID=99 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 export CMAKE_BUILD_PARALLEL_LEVEL=2 MAKEFLAGS=-j2
 colcon build --base-paths frybot --merge-install --install-base image/install --parallel-workers 2 --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF > build.log 2>&1 || { tail -40 build.log; exit 1; }
 python3 stage.py
+cp -a "$HOME/FryBot/releases/ros-72d4697dac/image/root" image/root
 cat > image/Dockerfile <<DOCKER
-FROM frybot-ros:jazzy-local
-USER root
-RUN mv /opt/frybot /opt/frybot-base
+FROM scratch
+COPY root/ /
+ENV HOME=/home/ane PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 LANG=C.UTF-8 TZ=Asia/Seoul OPENBLAS_NUM_THREADS=1
+WORKDIR /home/ane
+ENTRYPOINT ["/bin/bash","/app/entry.sh"]
 COPY install/ /opt/frybot/
 COPY entry.sh health.py hardware.py manifest.json /app/
 ENV FRYBOT_AI_GUIDES_URL=none

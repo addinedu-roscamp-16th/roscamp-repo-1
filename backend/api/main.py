@@ -1,5 +1,6 @@
 # FryBot API: the only door between ROS (laptop) and MySQL. ROS never touches the DB directly.
 import hashlib
+import math
 import json
 import os
 import time
@@ -11,7 +12,11 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pymysql
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
+import dashboard
+import provenance
+import logging
+import threading
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -20,12 +25,34 @@ app = FastAPI(title='FryBot API')
 MENU_KEY_TO_NAME = {'chicken': '치킨', 'fried_rice': '볶음밥'}
 
 
+FINAL = os.getenv('FRYBOT_SCHEMA') == 'final'
+DATA_SOURCE = provenance.configured_source(os.environ) if FINAL else None
+GUIDE = FINAL or os.getenv('FRYBOT_SCHEMA') == 'guide'
+SIM_ADMIN = os.getenv('FRYBOT_SIM_ADMIN') == '1'
+QTY_COLUMN = 'quantity' if GUIDE else 'qty'
+TABLE_STATES = {'ASSIGNED': 'RESERVED', 'IN_USE': 'OCCUPIED'} if GUIDE and not FINAL else {}
+API_STATES = {v: k for k, v in TABLE_STATES.items()}
+
+
+def guide_item(cur, order_id, menu_id, price, qty):
+    if qty < 1 or qty > 1000 or price * qty >= 10**10:
+        raise HTTPException(422, 'invalid order quantity or subtotal')
+    cur.execute('INSERT INTO order_item (order_id,menu_id,quantity,unit_price,subtotal) '
+                'VALUES (%s,%s,%s,%s,%s)', (order_id, menu_id, qty, price, price * qty))
+    item_id = cur.lastrowid
+    cur.executemany("INSERT INTO food_unit (order_item_id,unit_no,status) VALUES (%s,%s,'ORDERED')",
+                    [(item_id, n) for n in range(1, qty + 1)])
+
+
 @contextmanager
 def db():
     conn = pymysql.connect(host=os.environ.get('DB_HOST', 'db'), user=os.environ['DB_USER'],
                            password=os.environ['DB_PASSWORD'], database=os.environ.get('DB_NAME', 'frybot'),
                            charset='utf8mb4', cursorclass=pymysql.cursors.DictCursor, autocommit=False)
     try:
+        if FINAL:
+            with conn.cursor() as cur:
+                cur.execute('SET @frybot_source=%s', (DATA_SOURCE,))
         yield conn
         conn.commit()
     except Exception:
@@ -49,7 +76,18 @@ class VoiceCommand(BaseModel):
 def health():
     with db() as c, c.cursor() as cur:
         cur.execute('SELECT MAX(version) AS v FROM schema_version')
-        return {'ok': True, 'schema_version': cur.fetchone()['v']}
+        version = cur.fetchone()['v']
+        if (FINAL and version != 4) or (not GUIDE and version != 3):
+            raise HTTPException(503, 'DB schema does not match FRYBOT_SCHEMA')
+        try:
+            cur.execute(f'SELECT {QTY_COLUMN} FROM order_item LIMIT 0')
+            if FINAL:
+                cur.execute('SELECT data_source, robot_id, observed_at_utc FROM robot_latest LIMIT 0')
+                cur.execute('SELECT quantity, unit_price, subtotal, data_source FROM order_item LIMIT 0')
+                cur.execute('SELECT food_unit_id, order_item_id, unit_no FROM food_unit LIMIT 0')
+        except pymysql.MySQLError as exc:
+            raise HTTPException(503, 'Required DB columns unavailable') from exc
+        return {'ok': True, 'schema_version': version}
 
 
 @app.get('/tables')
@@ -66,7 +104,7 @@ def order(order_id: int):
         row = cur.fetchone()
         if not row:
             raise HTTPException(404, 'order not found')
-        cur.execute('SELECT m.name, oi.qty FROM order_item oi JOIN menu m USING (menu_id) WHERE order_id=%s',
+        cur.execute(f'SELECT m.name, oi.{QTY_COLUMN} AS qty FROM order_item oi JOIN menu m USING (menu_id) WHERE order_id=%s',
                     (order_id,))
         row['items'] = cur.fetchall()
         return row
@@ -75,8 +113,8 @@ def order(order_id: int):
 
 def web_table(row):
     return {
-        'table_id': row['table_id'], 'code': row['table_code'],
-        'seats': row['seats'], 'status': row['table_status'],
+        'table_id': row['table_id'], 'code': row.get('table_code', f"T{row['table_id']}"),
+        'seats': row['seats'], 'status': API_STATES.get(row['table_status'], row['table_status']),
         'visit_id': str(row['visit_id']) if row['visit_id'] is not None else None,
     }
 
@@ -90,13 +128,18 @@ def web_time(value):
 
 def ros_api(path, body=None):
     base = os.environ['FRYBOT_ROS_WEB_URL'].rstrip('/')
+    if FINAL and body is not None:
+        ros_api('/api/state')
     request = Request(
         base + path, data=json.dumps(body).encode() if body is not None else None,
         headers={'Content-Type': 'application/json'},
     )
     try:
         with urlopen(request, timeout=6) as reply:
-            return json.load(reply)
+            result = json.load(reply)
+            if FINAL and path == '/api/state' and not provenance.matches(result, DATA_SOURCE):
+                raise WebError(503, 'RESULT_UNCONFIRMED', 'ROS 데이터 출처 불일치')
+            return result
     except (OSError, ValueError) as exc:
         raise WebError(503, 'RESULT_UNCONFIRMED') from exc
 
@@ -138,7 +181,7 @@ ROS_VISIT_LINKS = (
 )
 
 
-def sync_ros_visits(cur):
+def sync_ros_visits(cur, snapshot=None):
     """관제 /api/state 로 연결된 웹 방문·테이블 상태를 맞춘다.
 
     Args:
@@ -152,10 +195,17 @@ def sync_ros_visits(cur):
     if not os.environ.get('FRYBOT_ROS_WEB_URL'):
         return None
     try:
-        rest = ros_api('/api/state').get('rest') or {}
+        state = ros_api('/api/state')
+        rest = state.get('rest') or {}
+        if abs(time.time()-rest.get('now',0)) > 5:
+            return None
         session = ros_api('/api/order-state?order_id=0').get('session')
+        if not isinstance(session, str) or not session:
+            return None
     except WebError:
         return None
+    if snapshot is not None:
+        snapshot.update(state, session=session)
     ros_tables = {t['id']: t for t in rest.get('tables', [])}
     ros_visits = {v['id']: v for v in rest.get('visits', [])}
     cur.execute('SELECT table_id FROM dining_table')
@@ -163,10 +213,15 @@ def sync_ros_visits(cur):
         t = ros_tables.get(row['table_id'])
         if t is not None:
             status = ROS_TABLE.get(t['state'], 'CLEANING')
-            cur.execute('UPDATE dining_table SET status=%s '
-                        'WHERE table_id=%s AND status<>%s',
-                        (status, row['table_id'], status))
-    cur.execute(ROS_VISIT_LINKS)
+            status = TABLE_STATES.get(status, status)
+            if FINAL:
+                cur.execute('UPDATE dining_table SET status=%s, data_source=@frybot_source '
+                            'WHERE table_id=%s AND (status<>%s OR data_source<>@frybot_source)',
+                            (status, row['table_id'], status))
+            else:
+                cur.execute('UPDATE dining_table SET status=%s WHERE table_id=%s AND status<>%s',
+                            (status, row['table_id'], status))
+    cur.execute(ROS_VISIT_LINKS + (' AND v.data_source=@frybot_source AND w.data_source=@frybot_source' if FINAL else ''))
     guides = {}
     for row in cur.fetchall():
         link = json.loads(row['operation_result'])
@@ -208,10 +263,17 @@ def ros_order_binding(visit_id):
     return binding
 
 
-def sync_ros_order_status(cur, orders):
+def sync_ros_order_status(cur, orders, *, overview=None):
+    """Only the admin overview may display unresolved orders from DB.
+    Keep customer reads and end-of-visit checks strict.
+    """
     if not orders or not os.environ.get('FRYBOT_ROS_WEB_URL'):
         return
-    ids = [order['order_id'] for order in orders]
+    if overview is not None and not overview.get('session'):
+        return  # ROS unavailable. The dashboard reports ros_connected=False.
+    ids = [order['order_id'] for order in orders if not FINAL or order['data_source']==DATA_SOURCE]
+    if not ids:
+        return
     placeholders = ','.join('%s' for _ in ids)
     cur.execute(
         "SELECT operation_result FROM web_request WHERE operation='order' "
@@ -228,15 +290,32 @@ def sync_ros_order_status(cur, orders):
         link = links.get(order['order_id'])
         if link is None or order['status'] in ('COMPLETED', 'CANCELED'):
             continue
-        snapshot = ros_api(f"/api/order-state?order_id={link['ros_order_id']}")
-        if (snapshot.get('session'), snapshot.get('visit_id')) != (link['session'], link['visit_id']):
-            raise WebError(503, 'RESULT_UNCONFIRMED')
-        status = snapshot.get('status')
-        allowed = ('ORDERED', 'COOKING', 'READY', 'SERVING', 'ARRIVED', 'COMPLETED', 'ON_HOLD', 'CANCELED')
-        if status not in allowed:
-            raise WebError(503, 'RESULT_UNCONFIRMED')
+        try:
+            # ROS can reuse order IDs after a restart. Never rebind by ID alone.
+            if overview is not None and link['session'] != overview['session']:
+                raise WebError(503, 'RESULT_UNCONFIRMED')
+            snapshot = ros_api(f"/api/order-state?order_id={link['ros_order_id']}")
+            if (not isinstance(snapshot, dict) or
+                    (snapshot.get('session'), snapshot.get('visit_id')) != (link['session'], link['visit_id'])):
+                raise WebError(503, 'RESULT_UNCONFIRMED')
+            status = snapshot.get('status')
+            if status not in ('ORDERED', 'COOKING', 'READY', 'SERVING', 'ARRIVED', 'COMPLETED', 'ON_HOLD', 'CANCELED'):
+                raise WebError(503, 'RESULT_UNCONFIRMED')
+        except WebError as error:
+            if overview is None or error.code != 'RESULT_UNCONFIRMED':
+                raise
+            overview.setdefault('unconfirmed_orders', set()).add(order['order_id'])
+            continue
         if status == 'ARRIVED':
             order['delivery_step'] = snapshot.get('delivery_step')
+        if FINAL and status != order['status']:
+            cur.execute("UPDATE food_unit f JOIN order_item i USING(order_item_id) SET f.status=%s WHERE i.order_id=%s",
+                        ('DELIVERED' if status=='COMPLETED' else status, order['order_id']))
+            if status in ('READY','SERVING','ARRIVED','COMPLETED'):
+                cur.execute("UPDATE order_item SET ready_at=COALESCE(ready_at,NOW(3)) WHERE order_id=%s",(order['order_id'],))
+            if status not in ('COMPLETED','CANCELED','ON_HOLD'):
+                cur.execute("UPDATE orders SET status=%s WHERE order_id=%s AND status NOT IN ('COMPLETED','CANCELED')",
+                            (status,order['order_id']))
         order['status'] = status
         if status in ('COMPLETED', 'CANCELED'):
             cur.execute(
@@ -246,11 +325,13 @@ def sync_ros_order_status(cur, orders):
             )
 
 
-def web_orders(cur, condition, args=()):
+def web_orders(cur, condition, args=(), *, overview=None):
+    origin = 'o.data_source' if FINAL else 'NULL'
+    subtotal = 'i.subtotal' if FINAL else 'NULL'
     # Conditions are fixed SQL fragments from the two read routes.
     cur.execute(
         'SELECT o.order_id, o.visit_id, o.table_id, o.status, o.created_at, '
-        'i.order_item_id, i.menu_id, i.qty, i.ready_at, m.name '
+        f'{origin} AS data_source, i.order_item_id, i.menu_id, i.{QTY_COLUMN} AS qty, i.ready_at, m.name, {subtotal} AS subtotal '
         'FROM orders o LEFT JOIN order_item i USING (order_id) '
         'LEFT JOIN menu m USING (menu_id) WHERE ' + condition +
         ' ORDER BY o.created_at, o.order_id, i.order_item_id', args,
@@ -259,18 +340,21 @@ def web_orders(cur, condition, args=()):
     for row in cur.fetchall():
         order_id = str(row['order_id'])
         order = orders.setdefault(order_id, {
+            **({'data_source': row['data_source']} if FINAL else {}),
             'order_id': order_id, 'visit_id': str(row['visit_id']),
             'table_id': row['table_id'], 'status': row['status'],
             'created_at': web_time(row['created_at']), 'eta_at': None,
             'delivery_step': None, 'items': [],
         })
         if row['order_item_id'] is not None:
+            if FINAL:
+                order['amount'] = order.get('amount', 0) + int(row['subtotal'])
             order['items'].append({
                 'order_item_id': str(row['order_item_id']), 'menu_id': row['menu_id'],
                 'name': row['name'], 'qty': row['qty'], 'ready_at': web_time(row['ready_at']),
             })
     result = list(orders.values())
-    sync_ros_order_status(cur, result)
+    sync_ros_order_status(cur, result, overview=overview)
     return result
 
 
@@ -295,11 +379,12 @@ MENU_IMAGES = {
 def web_menu(table_id: int | None = None):
     # The DB shares one menu across all dining tables.
     with db() as c, c.cursor() as cur:
-        cur.execute('SELECT menu_id, name, is_available FROM menu ORDER BY menu_id')
+        price = 'price' if GUIDE else 'NULL'
+        cur.execute(f'SELECT menu_id, name, is_available, {price} AS price FROM menu ORDER BY menu_id')
         # [수정 2026-12-11] 작업 지시 46(T-106): image_url(모르는 이름은 None)
         return [
             {**row, 'is_available': bool(row['is_available']),
-             'price': None, 'image_url': MENU_IMAGES.get(row['name'])}
+             'image_url': MENU_IMAGES.get(row['name'])}
             for row in cur.fetchall()
         ]
 
@@ -310,7 +395,8 @@ def web_visit_status(visit_id: int, order_id: str | None = None):
         # [수정 2026-12-10] 작업 지시 44: 관제 방문 상태·안내 단계 동기화
         guides = sync_ros_visits(cur)
         cur.execute(
-            'SELECT visit_id, status, party_size, table_id, queue_no FROM visit WHERE visit_id=%s',
+            'SELECT visit_id, status, party_size, table_id, queue_no' +
+            (', data_source' if FINAL else '') + ' FROM visit WHERE visit_id=%s',
             (visit_id,),
         )
         visit = cur.fetchone()
@@ -338,7 +424,8 @@ def web_visit_status(visit_id: int, order_id: str | None = None):
 def web_admin_overview():
     with db() as c, c.cursor() as cur:
         # [수정 2026-12-10] 작업 지시 44: 관제 연동이면 먼저 동기화
-        ros_connected = sync_ros_visits(cur) is not None
+        snapshot = {}
+        sync_ros_visits(cur, snapshot)
         cur.execute(
             'SELECT t.*, v.created_at FROM v_table_board t '
             'LEFT JOIN visit v USING (visit_id) ORDER BY t.table_id'
@@ -353,17 +440,50 @@ def web_admin_overview():
             } if table['visit_id'] is not None else None
             table_rows.append(table)
         orders = web_orders(
-            cur, "o.status NOT IN ('COMPLETED', 'CANCELED') OR "
-                 "COALESCE(o.completed_at, o.created_at) >= NOW() - INTERVAL 30 MINUTE",
+            cur, "o.status NOT IN ('COMPLETED', 'CANCELED') OR o.order_id IN "
+                 "(SELECT order_id FROM (SELECT order_id FROM orders ORDER BY order_id DESC LIMIT 200) recent)",
+            overview=snapshot,
         )
         return {
+            **({'data_source': DATA_SOURCE} if FINAL else {}),
             'server_time': datetime.now(UTC).isoformat(),
-            # [수정 2026-12-10] 작업 지시 44: 관제 응답 여부
-            'ros_connected': ros_connected,
-            'tables': table_rows, 'orders': orders, 'robots': [], 'tasks': [],
-            'alarms': [], 'version': time.time_ns() // 1000,
+            'tables': table_rows, 'orders': orders,
+            **dashboard.overview(snapshot, table_rows, orders, ros_api, cur),
+            'version': time.time_ns() // 1000,
         }
 
+
+@app.get('/api/admin/events')
+def admin_events(start: datetime = Query(alias='from'), to: datetime = Query()):
+    rows = ros_api(f'/api/events?since={start.timestamp()}&until={to.timestamp()}&limit=2000')
+    return dashboard.events(rows.get('events', []))
+
+
+@app.get('/api/admin/replay')
+def admin_replay(start: datetime = Query(alias='from'), to: datetime = Query()):
+    return dashboard.playback(start.timestamp(), to.timestamp())
+
+
+@app.on_event('startup')
+def start_recorder():
+    health()
+    if not os.environ.get('FRYBOT_ROS_WEB_URL'):
+        return
+    def sample():
+        while True:
+            try:
+                state = ros_api('/api/state')
+                dashboard.record(state)
+                if FINAL:
+                    with db() as c, c.cursor() as cur:
+                        provenance.save_latest(cur, state, DATA_SOURCE)
+            except pymysql.MySQLError:
+                logging.exception('robot_latest write failed')
+                time.sleep(5)
+            except (WebError, ValueError, KeyError, TypeError):
+                pass
+            time.sleep(1)
+    threading.Thread(target=sample,daemon=True).start()
 
 
 class WebError(Exception):
@@ -387,6 +507,7 @@ class WebRequest(BaseModel):
 
 
 class VisitRequest(WebRequest):
+    request_key: str = Field(min_length=1, max_length=100 if FINAL else 128)
     party_size: int = Field(ge=1, le=4)
 
 
@@ -396,13 +517,14 @@ class OrderLine(BaseModel):
 
 
 class OrderRequest(WebRequest):
+    request_key: str = Field(min_length=1, max_length=100 if FINAL else 128)
     visit_id: str = Field(pattern=r'^[1-9][0-9]{0,18}$')
     table_id: int = Field(gt=0, le=2147483647)
     items: list[OrderLine] = Field(min_length=1)
 
 
 class AdminOperationRequest(WebRequest):
-    kind: Literal['PAUSE', 'RESUME', 'REASSIGN', 'E_STOP', 'SET_TABLE_STATUS',
+    kind: Literal['GO_HOME', 'PAUSE', 'RESUME', 'REASSIGN', 'E_STOP', 'SET_TABLE_STATUS',
                   'INCIDENT_RETRY', 'INCIDENT_STOP', 'ACK_ALARM']
     target_id: str = Field(min_length=1, max_length=128)
     params: dict = Field(default_factory=dict)
@@ -419,11 +541,12 @@ def web_request(cur, operation, request, extra=None):
         (operation, request.request_key, digest),
     )
     cur.execute(
-        'SELECT request_hash, response FROM web_request WHERE operation=%s AND request_key=%s FOR UPDATE',
+        'SELECT request_hash, response FROM web_request WHERE operation=%s AND request_key=%s' +
+        (' AND data_source=@frybot_source' if FINAL else '') + ' FOR UPDATE',
         (operation, request.request_key),
     )
     record = cur.fetchone()
-    if record['request_hash'] != digest:
+    if not record or record['request_hash'] != digest:
         raise WebError(409, 'REQUEST_KEY_CONFLICT')
     return json.loads(record['response']) if record['response'] is not None else None
 
@@ -441,6 +564,15 @@ def web_save_request(cur, operation, request, response, result=None):
 def web_simulation():
     return (os.environ.get('FRYBOT_WEB_SIMULATION') == '1'
             and os.environ.get('DB_NAME') == 'frybot_ui_test')
+
+
+def insert_visit(cur, request, table_id, status):
+    if FINAL:
+        cur.execute('INSERT INTO visit (party_size,table_id,status,request_key) VALUES (%s,%s,%s,%s)',
+                    (request.party_size,table_id,status,request.request_key))
+    else:
+        cur.execute('INSERT INTO visit (party_size,table_id,status) VALUES (%s,%s,%s)',
+                    (request.party_size,table_id,status))
 
 
 @app.post('/api/visits', status_code=201)
@@ -463,11 +595,10 @@ def web_create_visit(request: VisitRequest):
         queue_no = None
         status = 'ASSIGNED' if table else 'WAITING'
         seated_status = 'IN_USE' if table and web_simulation() else status
-        cur.execute('INSERT INTO visit (party_size, table_id, status) VALUES (%s,%s,%s)',
-                    (request.party_size, table_id, seated_status))
+        insert_visit(cur, request, table_id, seated_status)
         visit_id = cur.lastrowid
         if table is not None:
-            cur.execute('UPDATE dining_table SET status=%s WHERE table_id=%s', (seated_status, table_id))
+            cur.execute('UPDATE dining_table SET status=%s WHERE table_id=%s', (TABLE_STATES.get(seated_status, seated_status), table_id))
         else:
             queue_no = visit_id
             cur.execute('UPDATE visit SET queue_no=%s WHERE visit_id=%s', (queue_no, visit_id))
@@ -511,6 +642,10 @@ def web_create_ros_visit(cur, request):
         WebError: 관제 거절(409, 사유 포함), 관제 응답 이상·웹 DB 에
             그 테이블이 없음(503).
     """
+    if FINAL:
+        cur.execute("SELECT visit_id FROM visit WHERE active_table_id IS NOT NULL AND data_source<>@frybot_source LIMIT 1")
+        if cur.fetchone():
+            raise WebError(409, 'VISIT_NOT_ALLOWED', '다른 출처의 방문이 진행 중입니다')
     session = ros_api('/api/order-state?order_id=0').get('session')
     result = ros_api('/api/visits', {'party_size': request.party_size})
     if not result.get('ok'):
@@ -528,12 +663,11 @@ def web_create_ros_visit(cur, request):
                        f'웹 DB 에 테이블 {table_id} 이 없습니다')
     # 관제가 이 테이블을 새로 배정했으므로 웹에 남은 옛 방문은 끝난 것으로 봄
     cur.execute("UPDATE visit SET status='END_OF_USE', ended_at=NOW(3) "
-                'WHERE active_table_id=%s', (table_id,))
-    cur.execute('INSERT INTO visit (party_size, table_id, status) '
-                "VALUES (%s,%s,'ASSIGNED')", (request.party_size, table_id))
+                'WHERE active_table_id=%s' + (' AND data_source=@frybot_source' if FINAL else ''), (table_id,))
+    insert_visit(cur, request, table_id, 'ASSIGNED')
     visit_id = cur.lastrowid
-    cur.execute("UPDATE dining_table SET status='ASSIGNED' "
-                'WHERE table_id=%s', (table_id,))
+    cur.execute('UPDATE dining_table SET status=%s WHERE table_id=%s',
+                (TABLE_STATES.get('ASSIGNED', 'ASSIGNED'), table_id))
     return web_save_request(cur, 'visit', request, {
         'visit_id': str(visit_id), 'status': 'ASSIGNED',
         'table_id': table_id, 'queue_no': None,
@@ -549,7 +683,8 @@ def web_create_order(request: OrderRequest):
             return cached
         # [수정 2026-12-10] 작업 지시 44: 착석 확인(관제 IN_USE)을 먼저 반영
         sync_ros_visits(cur)
-        cur.execute('SELECT table_id, status FROM visit WHERE visit_id=%s FOR UPDATE', (int(request.visit_id),))
+        cur.execute('SELECT table_id, status FROM visit WHERE visit_id=%s' +
+                    (' AND data_source=@frybot_source' if FINAL else '') + ' FOR UPDATE', (int(request.visit_id),))
         visit = cur.fetchone()
         if visit is None or visit['status'] != 'IN_USE' or visit['table_id'] != request.table_id:
             # [수정 2026-12-11] 작업 지시 45 B-17(T-105): 거절 이유를 화면에
@@ -559,10 +694,15 @@ def web_create_order(request: OrderRequest):
         if len(set(menu_ids)) != len(menu_ids):
             raise WebError(400, 'INVALID_INPUT')
         markers = ','.join('%s' for _ in menu_ids)
-        cur.execute(f'SELECT menu_id, name FROM menu WHERE is_available=TRUE AND menu_id IN ({markers}) FOR SHARE', menu_ids)
+        price = 'price' if GUIDE else 'NULL'
+        cur.execute(f'SELECT menu_id, name, {price} AS price FROM menu WHERE is_available=TRUE AND menu_id IN ({markers}) FOR SHARE', menu_ids)
         menu_rows = cur.fetchall()
         if len(menu_rows) != len(menu_ids):
             raise WebError(409, 'MENU_UNAVAILABLE')
+        if GUIDE:
+            prices = {row['menu_id']: row['price'] for row in menu_rows}
+            if any(item.qty > 1000 or prices[item.menu_id] * item.qty >= 10**10 for item in request.items):
+                raise WebError(400, 'INVALID_INPUT')
         link = None
         if os.environ.get('FRYBOT_ROS_WEB_URL'):
             # [수정 2026-12-10] 작업 지시 44: 관제 접수 방문은 자동 연결,
@@ -588,8 +728,17 @@ def web_create_order(request: OrderRequest):
             link = {**binding, 'ros_order_id': result['order_id']}
         cur.execute('INSERT INTO orders (visit_id, table_id) VALUES (%s,%s)', (int(request.visit_id), request.table_id))
         order_id = cur.lastrowid
-        cur.executemany('INSERT INTO order_item (order_id, menu_id, qty) VALUES (%s,%s,%s)',
-                        [(order_id, item.menu_id, item.qty) for item in request.items])
+        if GUIDE:
+            for item in request.items:
+                guide_item(cur, order_id, item.menu_id, prices[item.menu_id], item.qty)
+        else:
+            cur.executemany('INSERT INTO order_item (order_id, menu_id, qty) VALUES (%s,%s,%s)',
+                            [(order_id, item.menu_id, item.qty) for item in request.items])
+        if FINAL:
+            cur.execute("INSERT INTO order_request (visit_id,order_id,request_key,input_hash,status,response_result,requested_at) "
+                        "SELECT %s,%s,request_key,LOWER(HEX(request_hash)),'ORDERED',%s,NOW() FROM web_request "
+                        "WHERE operation='order' AND request_key=%s",
+                        (request.visit_id,order_id,json.dumps(dict(order_id=str(order_id),status='ORDERED')),request.request_key))
         if link is not None:
             link['web_order_id'] = str(order_id)
         return web_save_request(
@@ -605,7 +754,8 @@ def web_end_visit(visit_id: int, request: WebRequest):
             return cached
         # [수정 2026-12-10] 작업 지시 44: 관제 상태를 먼저 반영
         sync_ros_visits(cur)
-        cur.execute('SELECT table_id, status FROM visit WHERE visit_id=%s FOR UPDATE', (visit_id,))
+        cur.execute('SELECT table_id, status FROM visit WHERE visit_id=%s' +
+                    (' AND data_source=@frybot_source' if FINAL else '') + ' FOR UPDATE', (visit_id,))
         visit = cur.fetchone()
         if visit is None:
             raise WebError(404, 'NOT_FOUND')
@@ -646,16 +796,55 @@ def simulate_admin_operation(cur, request):
     return 'SUCCEEDED', None
 
 
+def admin_command(cur, request):
+    kind, target = request.kind, request.target_id
+    if kind == 'ACK_ALARM':
+        cur.execute("INSERT INTO web_request(operation,request_key,request_hash,operation_result) "
+                    "VALUES ('ack',%s,%s,%s)",(request.request_key,hashlib.sha256(target.encode()).digest(),
+                                             json.dumps(dict(alarm_id=target))))
+        return 'SUCCEEDED', '확인'
+    state = ros_api('/api/state')
+    fms = state.get('fms') or {}
+    now = fms.get('now') if isinstance(fms, dict) else None
+    if (not state.get('world') or type(now) not in (int, float)
+            or not math.isfinite(now) or abs(time.time() - now) > 5):
+        return 'FAILED', '시뮬레이션 연결을 확인하세요'
+    cmd = {'GO_HOME':'GO_HOME','E_STOP':'ESTOP','RESUME':'RESUME','PAUSE':'PAUSE','REASSIGN':'REASSIGN'}.get(kind)
+    arg = 'admin'
+    if kind == 'SET_TABLE_STATUS':
+        tables = (state.get('rest') or {}).get('tables') or []
+        current = next((t for t in tables if str(t.get('id')) == target and t.get('state')), None)
+        if current is None: return 'FAILED','테이블을 찾지 못했습니다'
+        cmd = 'SET_TABLE'
+        if request.params.get('status')=='AVAILABLE':
+            arg='AVAILABLE'
+        elif current['state'] == 'AVAILABLE':
+            arg='CLOSED'
+        elif current['state'] in ('IN_USE','VACANT_CHECK'):
+            cmd='END_USE'
+        else:
+            return 'FAILED','현재 상태에서는 변경할 수 없습니다'
+    if kind == 'REASSIGN':
+        target = next((t.get('id') for t in fms.get('tasks') or [] if t.get('robot') == target and t.get('state') == 'SUSPENDED'), '')
+    if not target or not cmd:
+        return 'FAILED','ROS 상세 관제에서 임무 상태를 확인하세요'
+    result = ros_api('/api/admin/operations',dict(command=cmd,target=target,arg=arg))
+    return ('SUCCEEDED' if result.get('ok') else 'FAILED'),result.get('message','')
+
+
 @app.post('/api/admin/operations')
 def web_request_admin_operation(request: AdminOperationRequest):
-    if not web_simulation():
+    if not web_simulation() and not SIM_ADMIN:
         raise WebError(503, 'RESULT_UNCONFIRMED')
     with db() as c, c.cursor() as cur:
         cached = web_request(cur, 'admin', request)
         if cached is not None:
             return cached
         operation_id = str(uuid4())
-        status, message = simulate_admin_operation(cur, request)
+        if SIM_ADMIN:
+            status, message = admin_command(cur, request)
+        else:
+            status, message = simulate_admin_operation(cur, request)
         return web_save_request(cur, 'admin', request,
                                 {'operation_id': operation_id, 'result': 'ACCEPTED', 'reason': None},
                                 {'operation_id': operation_id, 'status': status, 'message': message})
@@ -663,10 +852,11 @@ def web_request_admin_operation(request: AdminOperationRequest):
 
 @app.get('/api/admin/operations/{operation_id}')
 def web_admin_operation_result(operation_id: str):
-    if not web_simulation():
+    if not web_simulation() and not SIM_ADMIN:
         raise WebError(503, 'RESULT_UNCONFIRMED')
     with db() as c, c.cursor() as cur:
-        cur.execute('SELECT operation_result FROM web_request WHERE operation_id=%s', (operation_id,))
+        cur.execute('SELECT operation_result FROM web_request WHERE operation_id=%s' +
+                    (' AND data_source=@frybot_source' if FINAL else ''), (operation_id,))
         record = cur.fetchone()
         if record is None:
             return {'operation_id': operation_id, 'status': 'UNKNOWN', 'message': None}
@@ -698,13 +888,22 @@ def voice_command(cmd: VoiceCommand):
         if not names:
             raise HTTPException(422, f'menu not on sale: {cmd.menu}')
         # SR-004: order belongs to the group currently seated at that table
-        cur.execute("SELECT visit_id FROM visit WHERE active_table_id=%s AND status='IN_USE'", (cmd.table_id,))
+        cur.execute("SELECT visit_id FROM visit WHERE active_table_id=%s AND status='IN_USE'" +
+                    (' AND data_source=@frybot_source' if FINAL else ''), (cmd.table_id,))
         visit = cur.fetchone()
         if not visit:
             raise HTTPException(409, f'no seated customer (IN_USE visit) at table {cmd.table_id}')
         cur.execute('INSERT INTO orders (visit_id, table_id) VALUES (%s,%s)', (visit['visit_id'], cmd.table_id))
         order_id = cur.lastrowid
         for name in names:
+            if GUIDE:
+                cur.execute('SELECT menu_id,price FROM menu WHERE name=%s AND is_available FOR SHARE', (name,))
+                menus = cur.fetchall()
+                if len(menus) != 1:
+                    raise HTTPException(409, 'menu unavailable or ambiguous')
+                guide_item(cur, order_id, menus[0]['menu_id'], menus[0]['price'],
+                           1 if cmd.qty is None else cmd.qty)
+                continue
             cur.execute('INSERT INTO order_item (order_id, menu_id, qty) SELECT %s, menu_id, %s FROM menu WHERE name=%s',
                         (order_id, cmd.qty or 1, name))
         log(cur, 'ORDER', order_id, 'ORDERED', f'voice order "{cmd.text}"', cmd.model_dump())

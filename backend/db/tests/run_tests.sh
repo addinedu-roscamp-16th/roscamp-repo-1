@@ -8,7 +8,7 @@ set -a; . ./.env; set +a
 HOST="${1:-127.0.0.1}"
 PASS=0; FAIL=0
 
-run() { mysql -h"$HOST" -P3306 -uteam_dev -p"$TEAM_DEV_PASSWORD" frybot -N -B 2>&1 \
+run() { mysql --default-character-set=utf8mb4 -h"$HOST" -P3306 -uteam_dev -p"$TEAM_DEV_PASSWORD" frybot -N -B 2>&1 \
           -e "START TRANSACTION; $1; ROLLBACK;" | grep -v 'Using a password'; }
 
 ok() {   # ok "설명" "SQL" "기대 출력(선택)"
