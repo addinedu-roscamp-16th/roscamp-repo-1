@@ -1,0 +1,10 @@
+[Unit]
+Description=FryBot Lenovo live preview
+[Service]
+WorkingDirectory=%h/FryBot/monitor/metrics
+ExecStart=/usr/bin/python3 %h/FryBot/monitor/lenovo.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+[Install]
+WantedBy=default.target

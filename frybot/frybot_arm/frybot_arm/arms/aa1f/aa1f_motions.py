@@ -1,0 +1,97 @@
+"""접시 이송 팔 aa1f(jetcobot_aa1f)의 동작.
+
+transfer_plate(MOTION_TRANSFER_PLATE): 거치대의 접시를 카메라로 찾아 잡고, 서빙 로봇
+(AMR) 쟁반의 파란 홈을 카메라로 찾아 올린 뒤 초기 자세 POSE_TRAY_OBS 로 돌아와 그리퍼를
+엶. [수정 2026-12-18] 젯코봇 도구로 가르친 '접시옮기기1215'(고정 관절값 13단계, 교시 기록
+config/motions/transfer_plate_1215.json)를 대체: 순서는 같고 자세 23 잡기·자세 16 놓기를
+카메라로 바꿈. 거치대로 갈 때는 접시를 들고 오는 길(POSE_11·POSE_24)을 거꾸로 지나감
+(원본의 자세 15 → 1 → 2 는 J1 을 0도까지 돌렸다 되돌리는 돌아가는 길이라 합침).
+Task Manager → Master Controller → /jetcobot_aa1f/arm_job 으로 받음.
+tray_obs(MOTION_TRAY_OBS): 초기 자세로 가서 그리퍼 열기.
+rest(MOTION_REST): [수정 2026-12-21] 0 자세에서 대기(주문 시작과 끝).
+"""
+
+# 접시옮기기1215 · 원본 자세 번호 · J1~J6 (도). [수정 2026-12-18] 거치대와 쟁반 사이 경유
+# 자세 둘만 씀. 자세 23(잡기)·16(놓기)은 카메라 동작으로, 자세 15·1·2 는 경유를 합쳐서 뺌
+# (값은 교시 기록 JSON 에 있음)
+POSE_11 = [28.38, 6.94, -37.0, -42.09, 5.88, -22.23]   # 거치대 쪽 경유(높이 약 30 cm)
+POSE_24 = [103.97, -11.07, -50.36, -26.19, 1.23, -30.0]  # 쟁반 쪽 경유(높이 약 24 cm)
+# [수정 2026-12-18] POSE_24 J6 -116.89 → -30: 앞뒤 자세(홈 관측 -37, POSE_11 -22, 놓기 -34)와 맞춰
+# 손목이 90° 돌았다 되돌아오는 왕복(갈 때·접시 들고 올 때)을 없앰. 팔 위치는 그대로.
+
+# [수정 2026-12-18] transfer_plate 용 고정 자세. 명령값(처짐
+# 보정 BIAS [-0.49, 1.21, 0.55, 1.05, 0, -0.31] 포함, 위 POSE_* 와 같은 형식)
+POSE_TRAY_OBS = [94.95, 67.74, -124.95, 18.71, 1.31, -121.33]  # 초기(대기)=관측 자세: AMR 과 쟁반 전체를 내려다봄
+# [수정 2026-12-19 16:30] 사용자: 손으로 맞춘 새 관측 자세로 바꿈(읽은 값 [95.44, 66.53, -125.5, 17.66, 1.31, -121.02]
+# + BIAS). 예전 값 [94.69, -18.03, -10.43, -21.45, 3.25, -127.22] 에서는 J4 가 손목 무게를 못 버텨 수 분 만에
+# 72°C 까지 오르고 처졌음. 새 자세는 5분 동안 J4 49°C 그대로.
+# [수정 2026-12-19] 사용자: 12-17 손으로 맞춘 원래 관측 자세로 되돌림(J6 -37 → -127.22). 12-18 에 손목 90° 회전을
+# 줄이려고 J6 를 -37 로 바꾼 뒤로는 카메라가 쟁반 밖을 봐 AMR 도착·홈을 못 봤음. 여기서 홈 2초 정지를 기다림.
+# 이 자세의 카메라 화면은 쓰지 않음(MOTION_TRAY_OBS 는 카메라 안 씀). 팔 위치는 그대로.
+TRAY_OBS_GRIP = 100                                              # 초기 자세에서 그리퍼 열기(도착한 뒤)
+POSE_OBS = [29.28, -54.33, -66.99, 37.99, 1.05, -15.4]          # 거치대 접시 관측 자세
+
+# [수정 2026-12-18] transfer_plate 속도(2026-12-17 실물에서 정함)
+SPEED = 20          # 기본 이동 SDK 속도(부드러운 재생의 최고 속도)
+SPEED_SLOW = 10     # 접시 위로 내려가기·트레이에 내려놓기
+CARRY = 1.5         # 접시를 들고 옮길 때 배수(사용자 2026-12-17: 1.5배)
+PAUSE = 0.6         # 멈춰 기다리는 시간 배수(사용자 2026-12-17: 0.6배)
+ENTRY_TOL = 8.0     # MOTION_TRANSFER_PLATE 시작 자세가 POSE_TRAY_OBS 에서 이만큼(도) 안이어야 함
+
+# [수정 2026-12-21] 사용자: aa1f 는 관측 자세에서 계속 서 있지 말고 0 자세에서 대기(J4 과열). MOTION_REST
+POSE_REST = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]   # 대기(쉬는) 자세: 똑바로 선 0 자세
+REST_TOL = 5.0      # 지금 자세가 POSE_REST 에서 이만큼(도) 안이면 움직이지 않음(12-21 도착 차이 최대 1.93)
+
+
+# 고정 관절값 작업 없음: 접시옮기기1215 는 아래 transfer_plate 가 대체함
+JOBS = {}
+
+
+# [수정 2026-12-18] 접시옮기기1215 를 대체한 카메라 동작. robot 은 aa1f_transfer.Transfer:
+# moveJ·gripper_open 은 원본과 같은 뜻(부드러운 재생), 나머지는 카메라를 쓰는 단계
+def transfer_plate(robot):
+    """접시 옮기기: 초기 자세에서 시작 → 거치대 접시를 쟁반 홈에 올림 → 초기 자세."""
+    robot.find_groove()  # 00 빈손으로 쟁반의 파란 홈 찾기(놓을 자리 계산)
+    robot.moveJ(POSE_24)  # 쟁반 쪽 경유(01~03 자세 1·2 대신, 들고 오는 길을 거꾸로)
+    robot.moveJ(POSE_11)  # 거치대 쪽 경유
+    robot.gripper_open()  # 02 그리퍼 열기
+    robot.grasp_by_camera()  # 04~07 자세 23 대신: POSE_OBS 에서 카메라로 접시 찾아 잡고 들기
+    robot.moveJ(POSE_11, carry=True)  # 08 자세 11(접시 들고)
+    robot.check_held()  # 접시가 손에 있는지
+    robot.moveJ(POSE_24, carry=True)  # 09 자세 24(접시 들고)
+    robot.place_by_camera()  # 10~13 자세 16 대신: 파란 홈에 맞춰 놓고 그리퍼 열기
+    robot.home()  # 14~15 초기 자세 POSE_TRAY_OBS + 그리퍼 열기
+
+
+def tray_obs(runner, canceled, feedback, speed=None):
+    """초기(대기) 자세: POSE_TRAY_OBS 로 부드럽게 이동한 뒤 그리퍼를 엶(TRAY_OBS_GRIP)."""
+    from frybot_arm.arms.aa1f import aa1f_transfer
+    return aa1f_transfer.play_tray_obs(runner, canceled, feedback, speed)
+
+
+def rest(runner, canceled, feedback, speed=None):
+    """[수정 2026-12-21] 대기 자세: 지금 자세에서 안전한 길로 0 자세(POSE_REST)에 가서 그리퍼를 엶(접시를 들고 있으면 거절)."""
+    from frybot_arm.arms.aa1f import aa1f_transfer
+    return aa1f_transfer.play_rest(runner, canceled, feedback, speed)
+
+
+def _camera_track(runner, canceled, feedback, speed=None):
+    """구동부 연결: MOTION_TRANSFER_PLATE 를 받으면 transfer_plate 를 카메라 단계로 실행."""
+    from frybot_arm.arms.aa1f import aa1f_transfer
+    return aa1f_transfer.run(runner, canceled, feedback, transfer_plate)
+
+
+# 궤적 재생 동작(joint_motion.tracks_for): 구동부가 MOTION_<이름> 으로 받아
+# (runner, canceled, feedback, speed) 로 부름
+TRACKS = {'transfer_plate': _camera_track, 'tray_obs': tray_obs, 'rest': rest}
+
+
+if __name__ == '__main__':
+    if __package__:
+        from frybot_arm.core.joint_motion import run
+    else:   # [수정 2026-12-19] 파일로 직접 실행: 패키지 루트를 경로에 넣고 패키지 모듈을 씀
+        import sys
+        from pathlib import Path
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+        from frybot_arm.core.joint_motion import run
+    run('aa1f', TRACKS)

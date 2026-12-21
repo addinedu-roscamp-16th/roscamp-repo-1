@@ -45,6 +45,28 @@ motions:
 # 시간표 cell_timelines 삭제(Master 의 TimelineRun 과 함께)
 
 arms:
+  # 조리 셀과 별개인 접시 이송 팔. 아래 값은 가상 시작 자세다.
+  jetcobot_aa1f:
+    role: 접시 이송
+    gripper: true
+    base: [0, 0, 0, 0, 0, 0]
+    jobs: {}
+    # [수정 2026-12-21] 서빙 팔 겸용(사용자 지시, 관제 팀: aa1f 안에서만 수정). I/F 24·28 그대로
+    # 관제 → AMR 제어기 → /<robot>/serving_arm/arm_job 으로 오는 서빙 작업을 이 구동부가 받음
+    # (예전 frybot_mobile serving_arm_driver 자리, 같은 시리얼이라 둘 중 하나만 켬).
+    #   robot: 짝 AMR 이름. 액션·상태·관절 토픽 접두어 /<robot>/serving_arm
+    #   jobs : 서빙 작업 이름 → 차례로 실행할 이름 동작. 빈 목록은 움직이지 않고 성공.
+    #          목록에 없는 작업(COLLECT_DISHES·RETURN_DISHES 등)은 거절(REJECTED). 관제 팀 답 대기
+    #   LOAD  : 픽업 도착 → 대기 자세 → 거치대 접시를 쟁반 홈에 → 0 자세(AMR 출발 전 팔을 비킴)
+    #   UNLOAD: aa1f 는 테이블에 가지 않음 → 움직이지 않고 성공
+    #   REST·HOME: AMR 이 주행 전 접기·충전소 펴기로 보냄 → 0 자세(이미 0 이면 움직이지 않음)
+    serving:
+      robot: pinky1
+      jobs:
+        LOAD: [MOTION_TRAY_OBS, MOTION_TRANSFER_PLATE, MOTION_REST]
+        UNLOAD: []
+        REST: [MOTION_REST]
+        HOME: [MOTION_REST]
   cook_arm_b:
     role: 웍 팔                  # jetcobot2(팀 이름 로봇2), 손목 꽂이 공구
     gripper: false               # 그리퍼 없음(웍 공구)
@@ -65,6 +87,11 @@ arms:
   cook_arm_a:
     role: 보조 팔                # jetcobot3(팀 이름 로봇1), 그리퍼 있음
     gripper: true
+    # 완전 열기(100) 뒤 위치 재확인 허용 오차. 과거 열림 실측 96 기준의 임시값.
+    # [수정 2026-12-17] 실물에서는 설정 응답과 관계없이 열기마다 재확인하고,
+    # 닫기·중간 위치는 빈 닫힘/파지 구분 근거가 없어 미확인으로 멈춤
+    # (cook_arm_driver.JobRunner.grip_step). 팀 승인 전 임시값
+    gripper_readback_tolerance: 4
     gripper_open: 100
     gripper_closed: 0
     motion_robot: jetcobot_aa85  # [수정 2026-12-04] 9번의 partner
@@ -78,5 +105,6 @@ arms:
         - [45, 0, 0, 0, 0, 0]
         - {gripper: open}
         - [0, 0, 0, 0, 0, 0]
-      # LOAD_BASKET, DROP_IN_FRYER, LIFT_DRAIN, PLATE, ADD_INGREDIENTS 는
-      # 작업이 없어 NO_POSE 로 실패함(튀김·양념치킨 공정은 실물 미지원)
+      # 실물용 LOAD_BASKET, DROP_IN_FRYER, LIFT_DRAIN, PLATE는 아직 미등록.
+      # FakeBackend의 관제 주문만 chicken_order_sim에서 1215_02를 구간별로 재생한다.
+      # 그때의 PLACE_HANDOFF도 위 자리 표시 대신 교시 s20~31을 쓴다.

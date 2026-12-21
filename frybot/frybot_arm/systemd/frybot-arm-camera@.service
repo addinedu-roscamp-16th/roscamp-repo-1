@@ -1,0 +1,29 @@
+# 팔 손목 카메라 송신기(arm_camera_sender) systemd 사용자 서비스. [수정 2026-12-18] 신규
+#
+# 카메라 비전을 쓰는 팔(aa1f 접시 옮기기, aa85 예정)의 Pi 에서 구동부와 따로 띄운다.
+# %i = 팔 이름. 카메라 장치·주소·포트는 frybot_arm/arm_data/%i/calib.json 의 camera.
+#   aa1f: frybot-arm-camera@jetcobot_aa1f   (aa85 는 arm_data/cook_arm_a/calib.json 을 만든 뒤)
+#
+# 처음 한 번(팔 Pi): frybot-cook-arm@.service 와 같은 방법으로 복사
+#   cp ~/frybot_motion_ws/install/frybot_arm/share/frybot_arm/systemd/frybot-arm-camera@.service \
+#      ~/.config/systemd/user/ && systemctl --user daemon-reload
+# 켜기·끄기: systemctl --user start|stop|status frybot-arm-camera@jetcobot_aa1f
+#   부팅 때 자동으로 띄우려면 systemctl --user enable (팀 합의 뒤)
+# 카메라를 다른 프로그램(젯코봇 도구 등)이 쓰고 있으면 시작하지 못함(장치 하나 = 송신기 하나).
+# 시스템 Python 의 gi(GStreamer)를 쓰므로 /usr/bin/python3 로 실행.
+
+[Unit]
+Description=Frybot arm wrist camera sender (%i)
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=FRYBOT_WS=%h/frybot_motion_ws
+ExecStart=/bin/bash -c 'source "$FRYBOT_WS/install/setup.bash" && exec /usr/bin/python3 -B -u -m frybot_arm.arm_camera_sender --arm %i'
+KillSignal=SIGINT
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

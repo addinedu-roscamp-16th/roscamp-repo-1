@@ -68,6 +68,9 @@ class _World:
         c.yield_reverse, c.speed, c.guide_speed = True, 0.08, 0.05
         c.guide_reverse, c.md_on, c.md_in = True, False, ''
         c.queue_spots, c.faced_gh, c.chargers = {}, None, set()
+        # [수정 2026-12-21] 작업 지시 94: 옆 홈 판단용(홈 없는 지도)
+        c.road = types.SimpleNamespace(home_behind=lambda *a: '',
+                                       turn_via=lambda *a: None)
         c.no_progress_sec, c.no_progress_dist = 20.0, 0.03
         c.no_progress_yaw, c.nav2_retries, c.guest_timeout = 0.2, 2, 20.0
         c.follow_check, c.follow_dist, c.resume_dist = True, 0.3, 0.22

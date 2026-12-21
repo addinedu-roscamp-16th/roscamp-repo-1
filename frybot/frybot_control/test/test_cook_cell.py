@@ -22,6 +22,7 @@ class _IO:
 
     def arm_job(self, arm_id, task_id, job, duration, params):
         """팔 작업 요청을 모은다."""
+        self.last_params = params
         self.jobs.append((arm_id, job))
 
     def log(self, event, **f):
@@ -131,4 +132,15 @@ def test_fried_waits_until_fried_rice_frees_arm_a():
     _step(core, 1.2)
     _step(core, 1.3)
     assert core.res_owner['ARM_A'] == t2
-    assert ('cook_arm_a', 'LOAD_BASKET') in io.jobs
+    # [수정 2026-12-21] 튀김은 셀 작업 하나
+    assert ('cook_cell', 'COOK_FRIED_CHICKEN') in io.jobs
+
+
+@pytest.mark.parametrize('scale, wait', [(1.0, 600.0), (20.0, 30.0)])
+def test_chicken_wait_and_deadline(scale, wait):
+    core, io = _core()
+    core.cook_scale = scale
+    core.submit_task('COOK', menu='FRIED', table_id=1)
+    _step(core, 1.0)
+    assert io.last_params['fry_time'] == wait
+    assert core.cook_jobs[0].deadline == pytest.approx(core.now + 420.0 + wait)

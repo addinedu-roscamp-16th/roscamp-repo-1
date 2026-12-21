@@ -1,0 +1,5 @@
+services:
+  sim:
+    image: frybot-ros:jazzy-72d4697dac
+  observer:
+    image: frybot-ros:jazzy-72d4697dac

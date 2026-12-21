@@ -184,7 +184,7 @@ class _GH:
 
     def __init__(self, job: str, phase: str = '') -> None:
         self.request = type('Goal', (), {
-            'job': job, 'task_id': 'C1', 'duration': 0.0, 'arm_id': '',
+            'job': job, 'task_id': 'C1', 'duration': 0.0, 'arm_id': 'cook_arm_a',
             'params_json': json.dumps({'phase': phase})})()
         self.is_cancel_requested = False
         self.ended = ''
@@ -351,8 +351,8 @@ def test_accepted_goal_never_executed_releases_lock(arm_node):
     assert arm_node._goal(g) == GoalResponse.ACCEPT
 
 
-def test_late_execute_after_release_still_runs_alone(arm_node):
-    """(b) 잠금을 푼 뒤 늦은 실행은 다시 잡고, 다른 작업이 잡았으면 거절."""
+def test_late_execute_after_release_is_rejected(arm_node):
+    """(b) 만료된 작업은 다른 작업의 유무와 관계없이 거절."""
     from rclpy.action import GoalResponse
 
     from frybot_arm.cook_arm_driver import EXEC_START_SEC
@@ -360,7 +360,7 @@ def test_late_execute_after_release_still_runs_alone(arm_node):
     assert arm_node._goal(gh.request) == GoalResponse.ACCEPT
     arm_node._release_stale(time.monotonic() + EXEC_START_SEC + 1.0)
     res = arm_node._job(gh)
-    assert res.reason == 'OK' and not arm_node.busy.locked()
+    assert res.reason == 'REJECTED' and not arm_node.busy.locked()
     other = _GH('STIR_ASSIST', 'stir')
     assert arm_node._goal(other.request) == GoalResponse.ACCEPT
     arm_node._release_stale(time.monotonic() + EXEC_START_SEC + 1.0)
@@ -369,3 +369,773 @@ def test_late_execute_after_release_still_runs_alone(arm_node):
     assert res.reason == 'REJECTED' and other.ended == 'abort'
     assert arm_node.busy.locked()
     arm_node.busy.release()
+
+
+# ── [수정 2026-12-14] 이름 동작(MOTION_*): joint_motion + JobRunner ──────────
+# 검토: ~/Desktop/jetcobot_plate_grasp_lab/CLAUDE_ARM_REVIEW.md
+from frybot_arm.arms.aa85 import aa85_motions  # noqa: E402
+from frybot_arm.core import joint_motion  # noqa: E402
+
+FAR = [-41.13, -60.55, -73.56, 60.38, 7.03, -51.06]   # 2026-12-14 aa85 실측
+
+
+def _named(arm='cook_arm_a', start=FAR, move_sec=0.05):
+    """실제 자세 파일(config) + 가짜 팔을 start 자세에 둔 JobRunner."""
+    runner, fake = _runner(arm, move_sec=move_sec, path=POSES)
+    fake._from = fake._to = list(start)
+    return runner, fake
+
+
+def _sends(fake):
+    return [e for e in fake.log if e[0] == 'send_angles']
+
+
+def _go(runner, name, arm='cook_arm_a', speed=40, canceled=lambda: False):
+    return joint_motion.execute(runner, arm, name, canceled,
+                                lambda *_: None, speed)
+
+
+def test_named_home_from_far_pose_two_stage():
+    """HOME: 홈 근처가 아니어도 됨. 1) J1·J6 유지·속도 20 2) 홈, 끝은 POSE_1."""
+    runner, fake = _named()
+    assert _go(runner, 'home') == 'OK'
+    s = _sends(fake)
+    assert len(s) == 2
+    first, second = s[0][1], s[1][1]
+    assert first[0] == FAR[0] and first[5] == FAR[5]          # J1·J6 그대로
+    assert first[1:5] == aa85_motions.POSE_1[1:5] and s[0][2] == 20
+    assert second == aa85_motions.POSE_1 and s[1][2] == 40
+    assert ('focus_all_servos',) in fake.log
+    assert fake.log.index(('focus_all_servos',)) < fake.log.index(s[0])
+    assert max(abs(a - b) for a, b in
+               zip(fake.get_angles(), aa85_motions.POSE_1)) < 0.01
+
+
+def test_named_arrives_with_real_offset():
+    """실측처럼 목표에서 1.2° 모자라게 멈춰도 OK(전에는 0.5° 기준이라 실패)."""
+    runner, fake = _named()
+    real = fake.send_angles
+
+    def short(target, speed, _async=False):
+        real([v - 1.2 for v in target], speed)
+    fake.send_angles = short
+    assert _go(runner, 'home') == 'OK'
+
+
+def test_named_stops_far_is_timeout_and_stopped():
+    """목표에서 10° 넘게 떨어져 멈추면 ARM_TIMEOUT, stop 보냄."""
+    runner, fake = _named()
+    real = fake.send_angles
+
+    def short(target, speed, _async=False):
+        real([target[0] - 20] + list(target[1:]), speed)
+    fake.send_angles = short
+    r = _go(runner, 'serve_rice')   # [수정 2026-12-18] pick_plate·pick_turner 는 카메라 동작(TRACKS)
+    assert r.startswith('ARM_TIMEOUT') and ('stop',) in fake.log
+
+
+def test_named_collision_protection_blocks_motion():
+    """오류 19(충돌 보호)면 움직이지 않음. 지우기 뒤 0 이면 동작."""
+    runner, fake = _named()
+    fake.error_code = 19
+    r = _go(runner, 'home')
+    assert r.startswith('COLLISION_PROTECTION error=19')
+    assert not _sends(fake) and ('focus_all_servos',) not in fake.log
+    assert joint_motion.clear_error(runner).startswith('OK ERROR_CLEARED')
+    assert _go(runner, 'home') == 'OK'
+
+
+def test_named_error_not_cleared_reports():
+    """지우기 뒤에도 오류가 남으면 ERROR_NOT_CLEARED(전원 재투입 안내)."""
+    runner, fake = _named()
+    fake.error_code = 19
+    fake.clear_error_information = lambda: -1     # 지워지지 않는 팔
+    r = joint_motion.clear_error(runner)
+    assert r.startswith('ERROR_NOT_CLEARED') and 'after=19' in r
+
+
+def test_named_error_after_move_stops():
+    """이동 뒤 오류 코드가 생기면 다음 단계로 가지 않고 실패."""
+    runner, fake = _named()
+    real = fake.send_angles
+
+    def collide(target, speed, _async=False):
+        real(target, speed)
+        fake.error_code = 17
+    fake.send_angles = collide
+    r = _go(runner, 'serve_rice')   # [수정 2026-12-18] pick_plate·pick_turner 는 카메라 동작(TRACKS)
+    assert r.startswith('COLLISION_PROTECTION error=17')
+    assert len(_sends(fake)) == 1
+
+
+def test_named_unreadable_state_blocks():
+    """오류 코드·전원·연결을 읽지 못하면(-1) 정상으로 보지 않음."""
+    for attr, want in (('get_error_information', 'STATE_UNCONFIRMED'),
+                       ('is_power_on', 'POWER_UNCONFIRMED'),
+                       ('is_all_servo_enable', 'SERVO_LINK_UNCONFIRMED')):
+        runner, fake = _named()
+        setattr(fake, attr, lambda: -1)
+        assert _go(runner, 'home').startswith(want), attr
+        assert not _sends(fake)
+
+
+def test_named_j6_boundary_rejected_before_moving():
+    """1215_02의 첫 J6 목표 -0.61°로 진입할 때 180°를 넘으면 전체 거부."""
+    runner, fake = _named(start=[0.] * 5 + [180.])
+    r = _go(runner, 'cook_fried_chicken')
+    assert r.startswith('J6_BOUNDARY') and not _sends(fake)
+
+
+def test_named_plan_checks():
+    """plan: 관절 한계, 그리퍼 없는 팔, only 로 일부 관절만."""
+    steps = [('moveJ', ([0, 0, 0, 0, 0, 200], (1, 2, 3, 4, 5, 6)))]
+    with pytest.raises(ValueError, match='JOINT_LIMIT'):
+        joint_motion.plan(steps, [0] * 6, True)
+    with pytest.raises(ValueError, match='NO_GRIPPER'):
+        joint_motion.plan([('gripper', 0)], [0] * 6, False)
+    out = joint_motion.plan([('moveJ', ([9] * 6, (2,)))], [1] * 6, True)
+    assert out == [('moveJ', [1.0, 9.0, 1.0, 1.0, 1.0, 1.0])]
+
+
+def test_named_gripper_checks_missing_ack():
+    """응답이 없더라도 실제 개폐 위치와 정지 상태가 확인되면 계속한다."""
+    from frybot_arm.cook_arm_driver import GripperUnconfirmed
+    runner, fake = _named(start=aa85_motions.POSE_1)
+    real = fake.set_gripper_value
+
+    def grip(v, sp):
+        real(v, sp)
+        raise GripperUnconfirmed('GRIPPER_UNCONFIRMED sdk=-1')
+    fake.set_gripper_value = grip
+    assert _go(runner, 'open_start') == 'OK'
+    assert [e for e in fake.log if e[0] == 'gripper'] == [
+        ('gripper', 100, runner.cfg['speed'])]
+
+
+def test_named_cancel_stops():
+    """취소하면 CANCELED, stop 보냄."""
+    runner, fake = _named(move_sec=2.0)
+    t0 = time.time()
+    r = _go(runner, 'home', canceled=lambda: time.time() - t0 > 0.3)
+    assert r == 'CANCELED' and ('stop',) in fake.log
+
+
+def test_named_wok_arm_home():
+    """왼팔 HOME → POSE_2(구동부 base), 그리퍼 명령 없음."""
+    from frybot_arm.arms.aab4 import aab4_motions
+    runner, fake = _named('cook_arm_b')
+    assert _go(runner, 'home', 'cook_arm_b') == 'OK'
+    assert _sends(fake)[-1][1] == aab4_motions.POSE_2
+    assert not [e for e in fake.log if e[0] == 'gripper']
+
+
+@pytest.fixture
+def named_node():
+    """이름 동작을 켠 가짜 조리 팔 노드(cook_arm_a, config 자세 파일)."""
+    rclpy.init(args=['--ros-args', '-p', 'backend:=fake', '-p',
+                     'arm_id:=cook_arm_a', '-p', f'poses_file:={POSES}',
+                     '-p', 'fake_move_sec:=0.05', '-p', 'named_motions:=true'])
+    node = CookArmDriver()
+    node.backend._from = node.backend._to = list(FAR)
+    yield node
+    node.destroy_node()
+    rclpy.shutdown()
+
+
+def _motion(node, job, params=None):
+    gh = _GH(job)
+    gh.request.arm_id = 'cook_arm_a'
+    gh.request.params_json = json.dumps(params or {})
+    return _run_job(node, gh), gh
+
+
+def test_node_servo_release_blocks_until_focus(named_node):
+    """해제(-1 응답) 뒤 이동은 거부, 토크 켜기(-1 응답) 뒤에는 이동 가능."""
+    res, gh = _motion(named_node, 'MOTION_SERVO_RELEASE')
+    assert res.success and 'RELEASE_SENT sdk=-1 torque=unverified' in res.reason
+    res, gh = _motion(named_node, 'MOTION_HOME')
+    assert not res.success and res.reason.startswith('SERVO_RELEASED')
+    assert not [e for e in named_node.backend.log if e[0] == 'send_angles']
+    res, _ = _motion(named_node, 'MOTION_SERVO_RELEASE')   # 다시 보내도 됨
+    assert res.success
+    res, _ = _motion(named_node, 'MOTION_SERVO_FOCUS')
+    assert res.success and 'FOCUS_SENT' in res.reason
+    res, gh = _motion(named_node, 'MOTION_HOME', {'speed': 30})
+    assert res.success and gh.ended == 'succeed', res.reason
+    assert [e[2] for e in named_node.backend.log
+            if e[0] == 'send_angles'] == [20, 30]
+    assert not named_node.busy.locked()
+
+
+def test_node_read_state_and_clear_error(named_node):
+    """READ_STATE 는 진단값(오류 설명·서보 상태) 포함, CLEAR_ERROR 는 재확인."""
+    named_node.backend.error_code = 19
+    res, _ = _motion(named_node, 'MOTION_READ_STATE')
+    st = json.loads(res.reason[3:])
+    assert res.success and st['error'] == 19
+    assert st['error_text'].startswith('충돌 보호')
+    assert st['servo_status'] == [0] * 6 and st['last_servo_command'] == 'UNKNOWN'
+    res, _ = _motion(named_node, 'MOTION_HOME')
+    assert not res.success and 'COLLISION_PROTECTION' in res.reason
+    res, _ = _motion(named_node, 'MOTION_CLEAR_ERROR')
+    assert res.success and 'after=0' in res.reason
+    res, _ = _motion(named_node, 'MOTION_HOME')
+    assert res.success, res.reason
+
+
+def test_node_motion_speed_param_checked(named_node):
+    """params_json speed 는 1~100 정수만, 모르는 동작은 수락 단계에서 거절."""
+    from rclpy.action import GoalResponse
+    for bad in ({'speed': 0}, {'speed': 101}, {'speed': 'x'}, {'speed': True}):
+        gh = _GH('MOTION_HOME')
+        gh.request.arm_id = 'cook_arm_a'
+        gh.request.params_json = json.dumps(bad)
+        assert named_node._goal(gh.request) == GoalResponse.REJECT, bad
+    gh = _GH('MOTION_NOPE')
+    gh.request.arm_id = 'cook_arm_a'
+    assert named_node._goal(gh.request) == GoalResponse.REJECT
+    assert not named_node.busy.locked()
+
+
+def test_node_joint_states_during_motion(named_node):
+    """작업이 잠금을 쥐고 있어도 방금 읽은 관절값으로 joint_states 발행."""
+    got = []
+    named_node.pub_js.publish = got.append
+    named_node.runner.read_angles()            # 캐시 채움
+    with named_node.lock:                      # 작업이 시리얼을 쓰는 중
+        named_node._publish()
+    assert len(got) == 1 and len(got[0].position) == 6
+
+
+# [수정 2026-12-14] 독립 검토에서 재현된 실패 사례
+@pytest.mark.parametrize('cell', [False, True])
+def test_no_progress_eight_degrees(cell):
+    runner, fake = _named()
+    target = list(FAR)
+    target[0] += 8
+    fake.send_angles = lambda *args: None
+    result = (runner.step([dict(q=target, label='pose')], 20, lambda: False) if cell
+              else runner._settle(target, lambda: False, 20))
+    assert result == 'ARM_TIMEOUT' and ('stop',) in fake.log
+
+
+@pytest.mark.parametrize('job', ['home', 'open_start'])
+def test_cancel_during_focus(job):
+    runner, fake = _named()
+    result = _go(runner, job, canceled=lambda: ('focus_all_servos',) in fake.log)
+    assert result == 'CANCELED'
+    assert fake.log == [('focus_all_servos',), ('stop',)]
+
+
+def test_gripper_fault_is_not_success():
+    runner, fake = _named()
+    fake.set_gripper_value = lambda *_: setattr(fake, 'error_code', 19)
+    assert _go(runner, 'open_start').startswith('COLLISION_PROTECTION error=19')
+    assert ('stop',) in fake.log
+
+
+@pytest.mark.parametrize('label', ['pose', 'pose:first', 'gripper:100'])
+def test_tool_step_fault_blocks_before_write(label):
+    runner, fake = _named()
+    fake.error_code = 19
+    result = runner.step([dict(q=[0]*6, label=label)], 20, lambda: False)
+    assert result.startswith('COLLISION_PROTECTION error=19')
+    assert not fake.log
+
+
+@pytest.mark.parametrize('moving', [1, -1, 0])
+def test_clear_rejects_motion_and_bad_feedback(moving):
+    runner, fake = _named()
+    fake.error_code = 19
+    fake.is_moving = lambda: moving
+    samples = iter([[0]*6, [1]*6])
+    fake.get_angles = lambda: next(samples)
+    assert joint_motion.clear_error(runner) == 'ARM_MOVING'
+    assert not fake.log and fake.error_code == 19
+
+
+# ── [수정 2026-12-14 2차] 재검토: 관절값 기준 판정, SDK 무응답·지연, 진단 ──────
+def _seq(values, last):
+    """values 를 차례로 돌려주고 끝나면 last 를 계속 돌려주는 함수."""
+    it = iter(values)
+    return lambda: next(it, last)
+
+
+def test_settle_does_not_need_is_moving():
+    """이동 중 is_moving 이 응답 없음(-1)이어도 관절값으로 도착 판정."""
+    runner, fake = _named()
+    fake.is_moving = lambda: -1
+    target = list(FAR)
+    target[0] += 10
+    assert runner._settle(target, lambda: False, 20) == 'OK'
+    assert ('stop',) not in fake.log
+
+
+def test_settle_one_missed_error_read_is_retried_two_stop():
+    """오류 코드 무응답 1번은 다시 읽고, 연달아 2번이면 멈추고 실패."""
+    runner, fake = _named(move_sec=1.2)
+    target = list(FAR)
+    target[0] += 10
+    fake.get_error_information = _seq([0, -1], 0)   # 보내기 전 0, 이동 중 1번 -1
+    assert runner._settle(target, lambda: False, 20) == 'OK'
+    runner, fake = _named(move_sec=3.0)
+    fake.get_error_information = _seq([0], -1)      # 보낸 뒤 계속 -1
+    assert runner._settle(target, lambda: False, 20) == 'STATE_UNCONFIRMED'
+    assert fake.log[-1] == ('stop',)
+
+
+def test_settle_collision_during_motion_stops():
+    """이동 중 충돌 보호(19)가 나오면 바로 멈추고 그 사유로 끝남."""
+    runner, fake = _named(move_sec=3.0)
+    fake.get_error_information = _seq([0, 0], 19)
+    target = list(FAR)
+    target[0] += 30
+    t0 = time.time()
+    r = runner._settle(target, lambda: False, 20)
+    assert r.startswith('COLLISION_PROTECTION error=19') and fake.log[-1] == ('stop',)
+    assert time.time() - t0 < 2.5
+
+
+def test_settle_with_slow_sdk_replies():
+    """조회마다 0.08 s 걸리는(응답 지연) 팔에서도 HOME 이 끝남."""
+    runner, fake = _named(move_sec=0.3)
+    slow_a, slow_e = fake.get_angles, fake.get_error_information
+
+    def angles():
+        time.sleep(0.08)
+        return slow_a()
+
+    def error():
+        time.sleep(0.08)
+        return slow_e()
+    fake.get_angles, fake.get_error_information = angles, error
+    assert _go(runner, 'home') == 'OK'
+
+
+def test_settle_already_at_target():
+    """이미 목표에 있으면 send_angles 1번 뒤 곧 OK."""
+    runner, fake = _named()
+    t0 = time.time()
+    assert runner._settle(list(FAR), lambda: False, 20) == 'OK'
+    assert len(_sends(fake)) == 1 and time.time() - t0 < 2.0
+
+
+def test_settle_bad_start_is_reason_not_exception():
+    """지금 관절값이 한계 밖이면 예외 대신 사유(보내지 않음)."""
+    runner, fake = _named(start=[200, 0, 0, 0, 0, 0])
+    r = runner._settle([0] * 6, lambda: False, 20)
+    assert r.startswith('JOINT_LIMIT J1') and not _sends(fake)
+
+
+def test_clear_error_that_comes_back_is_not_cleared():
+    """지운 직후 0 이어도 다시 읽어 19 면 ERROR_NOT_CLEARED."""
+    runner, fake = _named()
+    fake.error_code = 19
+    reads = iter([19, 0, 19])            # 지우기 전, 0.5 s 뒤, 1.0 s 뒤
+    fake.get_error_information = lambda: next(reads)
+    r = joint_motion.clear_error(runner)
+    assert r.startswith('ERROR_NOT_CLEARED') and 'recheck=19' in r
+
+
+def test_read_state_extra_diagnostics():
+    """READ_STATE: 관절별 이상·자유 모드, 펌웨어가 모르면 예외 이름."""
+    runner, fake = _named()
+    st = joint_motion.read_state(runner)
+    assert st['joint_errors'] == [0] * 6 and st['free_mode'] == 0
+
+    def boom():
+        raise TimeoutError()
+    fake.read_next_error = boom
+    assert joint_motion.read_state(runner)['joint_errors'] == 'TimeoutError'
+
+
+def test_node_job_exception_is_reason(named_node):
+    """TOOL_STEP 처리 중 예외: 팔을 세우고 사유로 끝, 잠금·상태 원래대로."""
+    def boom(*_a, **_k):
+        raise RuntimeError('serial gone')
+    named_node.runner.step = boom
+    res, gh = _motion(named_node, 'TOOL_STEP', {'play': 'steps', 'keyframes': []})
+    assert not res.success and res.reason == 'RuntimeError: serial gone'
+    assert gh.ended == 'abort' and named_node.job == 'IDLE'
+    assert not named_node.busy.locked()
+    assert named_node.backend.log[-1] == ('stop',)
+
+
+def test_node_tool_step_like_team_ros_agent(named_node):
+    """젯코봇 도구 ros_agent.py 가 보내는 TOOL_STEP(첫 자세·자세·그리퍼)."""
+    def goal(label, q, speed):
+        return _motion(named_node, 'TOOL_STEP', {
+            'play': 'steps', 'speed': speed,
+            'keyframes': [{'t': 0.0, 'q': q, 'label': label}]})[0]
+    q = [round(v + 5, 2) for v in FAR]
+    assert goal('pose:first', q, 30).reason == 'OK'
+    assert goal('pose', FAR, 30).reason == 'OK'
+    assert goal('gripper:100', FAR, 50).reason == 'OK'
+    sends = [e for e in named_node.backend.log if e[0] == 'send_angles']
+    assert [s[2] for s in sends] == [20, 30]          # 첫 자세는 20 이하
+    assert ('gripper', 100, named_node.cfg['speed']) in named_node.backend.log
+
+
+class _P:
+    """verify_device 시험용 Path 대역."""
+    mac = '2c:cf:67:e5:aa:85'
+
+    def __init__(self, p):
+        self.p = str(p)
+
+    def read_text(self):
+        return _P.mac + '\n'
+
+    def resolve(self, strict=False):
+        return _P('/dev/ttyUSB0')
+
+    def __eq__(self, other):
+        return self.p == str(other.p if isinstance(other, _P) else other)
+
+    def __str__(self):
+        return self.p
+
+
+@pytest.mark.parametrize('mac, fuser, err', [
+    ('2c:cf:67:e5:aa:b4', (1, ''), 'Robot mismatch'),
+    ('2c:cf:67:e5:aa:85', (0, ' 4321'), 'Serial busy'),
+    ('2c:cf:67:e5:aa:85', (1, ''), None)])
+def test_verify_device_mac_and_serial(monkeypatch, mac, fuser, err):
+    """다른 로봇·시리얼 점유(젯코봇 도구 agent.py 등)면 시작하지 않음."""
+    import subprocess as sp
+    monkeypatch.setattr(joint_motion, 'Path', _P)
+    monkeypatch.setattr(_P, 'mac', mac)
+    monkeypatch.setattr(joint_motion.subprocess, 'run', lambda *a, **k:
+                        sp.CompletedProcess(a, fuser[0], fuser[1], ''))
+    if err is None:
+        joint_motion.verify_device('cook_arm_a', '/dev/ttyJETCOBOT')
+    else:
+        with pytest.raises(RuntimeError, match=err):
+            joint_motion.verify_device('cook_arm_a', '/dev/ttyJETCOBOT')
+
+
+@pytest.mark.parametrize('mac,port,busy,error', [
+    ('2c:cf:67:e5:aa:1f', '/dev/ttyUSB0', False, None),
+    ('2c:cf:67:e5:aa:20', '/dev/ttyUSB0', False, 'Robot mismatch'),
+    ('2c:cf:67:e5:aa:85', '/dev/ttyUSB0', False, 'Robot mismatch'),
+    ('2c:cf:67:e5:aa:1f', '/dev/ttyUSB1', False, 'Port mismatch'),
+    ('2c:cf:67:e5:aa:1f', '/dev/ttyUSB0', True, 'Serial busy')])
+def test_transfer_device_guard(monkeypatch, mac, port, busy, error):
+    from unittest.mock import Mock
+    monkeypatch.setattr(joint_motion, 'Path', _P)
+    monkeypatch.setattr(_P, 'mac', mac)
+    monkeypatch.setattr(_P, 'resolve', lambda self, strict=False: _P(port))
+    fuser = Mock(return_value=Mock(returncode=0 if busy else 1, stdout='', stderr=''))
+    monkeypatch.setattr(joint_motion.subprocess, 'run', fuser)
+    if error:
+        with pytest.raises(RuntimeError, match=error):
+            joint_motion.verify_device('jetcobot_aa1f', '/dev/ttyJETCOBOT')
+    else:
+        joint_motion.verify_device('jetcobot_aa1f', '/dev/ttyJETCOBOT')
+    assert fuser.call_count == int(error in (None, 'Serial busy'))
+
+
+def test_sdk_missing_async_rejected_before_open(monkeypatch):
+    from types import ModuleType
+    from frybot_arm.cook_arm_driver import MyCobotBackend
+
+    class OlderSDK:
+        def __init__(self, *args):
+            pytest.fail('Serial opened before SDK check')
+
+        def send_angles(self, angles, speed):
+            pytest.fail('Unexpected movement')
+
+    sdk = ModuleType('pymycobot.mycobot280')
+    sdk.MyCobot280 = OlderSDK
+    monkeypatch.setitem(sys.modules, 'pymycobot', ModuleType('pymycobot'))
+    monkeypatch.setitem(sys.modules, 'pymycobot.mycobot280', sdk)
+    with pytest.raises(RuntimeError, match='_async'):
+        MyCobotBackend('unused', 1000000)
+
+
+def test_team_arrival_sampling():
+    from frybot_arm.cook_arm_driver import TeamArrival
+    team = TeamArrival()
+    assert team.observe(0.39, FAR, 1.9) is None
+    assert team.observe(0.4, FAR, 2.0) is None
+    assert team.observe(0.5, FAR, 1.9) is None
+    assert team.observe(0.61, FAR, 2.0) is None
+    assert team.observe(0.82, FAR, 2.0) is None
+    assert team.observe(1.03, FAR, 2.0) == 'settled'
+    assert team.observe(1.24, FAR, 1.9) == 'reached'
+
+
+def test_team_settled_requires_existing_tolerance():
+    runner, fake = _named()
+    fake.send_angles = lambda *_: None
+    runner.trace = []
+    for offset, expected in [(2.5, 'OK'), (5.0, 'ARM_TIMEOUT')]:
+        target = [FAR[0] + offset, *FAR[1:]]
+        assert runner._settle(target, lambda: False, 20) == expected
+        row = runner.trace[-1]
+        assert row['max_error_deg'] == offset
+        if expected == 'OK':
+            assert row['team'] == 'settled'
+            assert row['old_ready_s'] < row['elapsed_s']
+
+
+def test_compare_error_stages(named_node, monkeypatch):
+    """이동 전·중·후 오류 19를 구분한다. 정상 재시도에는 이전 로그가 섞이지 않는다."""
+    node = named_node
+    fake = node.backend
+    records = []
+    logger = node.get_logger()
+    original = logger.info
+
+    def capture(message, **kwargs):
+        if message.startswith('ARM_COMPARE '):
+            records.append(json.loads(message.removeprefix('ARM_COMPARE ')))
+        original(message, **kwargs)
+
+    monkeypatch.setattr(logger, 'info', capture)
+    fake.error_code = 19
+    result, _ = _motion(node, 'MOTION_HOME')
+    assert not result.success and not fake.log
+    assert records[-1]['backend'] == 'FakeBackend'
+    assert [s['stage'] for s in records[-1]['stages']] == ['entry', 'ready']
+    assert records[-1]['stages'][-1]['error'] == 19
+
+    fake.error_code = 0
+    send = fake.send_angles
+
+    def collide(target, speed):
+        send(target, speed)
+        fake.error_code = 19
+
+    fake.send_angles = collide
+    fake.move_sec = 3.0
+    result, _ = _motion(node, 'MOTION_HOME')
+    assert not result.success and len(_sends(fake)) == 1
+    assert records[-1]['stages'][-1]['during'] == 19
+    assert ('stop',) in fake.log
+
+    fake.error_code = 0
+    fake.move_sec = 0.01
+    fake.send_angles = send
+    result, _ = _motion(node, 'MOTION_HOME')
+    assert result.success and node.runner.trace is None
+    rows = records[-1]['stages']
+    assert [s['team'] for s in rows if s['stage'] == 'moveJ'] == ['reached'] * 2
+    assert [s['error'] for s in rows if s['stage'] == 'after_move'] == [0, 0]
+
+
+def test_compare_error_after_move():
+    runner, fake = _named()
+    runner.trace = []
+    settle = runner._settle
+
+    # [수정 2026-12-21] aa85 home 은 first_read_delay 키워드를 받음(FIRST_READ_DELAY_JOBS)
+    def fault_on_arrival(*args, **kw):
+        result = settle(*args, **kw)
+        assert result == 'OK'
+        fake.error_code = 19
+        return result
+
+    runner._settle = fault_on_arrival
+    result = _go(runner, 'home')
+    assert result.startswith('COLLISION_PROTECTION error=19')
+    row = runner.trace[-1]
+    assert row['stage'] == 'after_move' and row['error'] == 19
+    stop, = row['stops']
+    assert stop['sdk'] is None and stop['seconds'] >= 0
+    assert len(_sends(fake)) == 1 and ('stop',) in fake.log
+
+
+@pytest.mark.parametrize('attr,value,why', [
+    ('is_all_servo_enable', -1, 'SERVO_LINK_UNCONFIRMED'),
+    ('is_power_on', 0, 'POWER_UNCONFIRMED'),
+    ('is_moving', 1, 'ARM_MOVING'),
+    ('get_error_information', 19, 'COLLISION_PROTECTION'),
+    ('get_error_information', False, 'STATE_UNCONFIRMED'),
+    ('get_servo_status', [0, 0, 0, 0, 0, 1], 'STATE_UNCONFIRMED'),
+    ('is_free_mode', 1, 'STATE_UNCONFIRMED'),
+    ('get_angles', [float('nan')] * 6, 'ARM_OFFLINE'),
+    ('get_angles', None, 'ARM_OFFLINE'),
+    ('get_angles', [0, 0, 0, 0, -156, 0], 'JOINT_LIMIT')])
+def test_ready_read_only_failure(arm_node, attr, value, why):
+    setattr(arm_node.backend, attr, lambda: value)
+    res, _ = _motion(arm_node, joint_motion.READY_JOB)
+    assert not res.success and res.reason.startswith(why)
+    assert not arm_node.backend.log
+
+
+def test_ready_no_named_mode_and_no_actuation(arm_node):
+    res, _ = _motion(arm_node, joint_motion.READY_JOB)
+    assert res.success and res.reason == joint_motion.READY_OK
+    assert not arm_node.backend.log
+
+
+def test_old_execution_cannot_take_new_claim(arm_node):
+    from frybot_arm.cook_arm_driver import EXEC_START_SEC
+    from rclpy.action import GoalResponse
+    old, new = _GH('STIR_ASSIST'), _GH('STIR_ASSIST')
+    assert arm_node._goal(old.request) == GoalResponse.ACCEPT
+    assert arm_node._release_stale(time.monotonic() + EXEC_START_SEC + 1)
+    assert arm_node._goal(new.request) == GoalResponse.ACCEPT
+    assert arm_node._job(old).reason == 'REJECTED'
+    assert arm_node.busy.locked() and not arm_node.backend.log
+
+
+@pytest.mark.parametrize('speed', [0, -1, 101, 4.2, False, '5'])
+def test_tool_bad_speed_no_command(named_node, speed):
+    res, _ = _motion(named_node, 'TOOL_STEP', {
+        'play': 'steps', 'speed': speed, 'keyframes': [{'label': 'pose:first', 'q': FAR}]})
+    assert not res.success and not named_node.backend.log
+
+
+@pytest.mark.parametrize('reply', [-1, None])
+def test_gripper_no_reply_aborts_transfer(monkeypatch, reply):
+    from unittest.mock import Mock
+    from frybot_arm.cook_arm_driver import MyCobotBackend
+    runner, fake = _runner('jetcobot_aa1f', path=POSES)
+    sdk = MyCobotBackend.__new__(MyCobotBackend)
+    sdk.mc = Mock()
+    sdk.mc.set_gripper_value.return_value = reply
+    monkeypatch.setattr(fake, 'set_gripper_value', sdk.set_gripper_value)
+    monkeypatch.setattr(runner, '_settle', Mock(return_value='OK'))
+    # [수정 2026-12-18] aa1f 의 transfer_plate 는 카메라 동작(그리퍼 값을 직접 읽음)이 되어
+    # 고정값 작업이 없음. 원본 첫 두 단계(자세 1 → 그리퍼 열기)만 잠시 작업으로 등록해 팀
+    # 그리퍼 규칙(응답 없으면 GRIPPER_UNCONFIRMED)을 그대로 확인
+    from frybot_arm.arms.aa1f import aa1f_motions
+
+    def first_steps(robot):
+        robot.moveJ([-0.61, -0.61, -0.43, -0.87, 0.79, -0.7])   # 원본 자세 1
+        robot.gripper_open()
+    monkeypatch.setattr(aa1f_motions, 'JOBS', {'first_steps': first_steps})
+    with pytest.raises(RuntimeError, match='GRIPPER_UNCONFIRMED'):
+        joint_motion.execute(runner, 'jetcobot_aa1f', 'first_steps',
+                             lambda: False, lambda *_: None, 5)
+    runner._settle.assert_called_once()
+    sdk.mc.set_gripper_value.assert_called_once_with(100, runner.cfg['speed'])
+
+
+def test_sdk_failure_not_resent():
+    from unittest.mock import Mock
+    from frybot_arm.cook_arm_driver import MyCobotBackend
+    b = MyCobotBackend.__new__(MyCobotBackend)
+    b.mc = Mock()
+    b.mc.send_angles.side_effect = TypeError('_async')
+    with pytest.raises(TypeError):
+        b.send_angles(FAR, 5)
+    b.mc.send_angles.assert_called_once_with(FAR, 5, _async=True)
+
+
+def test_recover_after_send_fault():
+    runner, fake = _runner('cook_arm_b')
+    send = fake.send_angles
+
+    def fail(q, speed):
+        send(q, speed)
+        fake.error_code = 19
+
+    fake.send_angles = fail
+    assert runner.run('RECOVER', '', 0., lambda: False).startswith('COLLISION_PROTECTION')
+    assert fake.log[-1] == ('stop',)
+    assert fake.error_code == 19
+
+
+# [수정 2026-12-18] aab4: 이미 도착 허용 오차 안인 moveJ 는 보내지 않고 다음 단계로(joint_motion.execute)
+def _sag(q, d):
+    """웍 무게로 처진 자세 흉내: J2 를 d 도 낮춤."""
+    out = list(q)
+    out[1] -= d
+    return out
+
+
+def test_wok_arm_skips_already_arrived_step():
+    """WOK_TO_PLATE: 웍 대기 1.36° 안이면 대기 자세 명령 없이 POSE_55(첫 이동 20) → POSE_56(40)."""
+    from frybot_arm.arms.aab4 import aab4_motions as m
+    runner, fake = _named('cook_arm_b', start=_sag(m.WOK_STANDBY, 1.36))
+    runner.trace = []
+    assert _go(runner, 'wok_to_plate', 'cook_arm_b') == 'OK'
+    sends = _sends(fake)
+    assert [s[1] for s in sends] == [m.POSE_55, m.POSE_56]
+    assert [s[2] for s in sends] == [joint_motion.FIRST_SPEED, 40]
+    assert [row['stage'] for row in runner.trace].count('moveJ_skip') == 1
+
+
+def test_wok_arm_home_skips_fold_when_folded():
+    """HOME: J2~J5 가 이미 준비 자세 1.41° 안이면 접기 명령 없이 POSE_2 를 첫 이동 속도로."""
+    from frybot_arm.arms.aab4 import aab4_motions as m
+    start = list(m.WOK_STANDBY)
+    start[1] -= 1.36
+    runner, fake = _named('cook_arm_b', start=start)
+    assert _go(runner, 'home', 'cook_arm_b') == 'OK'
+    sends = _sends(fake)
+    assert sends[0][1] == m.POSE_2 and sends[0][2] == joint_motion.FIRST_SPEED
+
+
+def test_wok_arm_sends_when_outside_tolerance():
+    """허용 오차(3°) 밖이면 그 단계도 그대로 보냄."""
+    from frybot_arm.arms.aab4 import aab4_motions as m
+    runner, fake = _named('cook_arm_b', start=_sag(m.WOK_STANDBY, 3.5))
+    assert _go(runner, 'wok_to_plate', 'cook_arm_b') == 'OK'
+    sends = _sends(fake)
+    assert [s[1] for s in sends] == [m.WOK_STANDBY, m.POSE_55, m.POSE_56]
+    assert sends[0][2] == joint_motion.FIRST_SPEED
+
+
+def test_skip_rule_only_for_wok_arm():
+    """다른 팔(aa85·aa1f)은 바뀌지 않음."""
+    assert joint_motion.SKIP_ARRIVED_ARMS == ('cook_arm_b',)
+
+
+# [수정 2026-12-19] aab4: 출발 안 한 이동은 1번만 다시 보냄(cook_arm_driver._settle)
+def _drop_sends(fake, drops):
+    """처음 drops 번의 send_angles 를 팔이 놓친 것처럼(기록만 하고 안 움직임)."""
+    real = fake.send_angles
+    left = [drops]
+
+    def send(target, speed, _async=False):
+        if left[0] > 0:
+            left[0] -= 1
+            fake.log.append(('send_angles', list(target), speed))
+            fake.log.append(('dropped',))
+            return None
+        return real(target, speed, _async)
+    fake.send_angles = send
+
+
+def test_wok_arm_resends_once_when_no_start():
+    """aab4: 첫 명령을 놓쳐도 같은 명령을 1번 다시 보내 OK."""
+    from frybot_arm.arms.aab4 import aab4_motions as m
+    runner, fake = _named('cook_arm_b', start=m.POSE_2)
+    runner.resend_no_start = True
+    _drop_sends(fake, 1)
+    runner.trace = []
+    assert _go(runner, 'wok_standby', 'cook_arm_b') == 'OK'
+    sends = _sends(fake)
+    assert [s[1] for s in sends] == [m.WOK_STANDBY, m.WOK_STANDBY]
+    rows = [r for r in runner.trace if r.get('stage') == 'moveJ']
+    assert rows[-1].get('resent_at') is not None and rows[-1]['resend_error'] == 0
+
+
+def test_wok_arm_resend_only_once():
+    """두 번 다 놓치면 세 번째는 안 보내고 ARM_TIMEOUT."""
+    from frybot_arm.arms.aab4 import aab4_motions as m
+    runner, fake = _named('cook_arm_b', start=m.POSE_2)
+    runner.resend_no_start = True
+    _drop_sends(fake, 2)
+    r = _go(runner, 'wok_standby', 'cook_arm_b')
+    assert r.startswith('ARM_TIMEOUT')
+    assert len(_sends(fake)) == 2 and ('stop',) in fake.log
+
+
+def test_no_resend_when_off():
+    """다른 팔(기본 False)은 지금처럼 한 번만 보내고 ARM_TIMEOUT."""
+    from frybot_arm.arms.aab4 import aab4_motions as m
+    runner, fake = _named('cook_arm_b', start=m.POSE_2)
+    _drop_sends(fake, 1)
+    r = _go(runner, 'wok_standby', 'cook_arm_b')
+    assert r.startswith('ARM_TIMEOUT') and len(_sends(fake)) == 1
+
+
+def test_resend_arms_list():
+    from frybot_arm import cook_arm_driver
+    assert cook_arm_driver.RESEND_NO_START_ARMS == ('cook_arm_b',)

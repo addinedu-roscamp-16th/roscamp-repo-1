@@ -4,10 +4,18 @@
   보조 팔 Pi 에서: ros2 launch frybot_arm cook_arm.launch.py arm_id:=cook_arm_a
 
   arm_id:=<팔>       cook_arm_b(웍 팔, 그리퍼 없음) | cook_arm_a(보조 팔,
-                     그리퍼 있음). config/cook_arm_poses.yaml 의 그 팔 구역을 씀
+                     그리퍼 있음) | jetcobot_aa1f(AMR 접시 이송, 조리 셀과 독립)
+                     config/cook_arm_poses.yaml 의 그 팔 구역을 씀
   backend:=<값>      pymycobot(실물, 기본) | fake(PC 확인용 가짜 팔)
   python:=<경로>     노드를 돌릴 Python. 기본은 pymycobot 이 설치된 가상 환경
-                     (~/venv/jetcobot). 비우면 ros2 의 기본 Python
+                     (~/venv/mycobot, 젯코봇 도구 agent.py 가 먼저 쓰는 것과
+                     같음). 비우면 ros2 의 기본 Python
+  named_motions:=true  로봇에 저장된 MOTION_* 작업 허용 (기본 false)
+
+[수정 2026-12-14] 기본 Python 을 ~/venv/jetcobot → ~/venv/mycobot 로(실제로
+쓰던 환경, 젯코봇 도구와 같은 SDK). 가상 환경에 없는 yaml 등은 시스템
+dist-packages 에서 찾도록 PYTHONPATH 끝에 붙임. 터미널과 무관하게 띄우려면
+systemd/frybot-cook-arm@.service (사용자 서비스) 를 씀
   port, speed        직렬 포트, pymycobot 이동 속도(1~100, 0 이면 yaml 값)
 
 액션 /<arm_id>/arm_job 과 /fleet/arm_status 는 arm_controller(대역)와
@@ -35,7 +43,63 @@ from launch.launch_context import LaunchContext
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-ROLES = {'cook_arm_b': '웍 팔', 'cook_arm_a': '보조 팔'}
+ROLES = {'cook_arm_b': '웍 팔', 'cook_arm_a': '보조 팔',
+         'jetcobot_aa1f': 'AMR 접시 이송 팔'}
+DIST = '/usr/lib/python3/dist-packages'   # [수정 2026-12-14]
+
+
+def venv_site(python: str) -> list:
+    """[수정 2026-12-21] 가상 환경 Python 의 site-packages 경로(없으면 빈 목록).
+
+    aa85 튀김 C0001(10:11) COOK_CHECK_FAILED no_tag: PYTHONPATH 끝의 DIST 가 가상 환경
+    site-packages 보다 앞서 시스템 cv2 4.6(ArucoDetector 없음)이 가상 환경 cv2 5.0 을 가림
+    → 태그를 못 찾음(같은 사진을 가상 환경 cv2 로는 검출). DIST 앞에 넣으려고 구함.
+
+    Args:
+        python: 가상 환경 python 경로(예 ~/venv/mycobot/bin/python).
+
+    Returns:
+        list[str]: <venv>/lib/python3*/site-packages 중 있는 것.
+    """
+    import glob
+    # 가상 환경 python 은 보통 /usr/bin/python3 로의 링크라 링크를 풀지 않음
+    venv = os.path.dirname(os.path.dirname(os.path.abspath(python)))
+    return sorted(glob.glob(os.path.join(venv, 'lib', 'python3*', 'site-packages')))
+
+
+def has_cv2(site: str) -> bool:
+    """[수정 2026-12-21] site-packages 에 cv2 가 있는지(폴더 cv2 또는 cv2*.so).
+
+    Args:
+        site: site-packages 경로.
+
+    Returns:
+        bool: 있으면 True.
+    """
+    import glob
+    return (os.path.isdir(os.path.join(site, 'cv2'))
+            or bool(glob.glob(os.path.join(site, 'cv2*.so'))))
+
+
+def driver_pythonpath(path: str, python: str) -> str:
+    """[수정 2026-12-21] 구동부 PYTHONPATH: 기존 경로 → (cv2 가 있는) 가상 환경 site-packages → DIST.
+
+    [수정 2026-12-21 2차] aa1f PR #36 배포 확인(11:57, aa1f 탭 Pi 재현): aa1f 가상 환경에는
+    cv2 가 없고 numpy 2.5.5 만 있음. 가상 환경을 DIST 앞에 두면 numpy 2 가 먼저 잡혀 시스템 cv2
+    4.6(numpy 1.x 빌드) import 가 'numpy.core.multiarray failed to import' 로 실패
+    → AA1F_VISION_UNAVAILABLE. 그래서 cv2 가 있는 가상 환경만 앞에 둠(aa85·aab4: venv cv2 5.0
+    그대로, aa1f: 예전 순서 = DIST 의 numpy 1.26 + cv2 4.6).
+
+    Args:
+        path: 지금 PYTHONPATH(ROS 경로들).
+        python: 가상 환경 python 경로.
+
+    Returns:
+        str: ':' 로 이은 경로.
+    """
+    parts = ([p for p in path.split(':') if p]
+             + [s for s in venv_site(python) if has_cv2(s)] + [DIST])
+    return ':'.join(parts)
 
 
 # [수정 2026-12-14] 작업 지시 54(T-122): 신규. 터미널이 있는 launch(ssh -tt
@@ -73,7 +137,9 @@ def setup(context: LaunchContext) -> list:
     arm = g('arm_id')
     params = {'arm_id': arm, 'backend': g('backend'), 'port': g('port'),
               'speed': int(g('speed')),
+              'named_motions': g('named_motions').lower() == 'true',
               # [수정 2026-12-17] 작업 지시 71(T-134): 관제 신호 필수
+              # ([수정 2026-12-21] GitHub Pjt_1_20261219 fb8dc9c 에서 합침)
               'fms_required': g('fms_required') == 'true'}
     info = LogInfo(msg=f'cook_arm_driver: {arm} ({ROLES.get(arm, "?")}),'
                        f' backend {params["backend"]}')
@@ -87,9 +153,13 @@ def setup(context: LaunchContext) -> list:
     args = ['-r', '__node:=cook_arm_driver', '-r', f'__ns:=/{arm}']
     for key, value in params.items():
         args += ['-p', f'{key}:={value}']
+    # [수정 2026-12-14] 가상 환경 Python 이 ROS 쪽 yaml 등을 찾도록(뒤에 붙여
+    # 가상 환경의 pymycobot 이 먼저 쓰임)
+    # [수정 2026-12-21] 가상 환경 site-packages 를 DIST 앞에(시스템 cv2 4.6 이 가리지 않게)
+    env = {'PYTHONPATH': driver_pythonpath(os.environ.get('PYTHONPATH', ''), python)}
     proc = ExecuteProcess(
         cmd=[python, '-m', 'frybot_arm.cook_arm_driver', '--ros-args']
-        + args, output='screen')
+        + args, output='screen', additional_env=env)
     return [info, proc, forward_sigint(proc)]
 
 
@@ -100,11 +170,11 @@ def generate_launch_description() -> LaunchDescription:
         LaunchDescription.
     """
     args = [('arm_id', 'cook_arm_b'), ('backend', 'pymycobot'),
-            ('port', '/dev/ttyJETCOBOT'), ('speed', '0'),
+            ('port', '/dev/ttyJETCOBOT'), ('speed', '0'), ('named_motions', 'false'),
             # [수정 2026-12-17] 작업 지시 71(T-134): robot_remote 가 true 로
-            # 줌(매장). 기본은 팔 단독 시험
+            # 줌(매장). 기본은 팔 단독 시험([수정 2026-12-21] GitHub 에서 합침)
             ('fms_required', 'false'),
-            ('python', '~/venv/jetcobot/bin/python3')]
+            ('python', '~/venv/mycobot/bin/python3')]   # [수정 2026-12-14]
     return LaunchDescription(
         [DeclareLaunchArgument(k, default_value=v) for k, v in args]
         + [OpaqueFunction(function=setup)])

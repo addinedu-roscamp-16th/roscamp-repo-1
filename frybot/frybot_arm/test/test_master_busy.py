@@ -30,6 +30,7 @@ class _Log:
 def _master() -> ArmMasterController:
     m = ArmMasterController.__new__(ArmMasterController)
     m._busy, m._busy_lock = {}, threading.Lock()
+    m._unconfirmed, m._pending, m._accept_sec = set(), {}, 5.0
     # [수정 2026-12-14] 작업 지시 54(T-122): 노드 종료 표시(_on_goal 이 봄)
     m.stopping = threading.Event()
     m._arms = {'cook_arm_a': None, 'cook_arm_b': None}
@@ -49,7 +50,7 @@ def _master() -> ArmMasterController:
 
 
 def _goal(arm: str, job: str, task: str = 'C1') -> types.SimpleNamespace:
-    return types.SimpleNamespace(arm_id=arm, job=job, task_id=task)
+    return types.SimpleNamespace(arm_id=arm, job=job, task_id=task, duration=0., params_json="")
 
 
 def test_busy_arm_rejects_new_external_job_with_owner_in_log():
@@ -76,7 +77,11 @@ def test_on_goal_cell_job_is_claimed_too():
 
 
 def test_real_cell_motions_file_arms():
-    """설치된 cell_motions.yaml 의 COOK_FRIED_RICE 는 두 팔을 씀."""
+    """설치된 cell_motions.yaml 의 COOK_FRIED_RICE 는 두 팔을 씀.
+
+    [수정 2026-12-19] 이름 동작 순서: aa85·aab4 + 이송 팔 aa1f.
+    [수정 2026-12-21] aa1f 는 조리 순서에서 뺌(서빙 LOAD 로 이송): aa85·aab4.
+    """
     from ament_index_python.packages import get_package_share_directory
 
     from frybot_arm import tool_motion
@@ -124,3 +129,24 @@ def test_busy_cleared_before_the_result_is_returned():
     except RuntimeError:
         pass
     assert m._busy == {}
+
+
+def test_expired_accept_cannot_steal_new_request():
+    m = _master()
+    old = _goal('cook_arm_a', 'MOTION_HOME')
+    new = _goal('cook_arm_a', 'MOTION_HOME')
+    assert m._claim(old) == GoalResponse.ACCEPT
+    m._pending[id(old)] = (old, 0.)
+    m._expire_pending()
+    assert m._claim(new) == GoalResponse.ACCEPT
+    gh = types.SimpleNamespace(request=old, abort=lambda: None)
+    assert m._execute(gh).reason == 'REJECTED'
+    assert 'cook_arm_a' in m._busy
+
+
+def test_uncertain_result_blocks_replay_but_not_other_arm():
+    m = _master()
+    m._unresolved('cook_arm_a')
+    assert m._claim(_goal('cook_arm_a', 'MOTION_HOME')) == GoalResponse.REJECT
+    assert m._claim(_goal('cook_cell', 'COOK_FRIED_RICE')) == GoalResponse.REJECT
+    assert m._claim(_goal('cook_arm_b', 'MOTION_HOME')) == GoalResponse.ACCEPT

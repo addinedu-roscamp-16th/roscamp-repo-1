@@ -1,0 +1,11 @@
+[Unit]
+Description=FryBot PC B local React admin
+After=network.target
+[Service]
+WorkingDirectory=%h/FryBot/roscamp-repo-1/frontend
+Environment=BACKEND_URL=http://127.0.0.1:8000
+ExecStart=%h/FryBot/runtime/node_modules/.bin/node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173 --strictPort
+Restart=on-failure
+RestartSec=10
+[Install]
+WantedBy=default.target

@@ -1,0 +1,73 @@
+{
+ "name": "kitchen_aha3d_v1",
+ "label": "aha3d 실사 주방 (프린트 모델 + 젯코봇 3대)",
+ "fixed_frame": "world",
+ "mounts": [
+  "robot1",
+  "robot2",
+  "robot3"
+ ],
+ "joints": {
+  "robot1": [
+   "robot1_joint2_to_joint1",
+   "robot1_joint3_to_joint2",
+   "robot1_joint4_to_joint3",
+   "robot1_joint5_to_joint4",
+   "robot1_joint6_to_joint5",
+   "robot1_joint6output_to_joint6"
+  ],
+  "robot2": [
+   "robot2_joint2_to_joint1",
+   "robot2_joint3_to_joint2",
+   "robot2_joint4_to_joint3",
+   "robot2_joint5_to_joint4",
+   "robot2_joint6_to_joint5",
+   "robot2_joint6output_to_joint6"
+  ],
+  "robot3": [
+   "robot3_joint2_to_joint1",
+   "robot3_joint3_to_joint2",
+   "robot3_joint4_to_joint3",
+   "robot3_joint5_to_joint4",
+   "robot3_joint6_to_joint5",
+   "robot3_joint6output_to_joint6"
+  ]
+ },
+ "robots": {
+  "robot1": "aa85 (뒤집개, 그리퍼)",
+  "robot2": "aab4 (웍)",
+  "robot3": "aa1f (받침대 위, 접시 옮기기)"
+ },
+ "blender_pose_rad": {
+  "robot1": [
+   -0.825,
+   -0.0017,
+   -0.0002,
+   0.3149,
+   -0.7641,
+   0.0
+  ],
+  "robot2": [
+   -0.1639,
+   1.0551,
+   1.4565,
+   2.1871,
+   -0.0068,
+   -1.5935
+  ],
+  "robot3": [
+   -0.8711,
+   0.0506,
+   0.3672,
+   -0.391,
+   -2.3154,
+   0.0
+  ]
+ },
+ "source": "~/tools/aha-3d/runs/kitchen3/kitchen_printed.blend",
+ "world_origin_in_blender": [
+  -0.5130000114440918,
+  0.597000002861023,
+  0.8339999914169312
+ ]
+}

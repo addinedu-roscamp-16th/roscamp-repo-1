@@ -2,6 +2,7 @@
 
 [수정 2026-12-02] 신규. 실물·ROS 없이 가짜 백엔드(FakeBackend)로 돈다.
 """
+import json
 import os
 import sys
 
@@ -20,6 +21,19 @@ CONFIG = os.path.join(os.path.dirname(__file__), '..', 'config')
 
 def _motions():
     return tool_motion.load_config(os.path.join(CONFIG, 'cell_motions.yaml'))
+
+
+def _old_rice(tmp_path):
+    """[수정 2026-12-19] 옛 볶음밥 51단계(fried_rice_22_wok.json, 비교 자료로 보존).
+
+    COOK_FRIED_RICE 가 이름 동작 순서(phases)로 바뀌어 임시 설정으로 읽음.
+    """
+    cfg = tmp_path / 'old_rice.yaml'
+    cfg.write_text(
+        'speed: 30\njobs:\n  COOK_FRIED_RICE:\n    file: '
+        + os.path.join(os.path.abspath(CONFIG), 'motions', 'fried_rice_22_wok.json')
+        + '\n    arms: {robot1: cook_arm_a, robot2: cook_arm_b}\n', encoding='utf-8')
+    return tool_motion.load_config(str(cfg))['COOK_FRIED_RICE']
 
 
 def _old_motion(tmp_path):
@@ -83,11 +97,17 @@ def _runner():
 
 
 # [수정 2026-12-09] 자세 단위(mode steps) 시험
-def test_cook_fried_rice_is_pose_steps():
-    """COOK_FRIED_RICE = 볶음밥 22: 자세 50개(자세 37 + 그리퍼 13), 두 팔, mode steps."""
-    m = _motions()['COOK_FRIED_RICE']
+def test_cook_fried_rice_is_pose_steps(tmp_path):
+    """옛 COOK_FRIED_RICE = 볶음밥 22 + 웍질: 51단계(자세 37 + 그리퍼 13 + aab4 웍질 1), 두 팔, mode steps.
+
+    [수정 2026-12-18] 21번째 단계에 aab4 웍질 2회(이름 동작) 추가.
+    [수정 2026-12-19] 설정은 이름 동작 순서로 바뀜. 보존한 동작 파일을 임시 설정으로 읽음.
+    """
+    m = _old_rice(tmp_path)
     assert m['mode'] == tool_motion.PLAY_STEPS
-    assert len(m['steps']) == 50
+    assert len(m['steps']) == 51
+    assert m['steps'][20] == ('cook_arm_b', 'motion', 'MOTION_WOK_TOSS_SOLO_TWICE')
+    assert m['steps'][19] == ('cook_arm_b', 'pose', [-74.76, -33.26, -107.45, 50.71, 0.1, 5.03])
     assert sum(k == 'gripper' for _, k, _ in m['steps']) == 13
     assert {a for a, _, _ in m['steps']} == {'cook_arm_a', 'cook_arm_b'}
     # 앞쪽 3개: aa85 그리퍼 열기 → aab4 자세 → aa85 자세 (젯코봇 도구 목록 순서)
@@ -97,11 +117,11 @@ def test_cook_fried_rice_is_pose_steps():
     assert m['steps'][1][2] == [-74.76, -33.26, -107.45, 50.71, 0.1, 5.03]
 
 
-def test_plan_steps_one_arm_per_phase():
+def test_plan_steps_one_arm_per_phase(tmp_path):
     """자세마다 구간 하나, 구간에는 그 팔 하나. 팔마다 첫 자세는 first."""
-    m = _motions()['COOK_FRIED_RICE']
+    m = _old_rice(tmp_path)   # [수정 2026-12-19] 옛 51단계(임시 설정)
     phases = tool_motion.plan_steps('COOK_FRIED_RICE', m)
-    assert len(phases) == 50
+    assert len(phases) == 51   # [수정 2026-12-18] 웍질 1단계 추가
     firsts = {}
     for i, (ph, (arm, kind, val)) in enumerate(zip(phases, m['steps'])):
         assert list(ph.subjobs) == [arm]
@@ -109,6 +129,10 @@ def test_plan_steps_one_arm_per_phase():
         assert len(kf) == 1
         if kind == 'gripper':
             assert kf[0].label == f'gripper:{val}'
+        elif kind == 'motion':   # [수정 2026-12-18] 이름 동작: 하위 작업 이름이 동작 이름, 자세 그대로
+            assert ph.subjobs[arm].job == val
+            assert kf[0].label == f'motion:{val}'
+            assert list(kf[0].q) == m['steps'][i - 1][2]
         else:
             assert list(kf[0].q) == val
             if arm not in firsts:
@@ -155,29 +179,46 @@ def test_driver_step_gripper_arm_a():
         ('gripper', 100, cfg['speed'])]
 
 
-def test_driver_step_stops_far_is_timeout():
-    """팔이 목표에서 10° 넘게 떨어진 채 멈추면 ARM_TIMEOUT, 가까우면 OK."""
-    for off, want in ((20, 'ARM_TIMEOUT'), (5, 'OK')):
-        runner, fake = _runner()
-        real = fake.send_angles
+@pytest.mark.parametrize('cell', [False, True], ids=['named', 'cell'])
+@pytest.mark.parametrize('off', [2.9, 3.0, 5.0, 9.9, 10.0, 20.0])
+def test_arrival_tolerance(cell, off, monkeypatch):
+    """동일한 목표와 정지 오차를 두 실행 경로로 검증한다."""
+    from frybot_arm.core import joint_motion
+    runner, fake = _runner()
+    real = fake.send_angles
+    q = [30., 0., 0., 0., 0., 0.]
+    runner.trace = []
 
-        def short(target, speed, off=off, real=real):   # 목표보다 off 도 덜 감
-            real([target[0] - off] + list(target[1:]), speed)
-        fake.send_angles = short
-        kf = [{'t': 2.0, 'q': [40, 0, 0, 0, 0, 0], 'label': 'pose'}]
-        assert runner.step(kf, 50, lambda: False) == want, off
+    def short(target, speed):
+        real([target[0] - off, *target[1:]], speed)
+
+    fake.send_angles = short
+    if cell:
+        result = runner.step([dict(q=q, label='pose')], 20, lambda: False)
+    else:
+        monkeypatch.setitem(joint_motion.jobs_for('cook_arm_b'), 'probe', lambda r: r.moveJ(q))
+        result = joint_motion.execute(runner, 'cook_arm_b', 'probe', lambda: False,
+                                      lambda *_: None, 20)
+    expected = 'OK' if off < 3 else 'ARM_TIMEOUT'
+    assert result.split()[0] == expected
+    assert len([e for e in fake.log if e[0] == 'send_angles']) == 1
+    assert (('stop',) in fake.log) == (off >= 3)
+    row, = [r for r in runner.trace if r['stage'] == 'moveJ']
+    assert row['max_error_deg'] == pytest.approx(off)
+    assert row['tolerance_deg'] == 3
 
 
 # [수정 2026-12-10] 후라이드 치킨 튀기기: 한 팔(cook_arm_a)만
 def test_cook_fried_chicken_one_arm():
-    """COOK_FRIED_CHICKEN = 후라이드 튀기기: 자세 15개(자세 11 + 그리퍼 4), 팔 A만."""
-    m = _motions()['COOK_FRIED_CHICKEN']
+    """COOK_FRIED_CHICKEN = 치킨튀기기1215_02 (자세 23 + 그리퍼 8), 팔 A만."""
+    m = _motions()['FRIED_CHICKEN_1215_02_STEPS']
     assert m['mode'] == tool_motion.PLAY_STEPS
-    assert len(m['steps']) == 15
-    assert sum(k == 'gripper' for _, k, _ in m['steps']) == 4
+    assert m['name'] == '치킨튀기기1215_02'
+    assert len(m['steps']) == 31
+    assert sum(k == 'gripper' for _, k, _ in m['steps']) == 8
     assert {a for a, _, _ in m['steps']} == {'cook_arm_a'}
-    phases = tool_motion.plan_steps('COOK_FRIED_CHICKEN', m)
-    assert len(phases) == 15
+    phases = tool_motion.plan_steps('FRIED_CHICKEN_1215_02_STEPS', m)
+    assert len(phases) == 31
     assert all(list(ph.subjobs) == ['cook_arm_a'] for ph in phases)
 
 
@@ -188,7 +229,7 @@ PIECES = {'CELL_HOME': 3, 'PICK_PLATE': 5, 'PLACE_PLATE': 6, 'PICK_TURNER': 5,
           'CELL_RETURN': 3}
 
 
-def test_fried_rice_pieces_cover_whole():
+def test_fried_rice_pieces_cover_whole(tmp_path):
     """조각 10개를 차례로 이으면 전체에서 '볶음밥 담아주기'(5자세)만 빠진 것."""
     ms = _motions()
     joined = []
@@ -197,7 +238,9 @@ def test_fried_rice_pieces_cover_whole():
         assert len(ms[job]['steps']) == n, job
         assert len(tool_motion.plan_steps(job, ms[job])) == n
         joined += ms[job]['steps']
-    whole = ms['COOK_FRIED_RICE']['steps']
+    # [수정 2026-12-18] 조각은 원본 볶음밥 22(웍질 없음): 전체에서 웍질 단계를 빼고 비교
+    # [수정 2026-12-19] 전체는 옛 51단계(임시 설정)와 비교
+    whole = [s for s in _old_rice(tmp_path)['steps'] if s[1] != 'motion']
     assert 'SERVE_RICE' not in ms
     assert len(whole) - len(joined) == 5
     assert joined == whole[:22] + whole[27:]   # 앞 조각 3+5+6+5+3=22자세 뒤 5자세
@@ -216,5 +259,70 @@ def test_piece_unknown_group(tmp_path):
 
 def test_default_speed_30():
     """[수정 2026-12-10] 설정 맨 위 speed 30 이 모든 작업 기본 속도."""
-    assert {m['speed'] for m in _motions().values()} == {30}
+    # [수정 2026-12-19] 이름 동작 순서(named)는 speed 를 쓰지 않음(None)
+    ms = _motions().values()
+    assert {m['speed'] for m in ms if m['mode'] != tool_motion.PLAY_NAMED} == {30}
+    assert {m['speed'] for m in ms if m['mode'] == tool_motion.PLAY_NAMED} == {None}
 
+
+# [수정 2026-12-18] 이름 동작 단계(aab4 웍질)
+def test_wok_toss_piece():
+    """WOK_TOSS 조각 = aab4 웍 대기 자세 → 연속 웍질(하위 작업 이름 = 동작 이름, 3배속 6번 9.9초 계획)."""
+    m = _motions()['WOK_TOSS']
+    assert m['steps'] == [
+        ('cook_arm_b', 'pose', [-74.76, -33.26, -107.45, 50.71, 0.1, 5.03]),
+        ('cook_arm_b', 'motion', 'MOTION_WOK_TOSS_SOLO_TWICE')]
+    first, toss = tool_motion.plan_steps('WOK_TOSS', m)
+    assert first.subjobs['cook_arm_b'].keyframes[0].label == tool_motion.FIRST_LABEL
+    sub = toss.subjobs['cook_arm_b']
+    assert sub.job == 'MOTION_WOK_TOSS_SOLO_TWICE' and sub.duration == 9.9
+
+
+def test_original_fried_rice_unchanged():
+    """원본 볶음밥 22(fried_rice_22.json)는 그대로 50단계, 웍질 파일은 그 사이에 1단계만 더함."""
+    with open(os.path.join(CONFIG, 'motions', 'fried_rice_22.json'), encoding='utf-8') as f:
+        old = json.load(f)
+    with open(os.path.join(CONFIG, 'motions', 'fried_rice_22_wok.json'), encoding='utf-8') as f:
+        new = json.load(f)
+    assert len(old['pose_steps']) == 50
+    added = new['pose_steps'].pop(20)
+    assert added['motion'] == 'MOTION_WOK_TOSS_SOLO_TWICE' and added['robot'] == 'jetcobot_aab4'
+    new['pose_steps'][19]['group'] = old['pose_steps'][19]['group']
+    assert new['pose_steps'] == old['pose_steps'] and new['points'] == old['points']
+
+
+def _motion_cfg(tmp_path, name, mode='steps', robot='jetcobot_aab4'):
+    src = tmp_path / 'm.json'
+    src.write_text(json.dumps({
+        'name': 't', 'robot': robot, 'mount': 'robot2',
+        'pose_steps': [{'name': 'a', 'robot': robot, 'angles': [0, 0, 0, 0, 0, 0]},
+                       {'name': 'w', 'robot': robot, 'motion': name}]}), encoding='utf-8')
+    y = tmp_path / 'c.yaml'
+    y.write_text(f'jobs:\n  X:\n    file: {src}\n    mode: {mode}\n'
+                 '    arms: {robot2: cook_arm_b}\n', encoding='utf-8')
+    return str(y)
+
+
+@pytest.mark.parametrize('name', ['MOTION_SERVO_RELEASE', 'MOTION_HOME', 'WOK_COOP', ''])
+def test_motion_step_only_allowed(tmp_path, name):
+    """허용 목록(STEP_MOTIONS)에 없는 이름 동작은 설정을 읽을 때 거절."""
+    with pytest.raises(ValueError):
+        tool_motion.load_config(_motion_cfg(tmp_path, name))
+
+
+def test_motion_step_wrong_arm(tmp_path):
+    """웍질은 cook_arm_b 에서만: 다른 팔 자리로 매핑하면 거절."""
+    y = _motion_cfg(tmp_path, 'MOTION_WOK_TOSS_SOLO')
+    with open(y, encoding='utf-8') as f:
+        text = f.read().replace('robot2: cook_arm_b', 'robot2: cook_arm_a')
+    with open(y, 'w', encoding='utf-8') as f:
+        f.write(text)
+    with pytest.raises(ValueError, match='부를 수 없는 동작'):
+        tool_motion.load_config(y)
+
+
+def test_motion_step_steps_mode_only(tmp_path):
+    with pytest.raises(ValueError):
+        tool_motion.load_config(_motion_cfg(tmp_path, 'MOTION_WOK_TOSS_SOLO', mode='trajectory'))
+    assert tool_motion.load_config(_motion_cfg(tmp_path, 'MOTION_WOK_TOSS_SOLO'))['X']['steps'][1] == (
+        'cook_arm_b', 'motion', 'MOTION_WOK_TOSS_SOLO')

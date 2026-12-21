@@ -45,7 +45,9 @@ robots:
 # 있고 Pinky 와 계정·작업 공간이 달라 robots 와 따로 둠.
 # [수정 2026-11-20] robot_remote(와 real.launch.py 의 원격 기동)가 이 구역을 읽음:
 # mount 에 든 로봇을 띄울 때 팔 주소를 탐색 상대에 더하고 serving_arm:=real 을
-# 넘김. 팔 Pi 에서 칠 명령은 robot_remote <팔> --arm-command --mount <로봇>.
+# 넘김. [수정 2026-12-21] 작업 지시 95(T-154): mount 는 실물 팔이 지금 올라가
+# 있는 로봇만. 서빙 배정과는 상관없음(모든 로봇이 받음). 팔 없는 로봇을 넣으면
+# 주행 전 접기에서 ARM_OFFLINE 으로 출발하지 못함. 팔 Pi 에서 칠 명령은 robot_remote <팔> --arm-command --mount <로봇>.
 arm_defaults:
   # 모든 팔에 깔리는 기본값(arms 항목이 덮어씀)
   user: jetcobot
@@ -67,7 +69,7 @@ arms:
   jetcobot1:
     host: 192.168.0.111         # 예시 주소
     role: serving               # serving = AMR 위의 서빙 팔
-    mount: [pinky1, pinky2, pinky3]   # 팔을 올릴 수 있는 AMR(한 번에 한 대). 문자열 하나도 됨. 액션 이름 /<로봇>/serving_arm/arm_job
+    mount: [pinky1]             # 실물 팔이 올라가 있는 AMR. 문자열 하나도 됨. 액션 이름 /<로봇>/serving_arm/arm_job
   jetcobot2:
     host: ""                    # 주소가 정해지면 채움
     role: ""                    # serving | cooking

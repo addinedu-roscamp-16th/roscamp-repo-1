@@ -1,0 +1,21 @@
+#!/bin/bash
+set -eu
+target=${1:-mobile}
+case "$target" in work|mobile|monitor) ;; *) exit 2;; esac
+for name in mobile monitor; do
+ if ! tmux has-session -t "=$name" 2>/dev/null; then
+  if [[ $name = monitor ]]; then
+   tmux new-session -d -s monitor -c "$HOME" "$HOME/.local/bin/b-monitor"
+  else
+   tmux new-session -d -s mobile -c "$HOME"
+  fi
+  tmux set-option -t "$name" status-right 'Ctrl-b s | %H:%M'
+  tmux set-option -t "$name" status-left "[$name] "
+ fi
+done
+if [[ ${2:-} == --prepare ]]; then exit; fi
+if [[ -n ${TMUX:-} ]]; then
+ tmux has-session -t "=$target" || tmux new-session -d -s "$target"
+ exec tmux switch-client -t "$target"
+fi
+exec tmux new-session -A -s "$target"

@@ -182,6 +182,7 @@
       "ENTRANCE": "B5",
       "DISH_RETURN": "D1_STOP"
     },
+    "greet_yaw_deg": -90,
     "tables": {
       "1": [
         "B2"

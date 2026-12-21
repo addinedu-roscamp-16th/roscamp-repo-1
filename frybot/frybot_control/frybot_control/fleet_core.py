@@ -22,6 +22,8 @@ from . import device_state
 # [수정 2026-12-17] 작업 지시 72: 조리대 차례와 대기 자리
 from .counter_queue import CounterQueue
 # [수정 2026-12-17] 작업 지시 78(T-139): 사고 잠금과 사고 구역
+from .clearance import Clearance  # [수정 2026-12-21] 작업 지시 94
+from .entrance import Entrance  # [수정 2026-12-21] 작업 지시 93
 from .incident import COMMANDS as INCIDENT_COMMANDS
 from .incident import IncidentManager
 from .layout import Graph, MENU
@@ -69,6 +71,11 @@ COOK_ARM_IDS = {'A': 'cook_arm_a', 'B': 'cook_arm_b', 'CELL': 'cook_cell'}
 # 0 이라 하한만 적용
 COOK_ARM_TIMEOUT_MIN = 120.0
 COOK_ARM_TIMEOUT_FACTOR = 3.0
+# [수정 2026-12-21] 셀 튀김(COOK_FRIED_CHICKEN) 계획 시간(초)과 배율 적용 전 튀김 대기(fry_time).
+# 팔 제한 = 튀김 대기 + max(120, 3 × 140)(튀김 동작 180~210 s 추정 + 접시 대기 여유).
+# 2026-12-21 실물(C0001~C0005)에서 관제 메시지 1개로 마스터가 튀김을 맡는 것을 확인
+FRY_CELL_SEC = 140.0
+FRY_UNSCALED_SEC = 600.0
 # [수정 2026-12-11] 작업 지시 48 E(T-115): 스위치 COOK_FRIED_RICE_STEPS 와
 # 예전 5단계 볶음밥 공정(STIR_FRY → STIR_ASSIST → STIR_FRY → PLATE →
 # PLACE_HANDOFF) 삭제. 볶음밥은 늘 도구 동작 COOK_FRIED_RICE 하나
@@ -78,7 +85,7 @@ COOK_ARM_TIMEOUT_FACTOR = 3.0
 COOK_TWO_ARM_MAX_WAIT = 120.0
 # [수정 2026-12-11] 작업 지시 47 C-1(T-109): 도구 동작 셀 작업(Master 의
 # config/cell_motions.yaml). 재시도는 두 팔이 대기 자세(base)일 때만 받음
-TOOL_CELL_JOBS = ('COOK_FRIED_RICE',)
+TOOL_CELL_JOBS = ('COOK_FRIED_RICE', 'COOK_FRIED_CHICKEN')
 # 조리 팔 대기 자세(도, frybot_arm/config/cook_arm_poses.yaml 의 base)와
 # 닿음 기준(같은 파일 tolerance_deg, 모든 관절 오차 미만). task_manager 가
 # 설치된 자세 파일 값으로 덮어씀. 관절값 보고가 이보다 오래되면 판정 못 함
@@ -173,7 +180,8 @@ class Task:
     state: str = 'PENDING'          # PENDING IN_PROGRESS DONE SUSPENDED CANCELED
     robot_id: str = ''  # 맡은 로봇('' = 미배정)
     # 단계 목록: ('move', 지점, 모드), ('arm', 작업, 초), ('event', 이름),
-    # ('hold', 이름, 초). counter_queue 가 끼워 넣은 대기 단계는 네 번째
+    # ('hold', 이름, 초), ('turn', 이름, 예상 초)([수정 2026-12-21] 작업
+    # 지시 93: 입구에서 돎). counter_queue 가 끼워 넣은 대기 단계는 네 번째
     # 값이 있음(('queue', 이름, 0.0, 'Q') 는 조리대 차례를 기다림)
     phases: list = field(default_factory=list)
     pi: int = 0  # 지금 수행할 phases 번호
@@ -441,7 +449,9 @@ class FleetCore:
         offline_hold: 끊긴 로봇의 임무를 보류하기까지의 시간(초).
         plan_overhead: 계획의 구간 지연(초).
         rng_seed: 관제 난수 씨앗(None 이면 매번 다름).
-        serving_robots: 서빙 팔을 올린 로봇(비면 모든 로봇).
+        serving_robots: SERVE·COLLECT 를 맡길 로봇(비면 모든 로봇).
+        serving_arm_always_online: True 면 로봇 서빙 팔의 OFFLINE 보고를
+            대기(IDLE)로 봄. False 면 OFFLINE 판정·알람·배정 제외를 함.
         pos_block_dist: 서 있는 로봇 보고 위치의 점유 거리(m).
         critical_battery: 이보다 낮으면(%) 관리자 알람 CRITICAL_BATTERY
             (0 이하면 끔, T-66. 임무·주행은 바꾸지 않음).
@@ -484,6 +494,10 @@ class FleetCore:
         serve_lead_sec: 조리가 끝날 예정 시각보다 이만큼(초) 먼저 서빙 로봇을
             보내 대기 자리에서 기다리게 함. 0 이면 조리가 끝난 뒤에 보냄.
             조리대 대기 줄이 있는 지도에서만 씀(작업 지시 72).
+        greet_wait_sec: 안내 로봇이 입구에 들어가기 전에 옆 자리가 비기를
+            기다리는 최대 시간(초). 넘으면 돌지 않고 인사(작업 지시 93).
+        greet_turn_tol_deg: 손님 쪽(roadmap.json 의 greet_yaw_deg)에서 벗어난
+            각이 이 안이면 돌지 않음(도, 작업 지시 93).
         front_alarm_sec: 로봇이 FRONT_BLOCKED(앞이 막혀 섬)를 이 시간(초)
             넘게 보고하면 관리자 알람. 0 이면 내지 않음(작업 지시 76).
 
@@ -515,7 +529,9 @@ class FleetCore:
                  cook_arm_tol=COOK_ARM_BASE_TOL,
                  guide_start_hold=0.0, guide_arrive_hold=0.0,
                  serve_lead_sec=0.0, front_alarm_sec=0.0,
-                 restart_voice_sec=0.0, incident_file=''):
+                 restart_voice_sec=0.0, incident_file='',
+                 greet_wait_sec=10.0, greet_turn_tol_deg=25.0,
+                 serving_arm_always_online=True):
         # [수정 2026-12-17] 작업 지시 78(T-139): 정지를 풀 때 재출발 음성이
         # 시작되기를 기다리는 최대 시간(초, 0 = 음성 없이 바로)
         self.restart_voice_sec = restart_voice_sec
@@ -579,6 +595,10 @@ class FleetCore:
         # [수정 2026-11-20] T-47: 서빙 팔을 올린 로봇. 비면 모든 로봇이
         # SERVE·COLLECT 를 받음(예전 동작, 시뮬·벤치)
         self.serving_robots = set(serving_robots)
+        # [수정 2026-12-21] 작업 지시 95(T-154, 사용자 결정): 서빙 팔을 늘
+        # 온라인으로 봄(on_arm_status 한 곳에서 바꿈). 실제로는 끊긴 로봇
+        self.serving_arm_always_online = serving_arm_always_online
+        self.arm_link_lost = set()
         # [수정 2026-11-17] A3: 로봇이 이 시간(초) 넘게 끊겨 있으면 진행 중인
         # 임무를 OFFLINE 으로 보류(관리자가 RETRY_TASK 로 재개)
         self.offline_hold = offline_hold
@@ -669,6 +689,10 @@ class FleetCore:
         self.cq = CounterQueue(self)
         # [수정 2026-12-17] 작업 지시 78(T-139): 사고 잠금(저장된 것도 읽음)
         self.inc = IncidentManager(self, incident_file)
+        # [수정 2026-12-21] 작업 지시 93: 입구 옆 자리 잡기와 회전
+        self.greet = Entrance(self, greet_wait_sec, greet_turn_tol_deg)
+        # [수정 2026-12-21] 작업 지시 94(T-153): 주차한 로봇 앞에서 돌지 않게
+        self.clear = Clearance(self)
         # [수정 2026-11-17] T-23: 양보하지 않은 이유(기록용, 판단에는 쓰지 않음)
         self._yield_why = ''
         self._last_tick = None  # 지난 tick 시각(dt 계산)
@@ -790,7 +814,9 @@ class FleetCore:
         if t.type == 'GUIDE':
             # [수정 2026-12-16] 작업 지시 66: 이벤트(화면·음성)는 도착 즉시
             # 내고, 그 뒤 정한 시간만큼 선 다음 움직임(0 이면 예전과 같음)
-            phases = [('move', 'ENTRANCE', 'NORMAL'), ('event', 'AT_START'),
+            # [수정 2026-12-21] 작업 지시 93: 손님 쪽으로 돈 뒤에 이벤트를 냄
+            phases = [('move', 'ENTRANCE', 'NORMAL'), *self.greet.phases(),
+                      ('event', 'AT_START'),
                       ('hold', 'GUIDE_START', self.guide_start_hold),
                       ('move', f'T{t.table_id}:guide', 'GUIDE'),
                       ('event', 'ARRIVED'),
@@ -847,6 +873,8 @@ class FleetCore:
         self._restart_tick()  # [수정 2026-12-17] 작업 지시 78(T-139)
         self.inc.tick()
         self._schedule()  # 대기 임무 배정·재배정
+        self.greet.tick(dt)  # [수정 2026-12-21] 작업 지시 93
+        self.clear.tick()  # [수정 2026-12-21] 작업 지시 94
         for r in self.robots.values():
             self._hold_tick(r, dt)  # [수정 2026-12-16] 작업 지시 66
             # 재계획 요청: 보류 임무·양보 대기 중이 아니면 다시 계획하고,
@@ -1236,6 +1264,8 @@ class FleetCore:
         한 번도 받지 못했거나 3초 넘게 받지 못하면 /fleet/arm_status 에
         OFFLINE 을 싣는다. 로봇 보고 자체가 3초 넘게 끊겼으면 판단하지 않음
         (로봇 끊김으로 따로 처리). 재배포 전 로봇은 OFFLINE 을 내지 않음.
+        serving_arm_always_online 이면 on_arm_status 가 OFFLINE 을 저장하지
+        않으므로 늘 False.
         """
         rep = self._arm_report(r.id)
         return bool(rep) and rep['state'] == 'OFFLINE'
@@ -1589,6 +1619,9 @@ class FleetCore:
                     continue
                 self._start_move(r, goal, ph[2])
                 return
+            # [수정 2026-12-21] 작업 지시 93: greet.tick 이 진행함
+            if ph[0] == 'turn':
+                return
             if ph[0] == 'arm':                    # only after the stop at the node is confirmed (no route active)
                 r.arm_busy, r.arm_until = ph[1], self.now + ph[2]
                 self.io.arm_job(r.id, t.id, ph[1], ph[2], {'table_id': t.table_id, 'menu': t.menu})
@@ -1870,6 +1903,14 @@ class FleetCore:
                 for n in o.held:
                     tb.add(n, self.now, self.now + hold, o.id)
                     tb.itineraries.append([(n, self.now), (n, self.now + hold)])
+            # [수정 2026-12-21] 작업 지시 93: 안내 로봇이 함께 잡은 입구 옆 자리
+            for n in self.greet.side_nodes(o.id):
+                tb.add(n, self.now, self.now + 5.0 if optimistic
+                       else self.greet.until(o), o.id)
+            # [수정 2026-12-21] 작업 지시 94: 후진·회전 때문에 잡은 자리
+            for n in self.clear.nodes(o.id):
+                tb.add(n, self.now, self.now + 5.0 if optimistic
+                       else self.clear.until(o), o.id)
             # [수정 2026-11-20] T-48·T-52: 노드에서 벗어나 서 있는 로봇은 보고
             # 위치에서 pos_block_dist(기본 0.12 m) 안의 노드도 점유(서 있는
             # 동안). 계획이 그 노드를 지나게 세우면 허가 단계에서 막혀 정체가
@@ -1909,12 +1950,16 @@ class FleetCore:
             if t and t.type == 'MOVE' and t.pi + 1 >= len(t.phases):
                 return INF
             # [수정 2026-12-16] 작업 지시 66: 이벤트 뒤에 서 있을 시간
+            # [수정 2026-12-21] 작업 지시 93: 입구에서 도는 시간도 더함
+            turn = 0.0
             for ph in t.phases[t.pi + 1:] if t else ():
                 if ph[0] == 'move':
                     break
+                if ph[0] == 'turn':
+                    turn = ph[2]
                 if ph[0] == 'hold':
-                    return max(4.0, ph[2] + 2.0)
-            return 4.0
+                    return max(4.0, turn + ph[2] + 2.0)
+            return turn + 4.0
         if o.arm_busy:
             return max(1.0, o.arm_until - self.now) + 2.0
         if o.task is None and not o.route and not o.pending_goal:
@@ -1929,6 +1974,11 @@ class FleetCore:
         if (o.task is not None and o.task.pi < len(o.task.phases)
                 and o.task.phases[o.task.pi][0] == 'queue'):
             return INF
+        # [수정 2026-12-21] 작업 지시 93: 돌고 나서 인사까지 할 시간
+        if (o.task is not None and o.task.pi < len(o.task.phases)
+                and o.task.phases[o.task.pi][0] == 'turn'):
+            return (o.task.phases[o.task.pi][2]
+                    + self._hold_estimate(o, at_goal=True))
         # [수정 2026-12-16] 작업 지시 66: 화면을 보여 주며 서 있는 중
         if o.task is not None and o.task.hold_left >= 0:
             return max(4.0, o.task.hold_left + 2.0)
@@ -1964,6 +2014,11 @@ class FleetCore:
             기다리기로 했으면 True.
         """
         goal = self.graph.resolve(goal)
+        # [수정 2026-12-21] 작업 지시 94: 후진 중에 새 경로를 보내면 그 자리에서
+        # 돌게 됨. 다음 자리에 닿은 뒤 계획함
+        if self.clear.active(r):
+            r.pending_goal = (goal, mode, self.now)
+            return True
         # [수정 2026-12-05] 작업 지시 30 R05-01: 도크로 들어가다 선 로봇은
         # 도크 앞 노드에서 다시 출발(전에는 도크 한 노드 경로가 되어 로봇이
         # 일반 구간으로 도크에 들어감)
@@ -2674,6 +2729,8 @@ class FleetCore:
                   if o.id != r.id and not o.estop
                   and (o.route or o.pending_goal)
                   and (o.route or self.now >= o.blk_hold_until)
+                  # [수정 2026-12-21] 작업 지시 94: 후진 중에는 바꾸지 않음
+                  and not self.clear.active(o)
                   # [수정 2026-12-17] 작업 지시 72(T-135): 비켜 서서 기다리는
                   # 유휴 로봇을 도로 불러들이지 않음
                   and (o.route or not self._stands_aside(o))]
@@ -2750,6 +2807,13 @@ class FleetCore:
             r.needs_replan = True
             return
         owner = self._blocker(nxt, r.id)
+        # [수정 2026-12-21] 작업 지시 93: 안내로 입구에 들어갈 때는 옆 자리도
+        # 함께 잡음. 비기를 기다리는 동안(상한 있음) 정체로 다루지 않음
+        # [수정 2026-12-21] 작업 지시 94: 옆 홈이 차 있으면 후진으로 바꿔 보냄
+        if owner is None and not (self.greet.allow(r, nxt)
+                                  and self.clear.allow(r, nxt)):
+            self.m['blocked_wait'] += dt
+            return
         if owner is None:
             self.locks[nxt] = r.id
             r.held.add(nxt)
@@ -3161,7 +3225,11 @@ class FleetCore:
         for n in list(r.held):
             if n != r.node:
                 r.held.discard(n)
-                if self.locks.get(n) == r.id:
+                # [수정 2026-12-21] 작업 지시 93: 입구에서 도는 동안 함께 잡은
+                # 자리(지나온 C3)는 놓지 않음
+                if self.locks.get(n) == r.id \
+                        and n not in self.greet.side_nodes(r.id) \
+                        and n not in self.clear.nodes(r.id):
                     del self.locks[n]
                 self.io.log('ZONE_EXIT', robot_id=r.id, zone_id=n, plan_version=r.plan_version)
         r.held.add(r.node)
@@ -3174,7 +3242,9 @@ class FleetCore:
                 and t.state == 'IN_PROGRESS' and not r.pending_goal):
             t.serving_sent = True
             self._event(t, 'SERVING')
-        if reached == len(r.route) - 1:
+        last = reached == len(r.route) - 1
+        self.clear.reached(r)  # [수정 2026-12-21] 작업 지시 94
+        if last:
             self._arrived(r)
 
     def on_route_result(self, rid, plan_version, success, reason, reached):
@@ -3194,6 +3264,9 @@ class FleetCore:
         r = self.robots.get(rid)
         if not r or plan_version != r.plan_version:
             return                                            # late result of an old plan: ignore
+        # [수정 2026-12-21] 작업 지시 93: 입구 회전의 결과는 따로 다룸
+        if self.greet.result(r, plan_version, success, reason):
+            return
         if success:
             # [수정 2026-12-11] 작업 지시 48 A(T-111)
             r.estop_stale = None
@@ -3496,9 +3569,34 @@ class FleetCore:
             error = 'UNCLASSIFIED_ERROR'
         if error == 'NO_ERROR':
             error = ''
+        # [수정 2026-12-21] 작업 지시 95(T-154): 서빙 팔 OFFLINE → 대기
+        if self.serving_arm_always_online and arm_id in self.robots:
+            self._note_arm_link(arm_id, state == 'OFFLINE', error)
+            if state == 'OFFLINE':
+                state, job, task_id, error = 'IDLE', '', '', ''
         self.arm_reports[arm_id] = dict(
             state=state if state in device_state.STATE else 'UNKNOWN',
             job=job, task_id=task_id, error=error, t=self.now)
+
+    # [수정 2026-12-21] 작업 지시 95(T-154): 신규
+    def _note_arm_link(self, rid: str, lost: bool, error: str) -> None:
+        """온라인으로 보는 서빙 팔의 실제 끊김·복귀를 바뀔 때만 기록한다.
+
+        Args:
+            rid: 로봇 id.
+            lost: 로봇이 서빙 팔 OFFLINE 을 보고했는지.
+            error: 함께 보고한 오류('' = 연결된 적 없음).
+        """
+        if lost == (rid in self.arm_link_lost):
+            return
+        if lost:
+            self.arm_link_lost.add(rid)
+        else:
+            self.arm_link_lost.discard(rid)
+        self.io.log('SERVING_ARM_LINK', robot_id=rid,
+                    result='OFFLINE' if lost else 'ONLINE',
+                    reason=f'{error or "NOT_CONNECTED"} shown_as=IDLE'
+                    if lost else '')
 
     # [수정 2026-12-11] 작업 지시 47 C-1(T-109): 신규
     def on_arm_joints(self, arm_id: str, deg: list) -> None:
@@ -4478,9 +4576,17 @@ class FleetCore:
         s = self.cook_scale
         fry = [('acq', {'ARM_A', 'FRYER'}), ('arm', 'A', 'LOAD_BASKET', 3.0), ('arm', 'A', 'DROP_IN_FRYER', 2.0),
                ('rel', {'ARM_A'}), ('timer', 600.0 / s, 'FRYING'), ('doneness',)]
+        # [수정 2026-12-21] 사용자 지시: FRIED 를 마스터 셀 작업 하나(COOK_FRIED_CHICKEN)로
+        # 보냄. 마스터가 fry_time 대기 → aa85 튀김 전체(바구니·익힘 확인·담기·인계 자리) →
+        # aa1f 이송까지 맡음. 관제 FRYING 타이머·익힘(I/F 38) 대기·재튀김은 이 공정에서 뺌.
+        # I/F 29·30·37·38, 05a·05p, DB 설계 갱신 필요. 예전 공정은 아래 주석
+        #   fry + [('acq', {'ARM_A', 'SLOT:FRY_PICKUP'}), ('arm', 'A', 'LIFT_DRAIN', 3.0),
+        #   ('arm', 'A', 'PLATE', 3.0), ('arm', 'A', 'PLACE_HANDOFF', 2.0),
+        #   ('rel', {'ARM_A', 'FRYER'}), ('ready', 'FRY_PICKUP')]
         if menu == 'FRIED':
-            return fry + [('acq', {'ARM_A', 'SLOT:FRY_PICKUP'}), ('arm', 'A', 'LIFT_DRAIN', 3.0), ('arm', 'A', 'PLATE', 3.0),
-                          ('arm', 'A', 'PLACE_HANDOFF', 2.0), ('rel', {'ARM_A', 'FRYER'}), ('ready', 'FRY_PICKUP')]
+            return [('acq', {'ARM_A', 'FRYER', 'SLOT:FRY_PICKUP'}),
+                    ('arm', 'CELL', 'COOK_FRIED_CHICKEN', FRY_CELL_SEC),
+                    ('rel', {'ARM_A', 'FRYER'}), ('ready', 'FRY_PICKUP')]
         if menu == 'SEASONED':
             return fry + [('acq', {'ARM_A', 'ARM_B', 'WOK', 'SLOT:WOK_PICKUP'}), ('arm', 'A', 'LIFT_DRAIN', 3.0),
                           ('arm', 'A', 'TO_WOK', 3.0), ('rel', {'ARM_A', 'FRYER'}), ('arm', 'B', 'ADD_SAUCE', 2.0),
@@ -4789,18 +4895,23 @@ class FleetCore:
                     j.busy, j.label = True, op[2]
                     j.op_at = self.now  # [수정 2026-12-17] 작업 지시 72
                     params = {'cook_task_id': t.id, 'menu': t.menu}
-                    if op[2] == 'DROP_IN_FRYER':
-                        params['fry_time'] = 600.0 / self.cook_scale
+                    if op[2] in ('DROP_IN_FRYER', 'COOK_FRIED_CHICKEN'):
+                        params['fry_time'] = FRY_UNSCALED_SEC / self.cook_scale
                     # [수정 2026-12-01] 작업 지시 20: 셀 작업은 cook_cell
                     arm_id = COOK_ARM_IDS[op[1]]
                     # [수정 2026-12-01] 작업 지시 24 F1·F7: 취소·시간 제한용
                     j.arm, j.cancel_at = arm_id, None
                     # [수정 2026-12-05] 작업 지시 28 1번: 내놓기를 보냄
-                    if op[2] == 'PLACE_HANDOFF':
+                    # [수정 2026-12-21] 셀 튀김은 작업 안에서 인계 자리에 접시를 놓으므로 보낸 뒤
+                    # 취소되면 접시가 있을 수 있음 → PLACE_HANDOFF 와 같이 칸 유지
+                    if op[2] in ('PLACE_HANDOFF', 'COOK_FRIED_CHICKEN'):
                         j.placed = True
                     j.deadline = self.now + max(
                         COOK_ARM_TIMEOUT_MIN,
                         COOK_ARM_TIMEOUT_FACTOR * op[3])
+                    # 셀 작업은 마스터가 튀김 대기까지 담당한다.
+                    if op[2] == 'COOK_FRIED_CHICKEN':
+                        j.deadline += params['fry_time']
                     self.io.arm_job(arm_id, t.id, op[2], op[3], params)
                     self.io.log('COOK_STEP', task_id=t.id,
                                 order_id=t.order_id, robot_id=arm_id,

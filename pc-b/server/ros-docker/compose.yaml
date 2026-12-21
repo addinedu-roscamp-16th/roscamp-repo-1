@@ -1,0 +1,75 @@
+name: frybot-ros
+x-runtime: &runtime
+  image: frybot-ros:jazzy-local
+  pull_policy: never
+  network_mode: host
+  user: "1000:1000"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  read_only: true
+  tmpfs: [/tmp:mode=1777]
+  init: true
+  stop_signal: SIGINT
+  stop_grace_period: 25s
+  restart: unless-stopped
+  shm_size: 256m
+services:
+  sim:
+    <<: *runtime
+    command: [sim]
+    environment:
+      ROS_DOMAIN_ID: "74"
+      ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+      FRYBOT_BRIDGE: "${FRYBOT_BRIDGE:-172.17.0.1}"
+    volumes:
+      - ./data/sim:/home/ane
+      - /home/ane/frybot_ws/runs:/home/ane/frybot_ws/runs
+    healthcheck:
+      test: [CMD, python3, /app/health.py, sim]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+  observer:
+    <<: *runtime
+    command: [observer]
+    environment:
+      ROS_DOMAIN_ID: "73"
+      ROS_AUTOMATIC_DISCOVERY_RANGE: SUBNET
+      # Use the same UDP transport as host-env.bash 73 across Docker IPC boundaries.
+      RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+      FASTRTPS_DEFAULT_PROFILES_FILE: /app/udp.xml
+    volumes:
+      - ./udp.xml:/app/udp.xml:ro
+      - ./data/observer:/home/ane
+      - /dev/v4l:/dev/v4l:ro
+      - ./observer.py:/app/hardware.py:ro
+    healthcheck:
+      test: [CMD, python3, /app/health.py, observer]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+  cameras:
+    <<: *runtime
+    entrypoint: ["/lab/.venv/bin/python", "/camera/server.py"]
+    group_add: ["44"]
+    devices:
+      - /dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920-video-index0:/dev/video10:rw
+      - /dev/v4l/by-id/usb-LKZC_USB_Camera_200901010001-video-index0:/dev/video11:rw
+    environment:
+      PYTHONPATH: /lab/scripts
+      LD_LIBRARY_PATH: /camera/lib
+      TZ: Asia/Seoul
+    volumes:
+      - ./cameras:/camera:ro
+      - ../roscamp-repo-1/tools/occupancy_lab/.venv:/lab/.venv:ro
+      - ../roscamp-repo-1/tools/occupancy_lab/scripts:/lab/scripts:ro
+      - ../roscamp-repo-1/tools/occupancy_lab/presets:/lab/presets:ro
+      - ../roscamp-repo-1/tools/occupancy_lab/upstream/backend:/lab/upstream/backend:ro
+      - ./data/cameras:/data
+    healthcheck:
+      test: [CMD, /lab/.venv/bin/python, /camera/check.py]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 3

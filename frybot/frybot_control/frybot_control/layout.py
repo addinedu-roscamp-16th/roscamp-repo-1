@@ -310,6 +310,12 @@ def build_roadmap():
     return nodes, e, alias
 
 
+# [수정 2026-12-21] 작업 지시 94(T-153): 홈에서 이 거리(m) 안에서 홈을 등지고
+# 돌면 주차한 로봇과 트레이가 닿을 수 있음(홈 앞 자리는 20.6~25.3 cm, 5 cm
+# 물러나면 2 cm 넘게 떨어짐)
+HOME_SWING = 0.30
+
+
 class Graph:
     """관제와 로봇이 함께 쓰는 로드맵 그래프(노드·통로·이름).
 
@@ -340,6 +346,11 @@ class Graph:
             self.alias = {}
         else:
             self.nodes, edge_list, self.alias = build_roadmap()
+        # [수정 2026-12-21] 작업 지시 93: 입구에서 손님을 볼 방향(rad). None
+        # 이면 입구에서 돌지 않음(가상 매장과 값이 없는 지도)
+        self.greet_yaw = None
+        # [수정 2026-12-21] 작업 지시 94: 막다른 홈(가상 매장은 쓰지 않음)
+        self.dead_homes = ()
         # 양방향 이웃 목록: 노드 -> [(이웃, 거리 m)]
         self.adj = {n: [] for n in self.nodes}
         for a, b in edge_list:
@@ -364,7 +375,13 @@ class Graph:
             # stations)을 읽음. 없는 지도는 예전처럼 빈 값
             self.table_nodes = {}
             stations = data.get('stations') or {}
+            self.dead_homes = tuple(h for h in data.get('homes', ())
+                                    if len(self.adj.get(h, ())) == 1)
             self.alias = dict(stations.get('places') or {})
+            # [수정 2026-12-21] 작업 지시 93
+            if stations.get('greet_yaw_deg') is not None \
+                    and 'ENTRANCE' in self.alias:
+                self.greet_yaw = math.radians(stations['greet_yaw_deg'])
             for tid, stops in (stations.get('tables') or {}).items():
                 for kind in ('guide', 'serve'):
                     self.table_nodes[f'T{tid}:{kind}'] = list(stops)
@@ -388,6 +405,65 @@ class Graph:
         self.bay_nodes = {self.alias[k] for k in BAY_NODES}
         self.standby_nodes = [self.alias[k] for k in STANDBY_NODES]
         self.home_nodes = {self.alias[k] for k in CHARGERS}
+
+    # [수정 2026-12-21] 작업 지시 94(T-153): 신규. 관제와 로봇이 같은 기준을 씀
+    def home_behind(self, x: float, y: float, tx: float, ty: float) -> str:
+        """(tx, ty)로 전진하려고 돌면 등을 돌리게 되는 옆 홈.
+
+        Args:
+            x: 로봇 위치 x(m).
+            y: 로봇 위치 y(m).
+            tx: 갈 곳 x(m).
+            ty: 갈 곳 y(m).
+
+        Returns:
+            HOME_SWING 안에 있고 갈 곳의 반대쪽인 홈 노드. 없으면 ''.
+        """
+        ahead = math.atan2(ty - y, tx - x)
+        for home, side in self._homes_near(x, y):
+            if math.cos(ahead - side) < -0.7:
+                return home
+        return ''
+
+    # [수정 2026-12-21] 작업 지시 94(T-153): 신규
+    def turn_via(self, x: float, y: float, yaw: float, tx: float,
+                 ty: float) -> float | None:
+        """(tx, ty) 쪽으로 도는 길이 옆 홈을 등지게 지나면 먼저 볼 방향.
+
+        Args:
+            x: 로봇 위치 x(m).
+            y: 로봇 위치 y(m).
+            yaw: 로봇 방향(rad).
+            tx: 갈 곳 x(m).
+            ty: 갈 곳 y(m).
+
+        Returns:
+            먼저 볼 방향(rad, 홈 쪽). 바로 돌아도 되면 None.
+        """
+        ahead = math.atan2(ty - y, tx - x)
+        for _, side in self._homes_near(x, y):
+            now = math.remainder(yaw - side, math.tau)
+            then = math.remainder(ahead - side, math.tau)
+            # 거의 반 바퀴면 어느 쪽으로 돌지 모르므로 함께 막음
+            # 홈 쪽으로 가는 회전은 먼저 볼 방향이 곧 갈 방향임
+            if abs(then) > 0.2 and math.cos(then) >= -0.7 \
+                    and abs(now - then) > 2.6:
+                return side
+        return None
+
+    def _homes_near(self, x: float, y: float) -> list:
+        """HOME_SWING 안의 가장 가까운 홈과 그 방향 [(노드, rad)].
+
+        그 홈 안에 서 있으면 빈 목록(홈에서는 후진으로 나감).
+        """
+        if not self.dead_homes:
+            return []
+        gap, home = min((math.dist((x, y), self.nodes[h]), h)
+                        for h in self.dead_homes)
+        if not 0.05 < gap <= HOME_SWING:
+            return []
+        to = self.nodes[home]
+        return [(home, math.atan2(to[1] - y, to[0] - x))]
 
     def home_of(self, rid):
         """Home node of an AMR (its charger, or a waiting spot for AMRs beyond the number of chargers).

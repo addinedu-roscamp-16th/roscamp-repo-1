@@ -1,0 +1,1217 @@
+"""aa1f 접시 옮기기(transfer_plate)의 단계: 카메라로 잡고 놓기 + 부드러운 재생.
+
+[신규 2026-12-18] experiments/aa1f/cycle.py 의 SEQ_END=TRAY 순서(2026-12-17 t12 사용자
+확인 "홈에 제대로 앉았어", t14 AMR 을 옮긴 뒤에도 성공)를 팀 구동부 JobRunner 위에서
+돌도록 옮김. 전체 순서는 aa1f_motions.transfer_plate(robot) 에 원본처럼 한 줄씩 적혀 있고
+(robot = 이 모듈의 Transfer: moveJ, gripper_open, find_groove, grasp_by_camera, check_held,
+place_by_camera, home), ROS 작업 MOTION_TRANSFER_PLATE(구동부 named_motions:=true)로
+실행된다. 원본 고정값 13단계(접시옮기기1215)에서 자세 23 잡기와 자세 16 놓기만
+카메라로 바꾼 것이다.
+
+순서(기본 자세 TRAY_OBS 에서 시작해 TRAY_OBS 로 끝남):
+  1. 빈손으로 홈을 봄: 거치대와 같은 '카메라-대상' 관계의 자세(PLACE_OBS)로 가서
+     파란 홈 중심·크기·각도를 재고, 어긋나면 그만큼 옮겨 다시 봄(최대 4번).
+     홈 크기(34 mm)로 거리를 구해 놓을 자세를 IK 로 계산.
+  2. 경유 자세 POSE_24 → POSE_11 → 열기 → POSE_OBS(원본 자세 15·1·2 를 합침).
+  3. 관측 자세에서 배경 맞춤(카메라 붙은 각도 변화 보정) → 접시 위치·높이 측정 →
+     잡기 24 mm 위 → 천천히 내려감 → 근접 사진으로 비교, 4 mm 넘게 어긋나면 다시
+     올라갔다 내려옴(최대 3번) → 24 로 닫음(29 이상이면 쥠).
+  4. 30 mm 들기 → POSE_11 → POSE_24 (들고 가는 이동은 CARRY 배수).
+  5. 이번 잡기의 손안 위치·접시 각도로 놓을 자세를 고침 → 위에서 40/27/13 mm 를
+     거쳐 천천히 내려 열기 → 위로 → PLACE_OBS 에서 결과 사진(기록만) → TRAY_OBS.
+멈춤: 홈·접시를 못 찾거나 범위 밖이면 그 이유를 돌려주고 그 자리에 선다(잡기
+뒤 쥠 실패는 놓고 위로 올라간 뒤). 관절값 경계는 joint_motion.check_angles 와
+J6 180도 규칙(j6_problem)으로 검사한다.
+
+이동 두 가지(실험과 같음):
+  - one-shot(부드러운 재생): 최소저크 s(u)=10u^3-15u^4+6u^5 경로를 10 Hz 로 0.3초
+    앞 자세를 보냄(1.5도 넘게 바뀔 때만, aa1f 는 1도 미만 명령을 무시). 각
+    명령의 SDK 속도는 경로 속도에 비례(최소 4, 최고 speed). 고정 자세와 큰 이동.
+  - 짧은 이동: 18도 이하 조각으로 나눠 send_angles 후 멈출 때까지 기다림.
+    접시 위로 내려가기·다시 맞추기·놓기처럼 짧고 정확해야 하는 곳.
+그리퍼: aa1f 펌웨어는 설정 명령에 응답하지 않아서 응답을 기다리지 않고 보낸 뒤
+값이 멈출 때까지 읽는다(0.5초까지 안 움직이면 한 번 다시 보냄).
+
+카메라·보정값: 공용 arm_vision 모듈, aa1f 보정값은 arm_data/jetcobot_aa1f/calib.json
+(카메라 송신기 스냅샷 주소 포함, 환경 변수 FRYBOT_CAMERA_JETCOBOT_AA1F=호스트:포트 가
+우선). 사진과 기록은 FRYBOT_AA1F_STATE(기본
+~/.local/state/frybot/aa1f)의 transfer_plate.jsonl, last/ 에 남는다(last/ 는 매번 덮어씀).
+"""
+import json
+import os
+from pathlib import Path
+import time
+
+import numpy as np
+
+from frybot_arm.arms.aa1f import aa1f_motions as M
+from frybot_arm.vision import arm_vision
+from frybot_arm.core import joint_motion
+from frybot_arm.kinematics.team_kinematics import ArmModel
+
+HERE = Path(__file__).resolve().parent
+ARM_ID = joint_motion.TRANSFER_ARM          # 'jetcobot_aa1f'
+REF = arm_vision.calib(ARM_ID)                 # aa1f 전용 보정값(다른 팔과 따로)
+STATE = Path(os.environ.get('FRYBOT_AA1F_STATE', str(Path.home() / '.local/state/frybot/aa1f')))
+CAMERA = arm_vision.camera(ARM_ID, REF)
+
+ARM = ArmModel(str(HERE.parents[1] / 'kinematics' / 'flange_chain.urdf'))  # [수정 2026-12-19] kinematics/ 로 옮김
+BIAS = np.array(REF['bias'], float)
+RZ90 = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1.0]])
+
+# 카메라 모델(관측 자세 기준)
+J0 = np.array(REF['cam']['J0'], float)
+W0 = float(REF['cam']['W0'])
+FOE = np.array(REF['cam']['FOE'], float)
+K = float(REF['cam']['K'])
+PR = REF['plate_ref']
+D_REF = K / PR['width']                      # 기준 잡기에서 카메라-접시 거리(mm)
+JG = J0 * (PR['width'] / W0)
+YR = PR['top_y'] + 15
+RX_REF = float(np.polyval(PR['right'], YR))
+XT = RX_REF - 0.5 * PR['width']
+TOP_REF = float(np.polyval(PR['top'], XT))
+N_CLOSE = 2
+
+OBS = np.array(REF['obs']['q'], float)       # 모델 값(명령값 = + BIAS = M.POSE_OBS)
+OBS_E = np.array(REF['obs']['obs_e'], float)
+D_LAST = float(REF['obs']['d_last'])
+R0 = None                                     # 관측 자세 도구 방향(아래 _init 에서)
+GR = REF['grasp']
+G0 = np.array(GR['q'], float)
+OFF = np.array(GR['off'], float)
+TR = REF['tray']
+Q2_GRASP = np.array(TR['q2_grasp'], float)
+Q2_OBS = np.array(TR['q2_obs'], float)
+C_P = np.array(TR['c_p'], float)
+D_P = float(TR['d_p'])
+E_Q2 = np.array(TR['e_q2'], float)
+PLACE_OFF = np.array(TR['place_off'], float)
+PLACE_YAW_OFF = float(TR.get('place_yaw_off', 0.0))   # [수정 2026-12-19] 놓는 J6 각도 손 보정(도)
+# [수정 2026-12-19] 서보가 무시하는 작은 명령의 크기(도, 실측 → calib servo.deadband). 느린 이동의 앞서 보내기·명령 간격을 이 값으로 정함
+DEADBAND = float(REF['servo']['deadband'])
+
+
+def FK(q):
+    """플랜지 자세(4x4, mm)."""
+    t = np.array(ARM.flange(list(q)), float)
+    t[:3, 3] *= 1000
+    return t
+
+
+R0 = FK(OBS)[:3, :3]
+GZ0 = FK(G0)[:3, 3]
+TREL = np.linalg.inv(FK(Q2_GRASP)) @ FK(Q2_OBS)
+P16_XYZ = FK(TR['pose16'])[:3, 3] + [0, 0, TR['place_dz']]
+
+
+def _play_T(pts, fast):
+    """부드러운 재생 시간(s): 가장 많이 움직이는 관절 폭과 경로 길이로 정함."""
+    span = max(float(np.max(np.abs(p - pts[0]))) for p in pts)
+    path = sum(float(np.linalg.norm(p1 - p0)) for p0, p1 in zip(pts, pts[1:]))
+    L = span if len(pts) == 2 else max(span, path)
+    return max(1.5, 1.875 * L / 30.0) / fast
+
+
+def _too_long(pts, fast):
+    """한 번에 재생할 수 없는 길(한 구간 90도 넘음 또는 15 s 넘음)."""
+    return any(np.max(np.abs(p1 - p0)) > 90 for p0, p1 in zip(pts, pts[1:])) or _play_T(pts, fast) > 15
+
+
+class Stop(Exception):
+    """순서를 멈추는 이유(작업 결과의 reason)."""
+
+
+def _ik(p_mm, rot, seed, what):
+    r = ARM.ik(np.asarray(p_mm, float) / 1000, axis=rot[:, 2], axis2=rot[:, 0],
+               tool_axis2=(1, 0, 0), seeds=[list(seed)])
+    if not r.ok:
+        raise Stop(f'IK_FAIL {what}')
+    return np.array(r.q_deg, float)
+
+
+def place_T(dxy=(0.0, 0.0), z=None):
+    """놓는 플랜지 자세: q2 잡기 방향을 z 로 90도 돌림(J6 가 -35 근처에 머묾)."""
+    t = np.eye(4)
+    t[:3, :3] = RZ90 @ FK(Q2_GRASP)[:3, :3]
+    t[:3, 3] = P16_XYZ + [dxy[0], dxy[1], 0.0]
+    if z is not None:
+        t[2, 3] = z
+    return t
+
+
+def _ikT(t, seed, what):
+    return _ik(t[:3, 3], t[:3, :3], seed, what)
+
+
+def place_qs(dxy, dyaw, z_rel):
+    """놓는 자세와 그 위 40/27/13 mm 자세(J6 에 dyaw 더함)."""
+    q_pl = _ikT(place_T(dxy, z_rel), TR['pl_seed'], 'PLACE')
+    q_pl[5] += dyaw
+    steps = []
+    for h in TR['pre_h']:
+        qh = _ikT(place_T(dxy, z_rel + h), q_pl, f'PLACE_{h}')
+        qh[5] += dyaw
+        steps.append(qh)
+    return dict(place=q_pl, pre=steps[0], down=steps[1:])
+
+
+class Transfer:
+    """한 번의 실행(팔 입출력, 카메라, 기록)."""
+
+    def __init__(self, runner, canceled, feedback, vision=None):
+        self.r = runner
+        self.canceled = canceled
+        self.fb = feedback
+        self.v = vision
+        self.camw = None
+        self.gest = None
+        self.floor = 0.0
+        self.blind = False   # 카메라가 끊겨 근접 확인 없이 관측 사진만으로 잡았는지
+        self._via = []       # [수정 2026-12-19] 멈추지 않고 지나갈 경유점(다음 부드러운 이동에 붙음)
+        self.cam_lost = None   # 방금 사진 묶음 중 카메라가 끊긴 이유
+        self.reg_img = None    # 관측 자세에서 찍은 배경 맞춤 사진(카메라가 끊기면 접시 측정에도 씀)
+        self.run = time.strftime('%Y%m%d_%H%M%S')
+        self.place_fail = None   # 놓기 확인 불합격 이유(합격이면 None)
+        self.t0 = time.monotonic()
+        STATE.mkdir(parents=True, exist_ok=True)
+        (STATE / 'last').mkdir(exist_ok=True)
+        self._log = open(STATE / 'transfer_plate.jsonl', 'a', encoding='utf-8')
+
+    # ---- 기록 ----
+    def log(self, **k):
+        k = dict(run=self.run, t=round(time.monotonic() - self.t0, 2), **k)
+        self._log.write(json.dumps(k, ensure_ascii=False, default=_json) + '\n')
+        self._log.flush()
+
+    def close(self):
+        self._log.close()
+
+    # ---- 팔 입출력 ----
+    def check(self):
+        if self.canceled():
+            self.r._halt()
+            raise Stop('CANCELED')
+
+    def read(self):
+        q = self.r.read_angles()
+        if q is None:
+            raise Stop('ARM_OFFLINE')
+        return np.array(q, float)
+
+    def grip_value(self):
+        with self.r.lock:
+            g = self.r.b.get_gripper_value()
+        return g if type(g) is int else None
+
+    def pause(self, sec):
+        end = time.monotonic() + sec
+        while time.monotonic() < end:
+            self.check()
+            time.sleep(min(0.05, max(0.0, end - time.monotonic())))
+
+    def _ready_to_send(self, q):
+        try:
+            joint_motion.check_angles([float(v) for v in q])
+        except ValueError as e:
+            raise Stop(str(e)) from None
+        with self.r.lock:
+            code = self.r.b.get_error_information()
+        why = joint_motion.error_reason(code)
+        if why:
+            raise Stop(why)
+
+    def settle(self, goal, timeout=12.0):
+        """멈출 때까지 기다림: 목표 3도 안에서 2번 연속 정지, 멀면 12번(움직임 시작 전·막힘).
+
+        [수정 2026-12-21] 공통 구동부(cook_arm_driver._settle·_wait)와 같은 규칙: 목표에서 먼 채 멈췄고
+        - 출발 자세에서 NO_START_DEG 도 안 움직였으면(보드가 명령을 놓침, runner.resend_no_start) 또는
+        - 조금 움직이다 목표 앞에 섰으면(runner.stall_resend)
+        오류 0 을 확인하고 마지막으로 보낸 명령을 같은 값으로 1번만 다시 보낸 뒤 처음부터 다시 지켜봄.
+        목표 너머로 밀지 않음. 두 번째도 못 가면 지금처럼 멈춘 자리를 돌려줌(부르는 쪽이 판정).
+        """
+        t0 = time.monotonic()
+        last, still, start, resent = None, 0, None, False
+        while time.monotonic() - t0 < timeout:
+            self.check()
+            time.sleep(0.1)
+            q = self.r.read_angles()
+            if q is None:
+                continue
+            start = q if start is None else start
+            if last is not None and max(abs(a - b) for a, b in zip(q, last)) < 0.12:
+                still += 1
+                near = max(abs(a - b) for a, b in zip(q, goal)) < 3.0
+                dt = time.monotonic() - t0
+                if still >= 2 and dt > 0.3 and near:
+                    return np.array(q, float)
+                if still >= 12 and dt > 2.0:
+                    if not resent and self._resend_once(q, start, goal):
+                        resent = True
+                        t0, last, still, start = time.monotonic(), None, 0, None
+                        continue
+                    return np.array(q, float)
+            else:
+                still = 0
+            last = q
+        return None
+
+    def _resend_once(self, q, start, goal):
+        """[수정 2026-12-21] settle 에서 목표에서 먼 채 멈췄을 때 마지막 명령을 1번 다시 보냄. 보냈으면 True."""
+        moved = max(abs(a - b) for a, b in zip(q, start))
+        kind = 'no_start' if moved < joint_motion.NO_START_DEG else 'stall'
+        if not getattr(self.r, 'resend_no_start' if kind == 'no_start' else 'stall_resend', False):
+            return False
+        cmd = getattr(self, '_last_cmd', None)
+        if cmd is None or max(abs(a - b) for a, b in zip(cmd[0], goal)) > 0.006:   # 보낸 값은 0.01 반올림
+            return False   # 마지막 명령이 이 목표가 아니면(재생 중간 등) 다시 보내지 않음
+        with self.r.lock:
+            code = self.r.b.get_error_information()
+            if not (type(code) is int and code == 0) or self.canceled():
+                self.log(step='resend_skip', kind=kind, error=code)
+                return False
+            self.r.b.stream_angles(cmd[0], cmd[1])
+        self.log(step='resend', kind=kind, q=q, goal=goal, moved=round(float(moved), 2))
+        return True
+
+    def _send(self, q, speed):
+        self._ready_to_send(q)
+        self.check()
+        cmd = [round(float(v), 2) for v in q]
+        with self.r.lock:
+            self.r.b.stream_angles(cmd, int(speed))
+        self._last_cmd = (cmd, int(speed))   # [수정 2026-12-21] settle 의 1번 재전송용
+
+    def play(self, pts, T, speed, hz=10.0, lead=None, min_step=None, vmin=4):
+        """최소저크 부드러운 재생(experiments/aa1f/tools/aa1fd.py 'play').
+
+        pts: 지금 자세에서 시작하는 관절값 꺾은선(마지막 = 목표). 경유점에서 멈추지 않고 길이
+        비율로 한 번의 최소저크 속도로 지나가며 끝에서만 멈춤을 기다림.
+        """
+        goal = pts[-1]
+        self._ready_to_send(goal)
+        # [수정 2026-12-19] 느린 이동에서 천천히 움직이는 관절의 명령이 서보 무시 폭(DEADBAND) 안에 머물러 관절마다
+        # 따로 멈췄다 가던 것(12-19 계측: 11_place 에서 J4 가 늦게 따라와 접시 최대 3.5° 기울어짐) → 움직이는 관절 중
+        # 가장 느린 관절이 무시 폭의 2배 앞을 받도록 앞서 보내는 시간을 이동마다 계산(빠른 이동은 0.3 s 그대로)
+        if min_step is None:
+            min_step = 2 * DEADBAND
+        if lead is None:
+            d = np.abs(np.asarray(goal, float) - np.asarray(pts[0], float))
+            v = d[d >= 2 * DEADBAND] / T
+            lead = float(np.clip(2 * DEADBAND / v.min(), 0.3, T / 3)) if v.size else 0.3
+        if not 1 <= speed <= 50 or not 0.5 <= T <= 15:
+            raise Stop(f'PLAY_PARAMS speed={speed} T={T}')
+        for p0, p1 in zip(pts, pts[1:]):
+            why = joint_motion.j6_problem(float(p0[5]), float(p1[5]))
+            if why:
+                raise Stop(why)
+        seg = np.array([np.linalg.norm(p1 - p0) for p0, p1 in zip(pts, pts[1:])])
+        cum = np.concatenate([[0.0], np.cumsum(seg)])
+
+        def at_s(s):
+            d = s * cum[-1]
+            i = min(int(np.searchsorted(cum, d, side='right')) - 1, len(seg) - 1)
+            f = 0.0 if seg[i] == 0 else (d - cum[i]) / seg[i]
+            return pts[i] + f * (pts[i + 1] - pts[i])
+        with self.r.lock:
+            fm0 = self.r.b.get_fresh_mode()
+            if type(fm0) is not int or fm0 not in (0, 1):
+                raise Stop('STATE_UNCONFIRMED fresh_mode')
+            if fm0 != 1:
+                self.r.b.set_fresh_mode(1)
+        try:
+            last = pts[0]
+            t0 = time.monotonic()
+            k = 0
+            while True:
+                if self.canceled():
+                    self.r._halt()
+                    raise Stop('CANCELED')
+                k += 1
+                t = time.monotonic() - t0
+                u = min(1.0, (t + lead) / T)
+                s = u ** 3 * (10 - 15 * u + 6 * u * u)
+                vel = 30 * u * u * (1 - u) ** 2 / 1.875
+                tgt = goal if u >= 1.0 else at_s(s)
+                if u >= 1.0 or np.max(np.abs(tgt - last)) >= min_step:
+                    v = max(vmin, int(round(speed * vel)))
+                    cmd = [round(float(a), 2) for a in tgt]
+                    with self.r.lock:
+                        self.r.b.stream_angles(cmd, v)
+                    self._last_cmd = (cmd, v)   # [수정 2026-12-21] settle 의 1번 재전송용
+                    last = tgt
+                if u >= 1.0:
+                    break
+                time.sleep(max(0.0, t0 + k / hz - time.monotonic()))
+            qa = self.settle(goal)
+        finally:
+            if fm0 != 1:
+                with self.r.lock:
+                    self.r.b.set_fresh_mode(fm0)
+        if qa is None:
+            self.r._halt()
+            raise Stop('ARM_TIMEOUT play')
+        return qa
+
+    def moves(self, name, *qs, speed=M.SPEED, one=False, fast=1.0):
+        """모델 관절값(BIAS 전) 목록으로 이동. one=True 면 한 번에(부드러운 재생, 경유점에서 안 멈춤)."""
+        self.check()
+        if self._via and one:
+            # 붙였을 때 한 구간이 90도를 넘으면(STEP_TOO_BIG 검사) 붙이지 않고 경유점에서 한 번 멈춤
+            # 붙인 길이 한 번 재생의 최대 시간(play 검사 15 s)을 넘어도 앞 경유점까지 먼저 가서 한 번 멈춤
+            # (12-19: 잡기 실패 뒤 거치대 위 → 초기 자세 15.9 s)
+            while self._via and _too_long(
+                    [self.read()] + [q + BIAS for _, q, _ in self._via] + [np.asarray(q, float) + BIAS for q in qs],
+                    min([f for _, _, f in self._via] + [fast])):
+                self._flush_one()
+        if self._via:
+            if one:   # 쌓인 경유점을 이 이동의 앞 경유점으로 붙여 한 번에 지나감
+                name = '+'.join([n for n, _, _ in self._via] + [name])
+                fast = min([f for _, _, f in self._via] + [fast])
+                qs = tuple(q for _, q, _ in self._via) + tuple(qs)
+                self._via = []
+            else:
+                self.flush()
+        cur0 = self.read()
+        sp = min(50, round(speed * fast))
+        t_start = time.monotonic()
+        if one:
+            pts = [cur0] + [np.asarray(q, float) + BIAS for q in qs]
+            if len(pts) > 2 and any(np.max(np.abs(p1 - p0)) > 90 for p0, p1 in zip(pts, pts[1:])):
+                raise Stop(f'STEP_TOO_BIG {name}')
+            T = _play_T(pts, fast)
+            goal = pts[-1]
+            qa = self.play(pts, round(max(1.0, T), 2), sp)
+        else:
+            cur = cur0
+            out = []
+            for q in qs:
+                tgt = np.asarray(q, float) + BIAS
+                n = int(np.ceil(np.max(np.abs(tgt - cur)) / 18.0))
+                out += [cur + (tgt - cur) * (k / n) for k in range(1, max(n, 1) + 1)]
+                cur = tgt
+            prev = cur0
+            for q in out:
+                if np.max(np.abs(q - prev)) > 20:
+                    raise Stop(f'STEP_TOO_BIG {name}')
+                why = joint_motion.j6_problem(float(prev[5]), float(q[5]))
+                if why:
+                    raise Stop(why)
+                self._send(q, sp)
+                qa = self.settle(q)
+                if qa is None:
+                    self.r._halt()
+                    raise Stop(f'ARM_TIMEOUT {name}')
+                prev = q
+            goal = out[-1]
+        miss = float(np.max(np.abs(qa - goal)))
+        self.log(step='move', name=name, q=qa, sec=round(time.monotonic() - t_start, 2), miss=round(miss, 2))
+        if miss > 4:
+            raise Stop(f'MOVE_NOT_REACHED {name} {miss:.1f}')
+
+    def via(self, name, q, fast=1.0):
+        """[수정 2026-12-19] 멈추지 않고 지나갈 경유점(모델 값). 다음 부드러운 이동에 붙어 한 번에 지나감.
+
+        사용자: 로봇이 뚝뚝 끊김(12-19 계측: 카메라·그리퍼 일이 없는 경유 자세에서도 0.3~1.3 s 씩 섬).
+        사진·그리퍼 닫기·끝 전에는 flush 로 먼저 감.
+        """
+        self._via.append((name, np.asarray(q, float), fast))
+
+    def flush(self):
+        """쌓인 경유점까지 한 번에 감(마지막 경유점에서 멈춤)."""
+        while self._via:
+            self._flush_one()
+
+    def _flush_one(self):
+        """쌓인 경유점 앞에서부터 한 번 재생 시간(15 s)·한 구간 90도를 넘지 않는 데까지 감(그 경유점에서 멈춤)."""
+        v, k, start = self._via, 1, self.read()
+        while k < len(v) and not _too_long([start] + [q + BIAS for _, q, _ in v[:k + 1]],
+                                           min(f for _, _, f in v[:k + 1])):
+            k += 1
+        g, rest = v[:k], v[k:]
+        self._via = []
+        self.moves('+'.join(n for n, _, _ in g), *[q for _, q, _ in g], one=True, fast=min(f for _, _, f in g))
+        self._via = rest
+
+    def push(self, name, q, joints=None):
+        """작은 보정 이동 뒤 덜 간 관절을 다시 밂(고정 보정값 없이 읽은 값으로).
+
+        [수정 2026-12-19] 사용자 OK. 서보가 1도 안쪽 명령을 무시하고 목표 0.7~0.8도 앞에서 멈춤:
+        정한 관절(grasp.push_joints)이 push_tol 도 넘게 덜 갔으면 덜 간 만큼 목표 너머로 다시 명령하고
+        다시 읽음(최대 push_tries 번, 명령은 목표에서 push_max 도까지).
+        """
+        goal = np.asarray(q, float) + BIAS
+        js = [j - 1 for j in (joints or GR['push_joints'])]
+        cmd = goal.copy()
+        uj, ud = self.uni_joint(js)
+        for i in range(int(GR['push_tries'])):
+            short = goal - self.read()
+            # [수정 2026-12-21] 사용자 OK(유격 시험): 한 방향 관절(grasp.uni)이 목표를 넘어 섰으면 너머로 더 밀지 않고
+            # 목표 앞(uni.pre 도)까지 물렀다가 정한 방향으로 다시 들어감
+            if uj is not None and -short[uj] * ud > GR['push_tol']:
+                cmd = self.reenter(name, goal, cmd, uj, ud, i)
+                continue
+            if np.all(np.abs(short[js]) <= GR['push_tol']):
+                break
+            nxt = cmd.copy()
+            nxt[js] += short[js]
+            # [수정 2026-12-21] C0004 05_approach: J1 3.207·J6 3.588 덜 갔는데 J6 가 push_max(3) 를
+            # 넘어 한 번도 밀지 않고 끝남. 건너뛰지 않고 목표에서 push_max 까지만 잘라 밂(한도는 그대로)
+            nxt = np.clip(nxt, goal - GR['push_max'], goal + GR['push_max'])
+            if np.allclose(nxt, cmd):
+                break
+            cmd = nxt
+            self._send(cmd, M.SPEED_SLOW)
+            self.settle(cmd)
+            self.log(step='push', name=name, i=i, short=short[js], cmd=cmd[js])
+        if uj is not None and -(goal - self.read())[uj] * ud > GR['push_tol']:
+            self.reenter(name, goal, cmd, uj, ud, 'end')   # 마지막에도 넘어 섰으면 한 번 더(더 밀지 않음)
+        short = (goal - self.read())[js]
+        self.log(step='push_end', name=name, short=short)
+        return short
+
+    def uni_joint(self, js=None):
+        """[수정 2026-12-21] 한 방향으로만 들어갈 관절(calib grasp.uni)의 (0부터 번호, 방향 ±1). 없으면 (None, 0)."""
+        uni = GR.get('uni') or {}
+        if not uni:
+            return None, 0
+        j = int(uni['joint']) - 1
+        if js is not None and j not in js:
+            return None, 0
+        return j, (1 if float(uni['dir']) > 0 else -1)
+
+    def reenter(self, name, goal, cmd, uj, ud, i):
+        """[수정 2026-12-21] 사용자 OK(유격 시험 aa1f_backlash.md): J1 은 0.5° 명령을 무시하고 들어오는 방향에 따라
+        목표 ±0.6° 에 섬(차이 1.2°). 목표 앞 uni.pre 도로 물렀다가 uni.dir 방향으로 목표에 다시 들어감. 새 명령값을 돌려줌."""
+        pre = cmd.copy()
+        pre[uj] = goal[uj] - ud * float(GR['uni']['pre'])
+        self._send(pre, M.SPEED_SLOW)
+        self.settle(pre)
+        cmd = cmd.copy()
+        cmd[uj] = goal[uj]
+        self._send(cmd, M.SPEED_SLOW)
+        self.settle(cmd)
+        self.log(step='push_reenter', name=name, i=i, joint=uj + 1, read=self.read()[uj], goal=goal[uj])
+        return cmd
+
+    def actual_base(self, q):
+        """[수정 2026-12-21] q 에서 push 관절(grasp.push_joints, J1·J6)만 지금 읽은 값으로 바꾼 모델 자세.
+
+        근접 사진의 어긋남 e 는 팔이 실제로 선 자리에서 잰 값이라, 보정도 그 자리 기준이어야 함.
+        J1(밑동 회전)·J6(손목 회전)은 잡기 높이를 바꾸지 않으므로 읽은 값의 높이 오차(12-18)와 무관.
+
+        Args:
+            q: 목표 모델 자세(BIAS 없음).
+
+        Returns:
+            np.ndarray: J1·J6 은 읽은 값(모델 값), 나머지는 q.
+        """
+        base = np.array(q, float).copy()
+        js = [j - 1 for j in GR['push_joints']]
+        base[js] = (self.read() - BIAS)[js]
+        return base
+
+    def raw(self, name, *qs, one=False, fast=1.0, speed=M.SPEED):
+        """명령값(팀 POSE_*, BIAS 포함)으로 이동."""
+        self.moves(name, *[np.asarray(q, float) - BIAS for q in qs], one=one, fast=fast, speed=speed)
+
+    def grip(self, v, flush=True):
+        """응답 없는 설정 명령을 보내고 값이 멈출 때까지 읽음. (멈춘 값, 움직였는지)."""
+        if flush:
+            self.flush()   # 잡기·놓기는 멈춘 자리에서
+        self.check()
+        b = self.r.b
+        mc = getattr(b, 'mc', None)
+
+        def send():
+            with self.r.lock:
+                if mc is not None:
+                    from pymycobot.common import ProtocolCode
+                    mc._mesg(ProtocolCode.SET_GRIPPER_VALUE, v, 50, has_reply=True, _async=True)
+                else:   # FakeBackend(PC 확인용)
+                    b.set_gripper_value(v, 50)
+
+        t0 = time.monotonic()
+        g0 = self.grip_value()
+        send()
+        sends, last, g, started = 1, None, None, False
+        while time.monotonic() - t0 < 3.0:
+            self.pause(0.12)
+            g = self.grip_value()
+            if g is None:
+                continue
+            if abs(g - v) <= 2 or (g0 is not None and abs(g - g0) > 2):
+                started = True
+            if not started and time.monotonic() - t0 > 0.5 and sends == 1:
+                send()
+                sends = 2
+            if started and g == last:
+                break
+            last = g
+        self.log(step='grip', v=v, read=g, started=started, sends=sends, sec=round(time.monotonic() - t0, 2))
+        if not started:
+            raise Stop(f'GRIPPER_NO_MOTION target={v} read={g}')
+        return g
+
+    # ---- 카메라 ----
+    def snap(self, tag):
+        self.flush()   # 사진은 멈춘 자리에서
+        err = None
+        for k in range(5):
+            self.check()
+            try:
+                img = self.v.snap(*CAMERA)
+                self.v.imwrite(STATE / 'last' / f'{tag}.png', img)
+                return img
+            except Exception as e:   # noqa: BLE001  송신기 재연결·USB 끊김은 다시 시도
+                err = e
+                self.pause(1.0 * k + 0.5)
+        raise Stop(f'CAMERA_LOST {tag}: {err}')
+
+    def cref(self, p):
+        """지금 사진 px → 기준 사진 px(배경 맞춤의 역)."""
+        if self.camw is None:
+            return np.asarray(p, float)
+        return self.camw[:, :2].T @ (np.asarray(p, float) - self.camw[:, 2])
+
+    def cam_rot(self):
+        return float(np.degrees(np.arctan2(self.camw[1, 0], self.camw[0, 0]))) if self.camw is not None else 0.0
+
+    def look_full(self, tag):
+        """접시 전체가 보일 때: 잡기 바로 위 대비 e(mm), 거리, 각도."""
+        rows, got, ts = [], 0, time.monotonic()
+        self.cam_lost = None
+        while len(rows) < 3 and time.monotonic() - ts < 10:
+            try:
+                img = self.snap(f'{tag}_{got}')
+            except Stop as why:
+                if not str(why).startswith('CAMERA_LOST'):
+                    raise
+                # 카메라가 끊김: 이미 받은 사진으로. 하나도 없으면 같은 자세의 배경 맞춤 사진으로
+                self.cam_lost = str(why)
+                if rows or tag != 'obs' or self.reg_img is None:
+                    break
+                img, self.reg_img = self.reg_img, None
+                self.log(step='camera_lost_use_reg_photo', tag=tag)
+            got += 1
+            d = self.v.detect_plate(img, open_left=False)
+            if d:
+                dk = self.v.rim_dark(img, d)
+                if not (dk['left'] is not None and dk['right'] is not None
+                        and dk['left'] <= 65 and dk['right'] <= 65):
+                    self.log(step='not_plate', tag=tag, outside_gray=dk, box=d['box'])
+                    d = None
+            if d:
+                rows.append((d['cx'], d['top_y'], d['width'], d['angle_deg']))
+            elif got >= 5:
+                break
+            if self.cam_lost:
+                break
+        if not rows:
+            self.log(step='look', tag=tag, status='none', got=got)
+            return None
+        m = np.median(np.array(rows), 0)
+        m[:2] = self.cref(m[:2])
+        m[3] -= self.cam_rot()
+        s = m[2] / PR['width']
+        tgt = FOE + (np.array([PR['cx'], PR['top_y']]) - FOE) * s
+        e = np.linalg.solve(J0 * (m[2] / W0), m[:2] - tgt)
+        dist = K / m[2]
+        self.log(step='look', tag=tag, e=e, width=round(float(m[2]), 1), dist=round(float(dist), 1),
+                 angle=round(float(m[3]), 2))
+        return e, dist, float(m[3])
+
+    def stable_look(self, tag, tries):
+        """같은 값 두 장이면 그 값. 그 전에 카메라가 끊기면 이미 본 한 장으로(없으면 멈춤)."""
+        prev = None
+        for _ in range(tries):
+            o = self.look_full(tag)
+            if self.cam_lost:
+                o = o if o is not None else prev
+                if o is None:
+                    raise Stop(self.cam_lost)
+                self.log(step='camera_lost_use_last', tag=tag, why=self.cam_lost, e=o[0])
+                return o
+            if o is None:
+                prev = None
+                continue
+            if prev is not None and np.linalg.norm(o[0] - prev[0]) < 1.0 and abs(o[1] - prev[1]) < 1.0:
+                return o
+            prev = o
+        return None
+
+    def plausible(self, e, tag):
+        dev = float(np.linalg.norm(np.asarray(e) - REF['plaus']['center']))
+        if dev > REF['plaus']['mm']:
+            self.log(step='implausible', tag=tag, e=e, dev=round(dev, 1))
+            return False
+        return True
+
+    def observe(self):
+        """관측 자세에서 접시 위치. 안 보이면 base y 로 옮긴 obs2 에서 보고 obs 기준으로 환산."""
+        o = self.stable_look('obs', 3)
+        if o is not None and self.plausible(o[0], 'obs'):
+            return o + ('obs',)
+        p1 = FK(self.read())[:3, 3]
+        q2 = _ik(FK(OBS)[:3, 3] + [0, REF['obs2']['dy'], 0], R0, OBS, 'OBS2')
+        self.moves('to_obs2', q2)
+        p2 = FK(self.read())[:3, 3]
+        o = self.stable_look('obs2', 3)
+        if o is None:
+            raise Stop('PLATE_NOT_SEEN (obs, obs2)')
+        e = o[0] - np.array(REF['obs2']['k']) * (p2 - p1)[:2]
+        self.log(step='obs2_used', e_obs2=o[0], e_as_obs=e)
+        if not self.plausible(e, 'obs2'):
+            raise Stop('PLATE_NOT_FOUND (obs, obs2)')
+        return e, o[1], o[2], 'obs2'
+
+    def at(self, q, d):
+        """FK(q)+d 를 관측 자세 도구 방향으로 IK. 너무 낮거나 추정에서 멀면 멈춤."""
+        p = FK(q)[:3, 3] + np.asarray(d, float)
+        if p[2] < self.floor:
+            raise Stop(f'TOO_LOW {p[2]:.1f} < {self.floor:.1f}')
+        if np.linalg.norm(p[:2] - self.gest[:2]) > 15:
+            raise Stop('TOO_FAR_XY_FROM_ESTIMATE')
+        return _ik(p, R0, q, 'GRASP')
+
+    def look_above(self, tag, h):
+        """잡기 높이 h mm 위 근접 사진: 기준 테두리를 확장 초점 기준으로 줄여 비교."""
+        s = D_REF / (D_REF + h)
+        yr = FOE[1] + (YR - FOE[1]) * s
+        xt = FOE[0] + (XT - FOE[0]) * s
+        ex = np.array([FOE[0] + (RX_REF - FOE[0]) * s, FOE[1] + (TOP_REF - FOE[1]) * s])
+        rows, got, ts = [], 0, time.monotonic()
+        while len(rows) < N_CLOSE and time.monotonic() - ts < 10:
+            img = self.snap(f'{tag}_{got}')
+            got += 1
+            d = self.v.detect_plate(img, open_left=True)
+            if d:
+                w = self.camw
+                yn = (w @ [XT, yr, 1])[1] if w is not None else yr
+                xn = (w @ [xt, TOP_REF, 1])[0] if w is not None else xt
+                pr = self.cref([np.polyval(d['right'], yn), yn])
+                pt = self.cref([xn, np.polyval(d['top'], xn)])
+                rows.append((float(pr[0]), float(pt[1])))
+            elif got >= N_CLOSE + 2:
+                break
+        if not rows:
+            self.log(step='look', tag=tag, status='none')
+            return None
+        m = np.median(np.array(rows), 0)
+        e = np.linalg.solve(JG * s, m - ex)
+        self.log(step='look', tag=tag, h=h, e=e, px=m)
+        return e
+
+    def cam_register(self):
+        """배경 맞춤. 맞지 않으면 3초 쉬고 다시 찍음(최대 3장): 카메라가 USB 에서 끊겼다 다시 붙은
+        직후에는 자동 노출이 덜 맞아 사진이 하얗게 나옴(2026-12-18 실물)."""
+        ref = self.v.imread(arm_vision.data_file(ARM_ID, REF['reg_ref']))
+        last_f = STATE / 'cam_reg_last.json'   # 지난번 맞춘 값에서 시작(빠름)
+        try:
+            init = np.array(json.loads(last_f.read_text())['w'], float)
+        except (OSError, ValueError, KeyError):
+            init = None
+        rg = None
+        for k in range(3):
+            if k:
+                self.log(step='cam_reg_retry', k=k, cc=rg and round(rg[0], 3))
+                self.pause(3.0)
+            img = self.snap('reg')
+            d = self.v.detect_plate(img, open_left=False)
+            rg = self.v.register(ref, img, d['box'] if d else None, init)
+            if rg is not None and rg[0] >= REF['plaus']['reg_cc_min']:
+                break
+        else:
+            raise Stop(f'CAM_REG_FAIL {rg and round(rg[0], 3)}')
+        self.camw = rg[1]
+        self.reg_img = img
+        last_f.write_text(json.dumps(dict(w=np.asarray(rg[1]).tolist(), run=self.run)))
+        self.log(step='cam_reg', cc=round(rg[0], 3), rot=round(self.cam_rot(), 2), shift=self.camw[:, 2])
+
+    # ---- 트레이 ----
+    def groove_look(self, tag, n=3, near=None):
+        """좋은 사진 n 장의 중앙값. 화면 끝에 걸렸으면 한 장을 partial 로(다시 맞추기용).
+
+        [수정 2026-12-21] 사용자: 쟁반에 홈 테두리가 둘이라 near(px)에 가장 가까운 테두리를 고름.
+        같은 사진의 다른 테두리는 others 로 돌려줌(고른 홈이 한계 밖일 때 다른 홈으로 바꾸기용).
+        """
+        good, others = [], []
+
+        def rest(img, g):
+            # 고른 것과 60 px 넘게 떨어진 다른 테두리(같은 홈을 두 번 세지 않게)
+            fn = getattr(self.v, 'grooves', None)
+            out = []
+            for o in (fn(img) if fn else []):
+                if np.hypot(o['c'][0] - g['c'][0], o['c'][1] - g['c'][1]) > 60 and (o['ok'] or o['area'] > 3000):
+                    out.append(dict(c=o['c'], ang=o['ang'], side=float(np.mean(o['wh'])), n=1,
+                                    **({} if o['ok'] else {'partial': True})))
+            return out
+
+        for i in range(n):
+            img = self.snap(f'{tag}_{i}')
+            g = self.v.groove(img, near=near)
+            if g and g['ok']:
+                good.append(g)
+                others = rest(img, g)
+        if good:
+            g = dict(c=np.median([x['c'] for x in good], 0).round(2).tolist(),
+                     ang=round(float(np.median([x['ang'] for x in good])), 2),
+                     side=round(float(np.median([np.mean(x['wh']) for x in good])), 1), n=len(good))
+        else:
+            img = self.snap(f'{tag}_partial')
+            r = self.v.groove(img, near=near)
+            g = (dict(c=r['c'], ang=r['ang'], side=float(np.mean(r['wh'])), n=0, partial=True)
+                 if r and r['area'] > 3000 else None)
+            others = rest(img, r) if g else []
+        if g is not None:
+            g['others'] = others
+        self.log(step='groove', tag=tag, g=g)
+        return g
+
+    def wait_groove(self, tag):
+        """[수정 2026-12-19] 사용자 결정(통합): 대기(관측) 자세 POSE_TRAY_OBS 에서 쟁반 파란 홈을 보며 기다리다가, 홈이 wait_still_s 동안
+        제자리(중심 wait_px 픽셀·각도 wait_deg 안)에 있으면 진행. AMR 이 아직 없거나 움직이는 중이면 계속 기다리고,
+        wait_max_s 를 넘으면 GROOVE_WAIT_TIMEOUT. 화면 끝에 걸린 홈(partial)도 멈춰 있으면 진행(다음 단계가 다시 맞춤)."""
+        t0 = time.monotonic()
+        hist = []   # (시각, 중심, 각도)
+        n = 0
+        while True:
+            now = time.monotonic()
+            if now - t0 > TR['wait_max_s']:
+                self.log(step='groove_wait', tag=tag, ok=False, sec=round(now - t0, 1), snaps=n)
+                raise Stop(f"GROOVE_WAIT_TIMEOUT {TR['wait_max_s']:.0f}s")
+            # [수정 2026-12-21] 홈 테두리가 둘이라 앞 사진과 같은 테두리를 따라감(크기로 고르면 둘 사이를 오갈 수 있음)
+            g = self.v.groove(self.snap(f'{tag}_wait'), near=hist[-1][1] if hist else None)
+            n += 1
+            now = time.monotonic()
+            if not g or not (g['ok'] or g['area'] > 3000):
+                hist = []
+                self.pause(0.3)
+                continue
+            c, a = np.asarray(g['c'], float), float(g['ang'])
+            # 지금 값에서 벗어난 앞 기록은 버림(움직이는 중)
+            hist = [h for h in hist if np.max(np.abs(h[1] - c)) <= TR['wait_px'] and abs(h[2] - a) <= TR['wait_deg']]
+            hist.append((now, c, a))
+            if now - hist[0][0] >= TR['wait_still_s']:
+                self.log(step='groove_wait', tag=tag, ok=True, sec=round(now - t0, 1), snaps=n, c=c, ang=a)
+                return
+
+    def groove_dxy(self, g, d_g):
+        """홈 위치 → 놓는 자세의 base xy 이동(거치대 접시와 같은 관계가 되는 곳 기준)."""
+        tgt = FOE + (C_P - FOE) * (D_P / d_g)
+        jm = J0 * (K / d_g) / W0
+        e = np.linalg.solve(jm, self.cref(g['c']) - tgt)
+        return RZ90[:2, :2] @ (-e), tgt, jm, e
+
+    def seen_shift(self, qo, d):
+        """[수정 2026-12-19] 관측 자세에서 서보가 덜 가(1~2.5°) 카메라가 모델과 다른 곳을 봄 → 읽은 관절과 명령 자세로
+        각각 손목 축 d mm 앞 점을 구해 그 차이(base xy mm). 홈 위치 계산에 더함(12-19 run6~8: 홈 위치 흔들림 3~6 mm → 1.5 mm)."""
+        q = self.read() - BIAS
+        p1, p0 = FK(q), FK(np.asarray(qo, float))
+        return ((p1[:3, 3] + p1[:3, 2] * d) - (p0[:3, 3] + p0[:3, 2] * d))[:2]
+
+    def other_groove(self, g0, acc, qo):
+        """[신규 2026-12-21] 고른 홈이 한계(max_mm) 밖일 때: 같은 사진의 다른 홈 중 한계 안이고 가장 가까운 것.
+
+        Returns:
+            tuple | None: (홈, 깊이 mm, 이번 이동 dxy) 또는 없으면 None.
+        """
+        best = None
+        for g in g0.get('others', []):
+            d_g = 150.0 if g.get('partial') else TR['fx'] * TR['groove_mm'] / g['side']
+            dxy = self.groove_dxy(g, d_g)[0] + self.seen_shift(qo, d_g)
+            size = float(np.linalg.norm(acc + dxy))
+            if size <= TR['max_mm'] and (best is None or size < best[0]):
+                best = (size, dict(g, others=[]), d_g, dxy)
+        return None if best is None else best[1:]
+
+    def goto_po(self, qo, it):
+        self.via(f'po{it}_pre', qo + np.full(6, -4.0))   # [수정 2026-12-19] 앞 자세에서 멈추지 않고 같은 방향으로 들어감
+        self.moves(f'po{it}', qo, one=True)
+        self.pause(0.8 * M.PAUSE)
+
+    def tray_plan(self):
+        """빈손으로 홈을 보고 놓을 자세를 계산(cycle.tray_plan)."""
+        last_f = STATE / 'tray_last.json'
+        # 지난번 찾은 홈 위치에서 보기 시작(홈이 화면 안에 들어오게). 기록이 없으면 보정값의 시작 위치
+        acc = np.array(json.loads(last_f.read_text())['dxy'] if last_f.exists() else TR['start_dxy'], float)
+        qo, g0, tc = None, None, None
+        for it in range(TR['iters']):
+            tc = place_T(acc)
+            qo = _ikT(tc @ TREL, TR['po_seed'] if qo is None else qo, 'PLACE_OBS')
+            self.goto_po(qo, it)
+            # [수정 2026-12-21] 사용자: 쟁반의 두 홈 중 하나만 골라 놓음. 화면의 놓기 기준 px(C_P)에 가까운 홈
+            g0 = self.groove_look(f'po{it}', near=C_P)
+            if not g0:
+                raise Stop('NO_GROOVE_AT_PLACE_OBS')
+            d_g = 150.0 if g0.get('partial') else TR['fx'] * TR['groove_mm'] / g0['side']
+            seen = self.seen_shift(qo, d_g)
+            dxy = self.groove_dxy(g0, d_g)[0] + seen
+            if np.linalg.norm(acc + dxy) > TR['max_mm']:
+                alt = self.other_groove(g0, acc, qo)
+                if alt is not None:
+                    self.log(step='groove_switch', it=it, was=g0['c'], was_dxy=acc + dxy, to=alt[0]['c'],
+                             to_dxy=acc + alt[2])
+                    g0, d_g, dxy = alt
+                    seen = self.seen_shift(qo, d_g)
+            if not g0.get('partial') and (np.linalg.norm(dxy) < TR['recentre_mm'] or it == TR['iters'] - 1):
+                break
+            if it == TR['iters'] - 1:
+                raise Stop('GROOVE_ONLY_PARTIAL')
+            acc = acc + dxy
+            self.log(step='recentre', it=it, dxy=dxy, acc=acc)
+            if np.linalg.norm(acc) > TR['max_mm']:
+                raise Stop(f'GROOVE_TOO_FAR {np.round(acc, 1).tolist()}')
+        d_g = TR['fx'] * TR['groove_mm'] / g0['side']
+        if not 90 < d_g < 220:
+            raise Stop(f'GROOVE_DEPTH_ODD {d_g:.1f}')
+        dxy, tgt, jm, e = self.groove_dxy(g0, d_g)
+        dxy = acc + dxy + seen
+        dyaw = g0['ang'] - TR['ang_p']
+        z_rel = float(TR['z_rel'])
+        self.log(step='tray_plan', d_g=round(d_g, 1), c=g0['c'], tgt=tgt, e=e, dxy=dxy, seen=seen,
+                 dyaw=round(dyaw, 2), z_rel=z_rel)
+        if np.linalg.norm(dxy) > TR['max_mm']:
+            raise Stop(f'GROOVE_TOO_FAR {np.round(dxy, 1).tolist()}')
+        if abs(dyaw) > TR['max_yaw']:
+            raise Stop(f'GROOVE_ROTATED {dyaw:.1f}')
+        pq = place_qs(dxy, dyaw, z_rel)
+        last_f.write_text(json.dumps(dict(dxy=dxy.tolist(), dyaw=dyaw, run=self.run)))
+        return dict(qo=qo, **pq, dxy=dxy, dyaw=dyaw, z_rel=z_rel, c_g=np.array(g0['c']), d_g=d_g, J=jm, g0=g0, acc=acc)
+
+    def goto_tray_obs(self, tag='tray_obs'):
+        """초기(기본) 자세: 늘 같은 방향에서 들어가고(각 관절 -4도 앞에서 짧게) 그리퍼를 엶.
+
+        [수정 2026-12-18] 사용자: 초기 자세는 그리퍼 열기까지(도착한 뒤 엶).
+        """
+        # [수정 2026-12-19] 사용자: 거치대 쪽에서 초기 자세로 바로 가면 벽을 쳐 카메라가 틀어짐 → 거치대 쪽(J1 이
+        # 쟁반 쪽 경유 POSE_24 보다 거치대 쪽 경유 POSE_11 에 가까움)이면 옮길 때 온 길을 거꾸로(POSE_11 → POSE_24)
+        q = self.read()
+        j1 = q[0]
+        tgt = np.asarray(M.POSE_TRAY_OBS, float)
+        if abs(q[1]) < 20 and abs(q[2]) < 20:
+            # [수정 2026-12-19] 사용자: 밀기 구간에 0 자세에서 대기 자세로 감(aa85 가 거치대에서 접시 미는 중) →
+            # 똑바로 선 채 J1·J6 만 대기 자세 쪽으로 돌린 뒤 내려감(거치대 쪽 경유점 POSE_11 로 가지 않음)
+            turn = q.copy()
+            turn[0], turn[5] = tgt[0], tgt[5]
+            self.via(tag + '_turn', turn - BIAS)
+        elif abs(j1 - M.POSE_11[0]) < abs(j1 - M.POSE_24[0]):
+            self.via(tag + '_back11', np.asarray(M.POSE_11, float) - BIAS)
+            self.via(tag + '_back24', np.asarray(M.POSE_24, float) - BIAS)
+        pre = np.array(REF['tray_obs']['pre'], float)
+        self.via(tag + '_pre', np.asarray(M.POSE_TRAY_OBS) + pre - BIAS)   # [수정 2026-12-19] 멈추지 않고 같은 방향으로
+        self.raw(tag, M.POSE_TRAY_OBS, one=True)
+        self.grip(M.TRAY_OBS_GRIP)
+        self.pause(0.8 * M.PAUSE)
+
+    def rest_route(self, q):
+        """[수정 2026-12-21] 지금 자세(명령값 q)에서 0 자세(POSE_REST)로 가는 경유점 [(이름, 명령값)].
+
+        오늘 실물로 쓴 길만 씀: 똑바로 서거나 대기 자세·POSE_24·POSE_11 근처면 제자리에서 J2~J4 를 펴 세운 뒤
+        선 채로 J1·J5·J6 을 0 으로. 거치대 위(관측 POSE_OBS, 잡기 근처 abort_up 등)면 수직으로 lift_h 까지
+        들어 올리거나 POSE_OBS 에서 POSE_11 로 간 뒤 같은 방법. 어느 것도 아니면 REST_START_UNKNOWN.
+        """
+        q = np.asarray(q, float)
+        near = lambda p: float(np.max(np.abs(q - np.asarray(p, float)))) <= M.ENTRY_TOL
+        pre = []
+        upright = abs(q[1]) < 20 and abs(q[2]) < 20
+        holder = abs(q[0] - M.POSE_11[0]) < abs(q[0] - M.POSE_24[0])
+        if upright or near(M.POSE_TRAY_OBS) or near(np.asarray(M.POSE_TRAY_OBS) + REF['tray_obs']['pre']) \
+                or near(M.POSE_24) or near(M.POSE_11):
+            pass
+        elif holder and near(M.POSE_OBS):
+            pre = [('rest_p11', np.asarray(M.POSE_11, float))]
+        elif holder:
+            qm = q - BIAS
+            t = FK(qm)
+            ang = np.degrees(np.arccos(np.clip(np.dot(t[:3, 2], R0[:, 2]), -1, 1)))
+            if np.linalg.norm(t[:2, 3] - GZ0[:2]) > 40 or ang > 10:
+                raise Stop(f'REST_START_UNKNOWN {np.round(q, 1).tolist()}')
+            top = GZ0[2] + GR['lift_h']
+            seed = qm
+            for h in range(30, int(max(0.0, top - t[2, 3])) + 30, 30):
+                z = min(t[2, 3] + h, top)
+                seed = _ik([t[0, 3], t[1, 3], z], R0, seed, 'REST_LIFT')
+                pre.append((f'rest_lift{h}', seed + BIAS))
+                if z >= top:
+                    break
+            pre.append(('rest_p11', np.asarray(M.POSE_11, float)))
+        else:
+            raise Stop(f'REST_START_UNKNOWN {np.round(q, 1).tolist()}')
+        last = pre[-1][1] if pre else q
+        up = np.array([last[0], 0.0, 0.0, 0.0, last[4], last[5]])
+        return pre + [('rest_up', up), ('rest', np.asarray(M.POSE_REST, float))]
+
+    def rest(self):
+        """[수정 2026-12-21] MOTION_REST: 0 자세로 가서 그리퍼를 엶. 이미 REST_TOL 안이면 움직이지 않음."""
+        g = self.grip_value()
+        if g is not None and GR['carry_held'] <= g < GR['open_min']:
+            raise Stop(f'REST_HOLDING_PLATE grip={g}')
+        q = self.read()
+        if float(np.max(np.abs(q - np.asarray(M.POSE_REST, float)))) > M.REST_TOL:
+            for name, qc in self.rest_route(q):
+                self.raw(name, qc, one=True, fast=0.7)
+            self.flush()
+        if g is None or g < GR['open_min']:
+            self.grip(M.TRAY_OBS_GRIP)
+        self.log(step='rest', q=self.read())
+
+    # ---- 단계: aa1f_motions.transfer_plate 가 이 순서로 부름 ----
+    def find_groove(self):
+        """00 빈손으로 쟁반의 파란 홈을 찾아 놓을 자세를 계산."""
+        # [수정 2026-12-19] 사용자: 대기(관측) 자세에서 AMR·쟁반 전체를 보며 홈이 2초 멈출 때까지 기다림
+        self.fb('groove_wait', 0.01)
+        self.wait_groove('tray_obs')
+        self.fb('tray_plan', 0.02)
+        self.pl = self.tray_plan()
+        self.fb('to_holder', 0.15)
+
+    def moveJ(self, q, carry=False):
+        """고정 자세로 부드럽게 이동(접시를 들고 있으면 carry=True: CARRY 배수). 기록 이름은 POSE 이름."""
+        name = next((k for k, v in vars(M).items() if k.startswith('POSE_') and v == list(q)), 'moveJ')
+        # [수정 2026-12-19] 경유 자세: 멈추지 않고 다음 이동과 이어서 지나감
+        self.via(name, np.asarray(q, float) - BIAS, fast=M.CARRY if carry else 1.0)
+
+    def gripper_open(self):
+        """그리퍼 열기(100, 값이 멈출 때까지 읽음). [수정 2026-12-19] 경유 이동을 세우지 않음(빈손: 초기 자세에서 이미 열림)."""
+        self.grip(100, flush=False)
+
+    def grasp_by_camera(self):
+        """04~07 자세 23 대신: POSE_OBS 에서 카메라로 접시를 찾아 잡고 30 mm 들기."""
+        self.raw('04_obs', M.POSE_OBS, one=True)
+        self.fb('observe', 0.3)
+        self.cam_register()
+        e_obs, d_obs, ang, where = self.observe()
+        if abs(ang - REF['plaus']['angle_ref']) > REF['plaus']['angle_tol']:
+            raise Stop(f'PLATE_ROTATED {ang:.1f}')
+        dz = d_obs - D_LAST
+        de = e_obs - OBS_E
+        if not -5 < dz < 35:
+            raise Stop(f'HEIGHT_OUT_OF_RANGE {dz:.1f}')
+        self.gest = np.array([GZ0[0] - de[0] + OFF[0], GZ0[1] - de[1] + GR['y_bias'] + OFF[1], GZ0[2] - dz])
+        self.floor = self.gest[2] - 4
+        gdz = GR['gdz']
+        qi = self.at(G0, [self.gest[0] - GZ0[0], self.gest[1] - GZ0[1], self.gest[2] + gdz - GZ0[2]])
+        self.log(step='plan', where=where, grasp_tcp=self.gest + [0, 0, gdz], dz=round(float(dz), 1), de=de)
+        self.fb('grasp', 0.4)
+        # [수정 2026-12-19] 사용자: 잡으러 갈 때 팔이 뒤로 물러나며(J2·J3·J4 바뀜) 동시에 J1 이 벽 쪽으로 돌아 칸막이에 닿음
+        # → "(" 순서: 높이(접시 swing_h 위)에서 J1 을 돌려 접시 위로 들어간 뒤 24 mm 위를 지나 똑바로 내려감
+        # (멈추지 않고 한 번에). 관측 자세가 이미 그 높이·벽에서 먼 쪽이라 경유점은 하나만(사용자: 불필요한 동작 줄이기)
+        self.approach(qi)
+        e = None
+        for k in range(3):
+            try:
+                e = self.look_above(f'grasp{k}', gdz)
+            except Stop as why:
+                if not str(why).startswith('CAMERA_LOST'):
+                    raise
+                # 카메라가 끊김: 근접 확인 없이 지금 자리(관측 사진으로 계산한 위치)에서 잡음
+                self.blind = True
+                e = np.zeros(2)
+                self.log(step='camera_lost_grasp_blind', k=k, why=str(why))
+                break
+            if e is None:
+                self.moves('abort_up', self.at(qi, [0, 0, 24]))
+                raise Stop('NO_PLATE_AT_GRASP')
+            if np.all(np.abs(e) <= GR['tol']):
+                break
+            if k == 2:
+                self.moves('abort_up', self.at(qi, [0, 0, 24]))
+                raise Stop('NOT_ALIGNED')
+            # 목표 자세(qi) 기준으로 보정. [2026-12-18] 실제 읽은 자세 기준으로 바꿨다가 되돌림: 읽은 값의
+            # FK 높이가 목표보다 약 10 mm 낮게 나와 다시 내려갈 때 9~10 mm 더 내려갈 수 있음(17:14·17:27 계산).
+            # [수정 2026-12-21] C0004 NO_PLATE_AT_GRASP: e 는 덜 간 자리(J1 33.83, 목표 37.04)에서 잰 값인데
+            # 목표 qi 위에 더해 부족분을 두 번 보정 → J1 38.94 로 넘어가 접시 위 테두리가 화면 밖. 높이를
+            # 바꾸지 않는 push 관절(J1·J6)만 읽은 값으로 바꾼 자세에서 보정(J2~J5 는 목표 그대로, 높이 문제 없음)
+            q2 = self.at(self.actual_base(qi), [-0.8 * e[0], -0.8 * e[1], 0])
+            self.moves(f'rearrive{k}', self.at(qi, [0, 0, 24]), self.at(q2, [0, 0, 24]), q2, one=True)
+            self.push(f'rearrive{k}', q2)   # [수정 2026-12-19] 작은 이동을 서보가 무시해 덜 간 만큼 다시 밂
+            qi = q2
+        g = self.grip(GR['grip_cmd'])
+        # 근접 확인 없이 잡았으면 '완전히 닫히지 않음'(빈 그리퍼는 23)이면 잡은 것으로 봄
+        if g is None or g < (GR['grip_blind'] if self.blind else GR['grip_held']):
+            self.grip(100)
+            self.pause(0.8)
+            self.moves('empty_up', self.at(qi, [0, 0, 24]))
+            raise Stop(f'GRIP_WEAK {g} (released in place)')
+        self.e_grip, self.ang_obs = e, ang
+        self.fb('carry', 0.55)
+        # [수정 2026-12-19] 사용자: 잡은 뒤 ")" 로 앞으로 불룩하게 빠지며 벽에 닿음 → 수직으로 lift_h 까지 똑바로 들어 올린 뒤
+        # POSE_11 로("(" 쪽). 관절 보간은 높이 올릴수록 옆으로 휘어서 30 mm 마다 경유점(멈추지 않고 한 번에)
+        for h in range(30, int(GR['lift_h']) + 1, 30):
+            self.via(f'07_lift{h}', self.at(qi, [0, 0, h]), fast=M.CARRY)
+
+    def approach(self, qi):
+        """05 접시 위(잡기 높이 gdz 위)로 "(" 순서로 들어가 덜 간 관절을 밂.
+
+        [수정 2026-12-21] 사용자 OK(C0004): 밀고도 push_max 넘게 덜 갔으면(걸림) 그 자리에서 다시 맞추지 않고
+        swing_h 위로 올라갔다 다시 들어감(calib grasp.approach_retries 번). 그래도 덜 가면 24 mm 위로 빠지고
+        APPROACH_BLOCKED.
+        """
+        # [수정 2026-12-21] 사용자 OK(유격 시험): 첫 도착은 한 방향 관절을 목표 앞 uni.first_back 도(접시 테두리가 화면 안에
+        # 남는 쪽)에 세움. 마지막 자리는 근접 사진(rearrive)이 정하고, 다가갈 때는 늘 uni.dir 방향
+        qf = np.array(qi, float).copy()
+        uj, ud = self.uni_joint()
+        if uj is not None:
+            qf[uj] -= ud * float(GR['uni'].get('first_back', 0.0))
+        self.moves('05_approach', self.at(qi, [0, 0, GR['swing_h']]), self.at(qi, [0, 0, 24]), qf, one=True)
+        short = self.push('05_approach', qf)   # [수정 2026-12-19] 사용자 OK: J1 이 2.5° 덜 가 근접 확인이 빗나감(run13) → 채운 뒤 봄
+        # [수정 2026-12-21] 사용자 OK(C0004): 밀고도 push_max 넘게 덜 갔으면(걸림, 12-18 17:14·12-19 14:04·14:21·C0004
+        # 모두 J1 33~34·J6 -9.5~-11 에서 4 s 멈춤) 그 자리에서 다시 맞추지 않고 swing_h 위로 올라갔다 다시 들어감
+        for n in range(int(GR.get('approach_retries', 1))):
+            if np.max(np.abs(short)) <= GR['push_max']:
+                break
+            self.log(step='approach_blocked', n=n, short=short)
+            self.moves(f'05_retry{n}', self.at(qi, [0, 0, GR['swing_h']]), self.at(qi, [0, 0, 24]), qf, one=True)
+            short = self.push(f'05_retry{n}', qf)
+        if np.max(np.abs(short)) > GR['push_max']:
+            self.moves('abort_up', self.at(qi, [0, 0, 24]))
+            raise Stop(f'APPROACH_BLOCKED short={np.round(short, 1).tolist()}')
+
+    def check_held(self, why='PLATE_LOST_AFTER_LIFT'):
+        """들고 가는 중 그리퍼 값으로 접시가 손에 있는지 확인."""
+        g = self.grip_value()
+        if g is None or g < (min(GR['carry_held'], GR['grip_blind']) if self.blind else GR['carry_held']):
+            raise Stop(f'{why} grip={g}')
+
+    def place_by_camera(self):
+        """10~13 자세 16 대신: 찾아 둔 홈에 맞춰 내려놓고 열기 → 위로 → 결과 사진."""
+        pl, e, ang = self.pl, self.e_grip, self.ang_obs
+        # 이번 잡기 기준으로 놓을 자세 고침: 손안 위치(근접 e - q2 의 e), 접시 각도, 이번 배경 맞춤
+        dxy_r = pl['acc'] + self.groove_dxy(pl['g0'], pl['d_g'])[0]
+        dxy2 = dxy_r + PLACE_OFF + RZ90[:2, :2] @ (np.asarray(e, float) - E_Q2)
+        dyaw2 = pl['g0']['ang'] - (ang + self.cam_rot()) + PLACE_YAW_OFF
+        self.log(step='place_adjust', e_grip=e, ang_obs=round(ang, 2), dxy=dxy2, dyaw=round(float(dyaw2), 2))
+        if np.linalg.norm(dxy2) > TR['max_mm'] or abs(dyaw2) > TR['max_yaw']:
+            raise Stop('PLACE_ADJUST_TOO_BIG')
+        pl.update(place_qs(dxy2, dyaw2, pl['z_rel']))
+        self.fb('place', 0.75)
+        self.moves('10_preplace', pl['pre'], one=True, fast=M.CARRY)
+        self.push('10_preplace', pl['pre'], TR['push_joints'])   # [수정 2026-12-19] 덜 간 손목을 채워 평평한 자세에서 내리기 시작
+        self.check_held('PLATE_LOST_BEFORE_PLACE')
+        # [수정 2026-12-18] 27·13 mm 경유점에서 멈추지 않고 한 번에 부드럽게 내림(사용자: 뚝뚝 끊김).
+        # 걸리는 시간은 전과 같게(약 2.8 s: fast 0.55 → 보통 이동의 1/0.55 배)
+        self.moves('11_place', *pl['down'], pl['place'], one=True, fast=0.55)
+        self.grip(100)
+        self.pause(0.8 * M.PAUSE)
+        self.via('12_up', pl['pre'])   # [수정 2026-12-19] 올라가며 멈추지 않고 관측 자세로
+        self.moves('13_po', pl['qo'], one=True)
+        self.pause(0.8 * M.PAUSE)
+        self.place_check(pl)
+
+    def home(self):
+        """14~15 초기 자세 POSE_TRAY_OBS 로 가서 그리퍼 열기."""
+        self.fb('tray_obs', 0.95)
+        self.goto_tray_obs('14_tray_obs')
+
+    def place_check(self, pl):
+        """놓은 뒤 사진: 접시 중심과 놓기 전 홈 중심의 차이(mm, 기록만)."""
+        img = self.snap('after')
+        d = self.v.detect_plate(img, open_left=False)
+        if d:
+            x0, y0, x1, y1 = d['box']
+            cpl = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+            err = RZ90[:2, :2] @ (-np.linalg.solve(pl['J'], cpl - pl['c_g']))
+            dist, ang = float(np.linalg.norm(err)), float(d['angle_deg'])
+            # [수정 2026-12-19] 사용자 결정(통합): 합격 = 접시 검출 + 중심 차이 place_ok_mm 안(각도는 기록만).
+            # 결과는 초기 자세로 돌아간 뒤 run 이 돌려줌(합격만 'OK')
+            self.place_fail = (None if dist <= TR['place_ok_mm'] else f'PLACE_CHECK_FAIL dist={dist:.1f} ang={ang:.1f}')
+            self.log(step='place_check', plate_c=cpl, plate_minus_groove_mm=err, dist=round(dist, 2),
+                     angle=round(ang, 2), ok=self.place_fail is None)
+        else:
+            self.place_fail = 'PLACE_CHECK_NO_PLATE'
+            self.log(step='place_check', plate=None, ok=False)
+
+
+def _json(o):
+    if isinstance(o, np.ndarray):
+        return np.round(o, 3).tolist()
+    if isinstance(o, np.generic):
+        return o.item()
+    return str(o)
+
+
+def _start(runner, canceled, name):
+    """준비 확인과 서보 켜기(aab4_wok.play 와 같음)."""
+    if canceled():
+        return 'CANCELED'
+    why = joint_motion.check_ready(runner)
+    if why:
+        return why
+    with runner.lock:
+        if canceled():
+            return 'CANCELED'
+        runner.record_stage('focus', sdk=runner.b.focus_all_servos(), motion=name)
+    return ''
+
+
+def run(runner, canceled, feedback, steps) -> str:
+    """MOTION_TRANSFER_PLATE 실행 틀: 시작 확인 → steps(Transfer) → 'OK' 또는 멈춘 이유.
+
+    Args:
+        runner: cook_arm_driver.JobRunner.
+        canceled: 멈춰야 하면 True 를 돌려주는 함수.
+        feedback: (단계 이름, 진행률) 을 받는 함수.
+        steps: Transfer 를 robot 으로 받아 단계를 차례로 부르는 함수(aa1f_motions.transfer_plate).
+
+    Returns:
+        'OK' 또는 멈춘 이유. 시작은 초기 자세 POSE_TRAY_OBS 에서만(ENTRY_TOL 도 안).
+    """
+    if not arm_vision.available():
+        return 'AA1F_VISION_UNAVAILABLE: OpenCV(cv2) 없음'
+    why = _start(runner, canceled, 'transfer_plate')
+    if why:
+        return why
+    q = runner.read_angles()
+    if q is None:
+        return 'ARM_OFFLINE'
+    off = max(abs(a - b) for a, b in zip(q, M.POSE_TRAY_OBS))
+    if off > M.ENTRY_TOL:
+        return f'ENTRY_MISMATCH {off:.1f}deg: 먼저 MOTION_TRAY_OBS'
+    job = Transfer(runner, canceled, feedback, arm_vision)
+    try:
+        steps(job)
+        job.flush()
+        job.log(step='done', total_s=round(time.monotonic() - job.t0, 1), place_fail=job.place_fail)
+        return job.place_fail or 'OK'   # 마스터는 'OK' 만 성공으로 봄
+    except Stop as s:
+        job.log(step='stop', why=str(s))
+        return str(s)
+    finally:
+        job.close()
+
+
+def play_tray_obs(runner, canceled, feedback, speed=None) -> str:
+    """MOTION_TRAY_OBS: 지금 자세에서 초기(기본) 자세 TRAY_OBS 로 가서 그리퍼를 엶(카메라 안 씀)."""
+    why = _start(runner, canceled, 'tray_obs')
+    if why:
+        return why
+    job = Transfer(runner, canceled, feedback)
+    try:
+        feedback('tray_obs', 0.0)
+        job.goto_tray_obs()
+        feedback('tray_obs', 1.0)
+        return 'OK'
+    except Stop as s:
+        job.log(step='stop', why=str(s))
+        return str(s)
+    finally:
+        job.close()
+
+
+def play_rest(runner, canceled, feedback, speed=None) -> str:
+    """[수정 2026-12-21] MOTION_REST: 지금 자세에서 0 자세(POSE_REST)로 가서 그리퍼를 엶(카메라 안 씀)."""
+    why = _start(runner, canceled, 'rest')
+    if why:
+        return why
+    job = Transfer(runner, canceled, feedback)
+    try:
+        feedback('rest', 0.0)
+        job.rest()
+        feedback('rest', 1.0)
+        return 'OK'
+    except Stop as s:
+        job.log(step='stop', why=str(s))
+        return str(s)
+    finally:
+        job.close()

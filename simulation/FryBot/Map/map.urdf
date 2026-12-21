@@ -1,0 +1,2523 @@
+<robot name="frybot">
+  <link name="world" />
+  <joint name="fix_part_000000" type="fixed">
+    <parent link="world" />
+    <child link="part_000000" />
+  </joint>
+  <link name="part_000000">
+    <visual name="part_000000">
+      <geometry>
+        <mesh filename="meshes/000000.stl" />
+      </geometry>
+      <material name="part_000000">
+        <color rgba="0.0 0.0 0.0 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_007DFF" type="fixed">
+    <parent link="world" />
+    <child link="part_007DFF" />
+  </joint>
+  <link name="part_007DFF">
+    <visual name="part_007DFF">
+      <geometry>
+        <mesh filename="meshes/007DFF.stl" />
+      </geometry>
+      <material name="part_007DFF">
+        <color rgba="0.0 0.49019607843137253 1.0 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_00AD42" type="fixed">
+    <parent link="world" />
+    <child link="part_00AD42" />
+  </joint>
+  <link name="part_00AD42">
+    <visual name="part_00AD42">
+      <geometry>
+        <mesh filename="meshes/00AD42.stl" />
+      </geometry>
+      <material name="part_00AD42">
+        <color rgba="0.0 0.6784313725490196 0.25882352941176473 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_00FF00" type="fixed">
+    <parent link="world" />
+    <child link="part_00FF00" />
+  </joint>
+  <link name="part_00FF00">
+    <visual name="part_00FF00">
+      <geometry>
+        <mesh filename="meshes/00FF00.stl" />
+      </geometry>
+      <material name="part_00FF00">
+        <color rgba="0.0 1.0 0.0 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_020203" type="fixed">
+    <parent link="world" />
+    <child link="part_020203" />
+  </joint>
+  <link name="part_020203">
+    <visual name="part_020203">
+      <geometry>
+        <mesh filename="meshes/020203.stl" />
+      </geometry>
+      <material name="part_020203">
+        <color rgba="0.00784313725490196 0.00784313725490196 0.011764705882352941 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_171717" type="fixed">
+    <parent link="world" />
+    <child link="part_171717" />
+  </joint>
+  <link name="part_171717">
+    <visual name="part_171717">
+      <geometry>
+        <mesh filename="meshes/171717.stl" />
+      </geometry>
+      <material name="part_171717">
+        <color rgba="0.09019607843137255 0.09019607843137255 0.09019607843137255 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_195923" type="fixed">
+    <parent link="world" />
+    <child link="part_195923" />
+  </joint>
+  <link name="part_195923">
+    <visual name="part_195923">
+      <geometry>
+        <mesh filename="meshes/195923.stl" />
+      </geometry>
+      <material name="part_195923">
+        <color rgba="0.09803921568627451 0.34901960784313724 0.13725490196078433 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_1F1C1B" type="fixed">
+    <parent link="world" />
+    <child link="part_1F1C1B" />
+  </joint>
+  <link name="part_1F1C1B">
+    <visual name="part_1F1C1B">
+      <geometry>
+        <mesh filename="meshes/1F1C1B.stl" />
+      </geometry>
+      <material name="part_1F1C1B">
+        <color rgba="0.12156862745098039 0.10980392156862745 0.10588235294117647 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_303B45" type="fixed">
+    <parent link="world" />
+    <child link="part_303B45" />
+  </joint>
+  <link name="part_303B45">
+    <visual name="part_303B45">
+      <geometry>
+        <mesh filename="meshes/303B45.stl" />
+      </geometry>
+      <material name="part_303B45">
+        <color rgba="0.18823529411764706 0.23137254901960785 0.27058823529411763 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_333333" type="fixed">
+    <parent link="world" />
+    <child link="part_333333" />
+  </joint>
+  <link name="part_333333">
+    <visual name="part_333333">
+      <geometry>
+        <mesh filename="meshes/333333.stl" />
+      </geometry>
+      <material name="part_333333">
+        <color rgba="0.2 0.2 0.2 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_338CF2" type="fixed">
+    <parent link="world" />
+    <child link="part_338CF2" />
+  </joint>
+  <link name="part_338CF2">
+    <visual name="part_338CF2">
+      <geometry>
+        <mesh filename="meshes/338CF2.stl" />
+      </geometry>
+      <material name="part_338CF2">
+        <color rgba="0.2 0.5490196078431373 0.9490196078431372 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_342929" type="fixed">
+    <parent link="world" />
+    <child link="part_342929" />
+  </joint>
+  <link name="part_342929">
+    <visual name="part_342929">
+      <geometry>
+        <mesh filename="meshes/342929.stl" />
+      </geometry>
+      <material name="part_342929">
+        <color rgba="0.20392156862745098 0.1607843137254902 0.1607843137254902 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_39393C" type="fixed">
+    <parent link="world" />
+    <child link="part_39393C" />
+  </joint>
+  <link name="part_39393C">
+    <visual name="part_39393C">
+      <geometry>
+        <mesh filename="meshes/39393C.stl" />
+      </geometry>
+      <material name="part_39393C">
+        <color rgba="0.2235294117647059 0.2235294117647059 0.23529411764705882 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_3B3B3C" type="fixed">
+    <parent link="world" />
+    <child link="part_3B3B3C" />
+  </joint>
+  <link name="part_3B3B3C">
+    <visual name="part_3B3B3C">
+      <geometry>
+        <mesh filename="meshes/3B3B3C.stl" />
+      </geometry>
+      <material name="part_3B3B3C">
+        <color rgba="0.23137254901960785 0.23137254901960785 0.23529411764705882 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_3E3020" type="fixed">
+    <parent link="world" />
+    <child link="part_3E3020" />
+  </joint>
+  <link name="part_3E3020">
+    <visual name="part_3E3020">
+      <geometry>
+        <mesh filename="meshes/3E3020.stl" />
+      </geometry>
+      <material name="part_3E3020">
+        <color rgba="0.24313725490196078 0.18823529411764706 0.12549019607843137 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_402917" type="fixed">
+    <parent link="world" />
+    <child link="part_402917" />
+  </joint>
+  <link name="part_402917">
+    <visual name="part_402917">
+      <geometry>
+        <mesh filename="meshes/402917.stl" />
+      </geometry>
+      <material name="part_402917">
+        <color rgba="0.25098039215686274 0.1607843137254902 0.09019607843137255 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_404045" type="fixed">
+    <parent link="world" />
+    <child link="part_404045" />
+  </joint>
+  <link name="part_404045">
+    <visual name="part_404045">
+      <geometry>
+        <mesh filename="meshes/404045.stl" />
+      </geometry>
+      <material name="part_404045">
+        <color rgba="0.25098039215686274 0.25098039215686274 0.27058823529411763 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_412E1C" type="fixed">
+    <parent link="world" />
+    <child link="part_412E1C" />
+  </joint>
+  <link name="part_412E1C">
+    <visual name="part_412E1C">
+      <geometry>
+        <mesh filename="meshes/412E1C.stl" />
+      </geometry>
+      <material name="part_412E1C">
+        <color rgba="0.2549019607843137 0.1803921568627451 0.10980392156862745 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_42474D" type="fixed">
+    <parent link="world" />
+    <child link="part_42474D" />
+  </joint>
+  <link name="part_42474D">
+    <visual name="part_42474D">
+      <geometry>
+        <mesh filename="meshes/42474D.stl" />
+      </geometry>
+      <material name="part_42474D">
+        <color rgba="0.25882352941176473 0.2784313725490196 0.30196078431372547 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_433B34" type="fixed">
+    <parent link="world" />
+    <child link="part_433B34" />
+  </joint>
+  <link name="part_433B34">
+    <visual name="part_433B34">
+      <geometry>
+        <mesh filename="meshes/433B34.stl" />
+      </geometry>
+      <material name="part_433B34">
+        <color rgba="0.2627450980392157 0.23137254901960785 0.20392156862745098 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_441D0C" type="fixed">
+    <parent link="world" />
+    <child link="part_441D0C" />
+  </joint>
+  <link name="part_441D0C">
+    <visual name="part_441D0C">
+      <geometry>
+        <mesh filename="meshes/441D0C.stl" />
+      </geometry>
+      <material name="part_441D0C">
+        <color rgba="0.26666666666666666 0.11372549019607843 0.047058823529411764 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_463C3B" type="fixed">
+    <parent link="world" />
+    <child link="part_463C3B" />
+  </joint>
+  <link name="part_463C3B">
+    <visual name="part_463C3B">
+      <geometry>
+        <mesh filename="meshes/463C3B.stl" />
+      </geometry>
+      <material name="part_463C3B">
+        <color rgba="0.27450980392156865 0.23529411764705882 0.23137254901960785 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_478B28" type="fixed">
+    <parent link="world" />
+    <child link="part_478B28" />
+  </joint>
+  <link name="part_478B28">
+    <visual name="part_478B28">
+      <geometry>
+        <mesh filename="meshes/478B28.stl" />
+      </geometry>
+      <material name="part_478B28">
+        <color rgba="0.2784313725490196 0.5450980392156862 0.1568627450980392 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_4C4C4C" type="fixed">
+    <parent link="world" />
+    <child link="part_4C4C4C" />
+  </joint>
+  <link name="part_4C4C4C">
+    <visual name="part_4C4C4C">
+      <geometry>
+        <mesh filename="meshes/4C4C4C.stl" />
+      </geometry>
+      <material name="part_4C4C4C">
+        <color rgba="0.2980392156862745 0.2980392156862745 0.2980392156862745 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_4C73A6" type="fixed">
+    <parent link="world" />
+    <child link="part_4C73A6" />
+  </joint>
+  <link name="part_4C73A6">
+    <visual name="part_4C73A6">
+      <geometry>
+        <mesh filename="meshes/4C73A6.stl" />
+      </geometry>
+      <material name="part_4C73A6">
+        <color rgba="0.2980392156862745 0.45098039215686275 0.6509803921568628 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_4D4D4D" type="fixed">
+    <parent link="world" />
+    <child link="part_4D4D4D" />
+  </joint>
+  <link name="part_4D4D4D">
+    <visual name="part_4D4D4D">
+      <geometry>
+        <mesh filename="meshes/4D4D4D.stl" />
+      </geometry>
+      <material name="part_4D4D4D">
+        <color rgba="0.30196078431372547 0.30196078431372547 0.30196078431372547 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_4F3217" type="fixed">
+    <parent link="world" />
+    <child link="part_4F3217" />
+  </joint>
+  <link name="part_4F3217">
+    <visual name="part_4F3217">
+      <geometry>
+        <mesh filename="meshes/4F3217.stl" />
+      </geometry>
+      <material name="part_4F3217">
+        <color rgba="0.30980392156862746 0.19607843137254902 0.09019607843137255 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_501407" type="fixed">
+    <parent link="world" />
+    <child link="part_501407" />
+  </joint>
+  <link name="part_501407">
+    <visual name="part_501407">
+      <geometry>
+        <mesh filename="meshes/501407.stl" />
+      </geometry>
+      <material name="part_501407">
+        <color rgba="0.3137254901960784 0.0784313725490196 0.027450980392156862 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_515258" type="fixed">
+    <parent link="world" />
+    <child link="part_515258" />
+  </joint>
+  <link name="part_515258">
+    <visual name="part_515258">
+      <geometry>
+        <mesh filename="meshes/515258.stl" />
+      </geometry>
+      <material name="part_515258">
+        <color rgba="0.3176470588235294 0.3215686274509804 0.34509803921568627 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_524A3B" type="fixed">
+    <parent link="world" />
+    <child link="part_524A3B" />
+  </joint>
+  <link name="part_524A3B">
+    <visual name="part_524A3B">
+      <geometry>
+        <mesh filename="meshes/524A3B.stl" />
+      </geometry>
+      <material name="part_524A3B">
+        <color rgba="0.3215686274509804 0.2901960784313726 0.23137254901960785 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_535147" type="fixed">
+    <parent link="world" />
+    <child link="part_535147" />
+  </joint>
+  <link name="part_535147">
+    <visual name="part_535147">
+      <geometry>
+        <mesh filename="meshes/535147.stl" />
+      </geometry>
+      <material name="part_535147">
+        <color rgba="0.3254901960784314 0.3176470588235294 0.2784313725490196 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_5386BF" type="fixed">
+    <parent link="world" />
+    <child link="part_5386BF" />
+  </joint>
+  <link name="part_5386BF">
+    <visual name="part_5386BF">
+      <geometry>
+        <mesh filename="meshes/5386BF.stl" />
+      </geometry>
+      <material name="part_5386BF">
+        <color rgba="0.3254901960784314 0.5254901960784314 0.7490196078431373 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_54534E" type="fixed">
+    <parent link="world" />
+    <child link="part_54534E" />
+  </joint>
+  <link name="part_54534E">
+    <visual name="part_54534E">
+      <geometry>
+        <mesh filename="meshes/54534E.stl" />
+      </geometry>
+      <material name="part_54534E">
+        <color rgba="0.32941176470588235 0.3254901960784314 0.3058823529411765 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_54584F" type="fixed">
+    <parent link="world" />
+    <child link="part_54584F" />
+  </joint>
+  <link name="part_54584F">
+    <visual name="part_54584F">
+      <geometry>
+        <mesh filename="meshes/54584F.stl" />
+      </geometry>
+      <material name="part_54584F">
+        <color rgba="0.32941176470588235 0.34509803921568627 0.30980392156862746 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_555758" type="fixed">
+    <parent link="world" />
+    <child link="part_555758" />
+  </joint>
+  <link name="part_555758">
+    <visual name="part_555758">
+      <geometry>
+        <mesh filename="meshes/555758.stl" />
+      </geometry>
+      <material name="part_555758">
+        <color rgba="0.3333333333333333 0.3411764705882353 0.34509803921568627 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_564B44" type="fixed">
+    <parent link="world" />
+    <child link="part_564B44" />
+  </joint>
+  <link name="part_564B44">
+    <visual name="part_564B44">
+      <geometry>
+        <mesh filename="meshes/564B44.stl" />
+      </geometry>
+      <material name="part_564B44">
+        <color rgba="0.33725490196078434 0.29411764705882354 0.26666666666666666 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_565758" type="fixed">
+    <parent link="world" />
+    <child link="part_565758" />
+  </joint>
+  <link name="part_565758">
+    <visual name="part_565758">
+      <geometry>
+        <mesh filename="meshes/565758.stl" />
+      </geometry>
+      <material name="part_565758">
+        <color rgba="0.33725490196078434 0.3411764705882353 0.34509803921568627 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_573417" type="fixed">
+    <parent link="world" />
+    <child link="part_573417" />
+  </joint>
+  <link name="part_573417">
+    <visual name="part_573417">
+      <geometry>
+        <mesh filename="meshes/573417.stl" />
+      </geometry>
+      <material name="part_573417">
+        <color rgba="0.3411764705882353 0.20392156862745098 0.09019607843137255 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_58422F" type="fixed">
+    <parent link="world" />
+    <child link="part_58422F" />
+  </joint>
+  <link name="part_58422F">
+    <visual name="part_58422F">
+      <geometry>
+        <mesh filename="meshes/58422F.stl" />
+      </geometry>
+      <material name="part_58422F">
+        <color rgba="0.34509803921568627 0.25882352941176473 0.1843137254901961 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_585652" type="fixed">
+    <parent link="world" />
+    <child link="part_585652" />
+  </joint>
+  <link name="part_585652">
+    <visual name="part_585652">
+      <geometry>
+        <mesh filename="meshes/585652.stl" />
+      </geometry>
+      <material name="part_585652">
+        <color rgba="0.34509803921568627 0.33725490196078434 0.3215686274509804 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_59402E" type="fixed">
+    <parent link="world" />
+    <child link="part_59402E" />
+  </joint>
+  <link name="part_59402E">
+    <visual name="part_59402E">
+      <geometry>
+        <mesh filename="meshes/59402E.stl" />
+      </geometry>
+      <material name="part_59402E">
+        <color rgba="0.34901960784313724 0.25098039215686274 0.1803921568627451 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_5B1204" type="fixed">
+    <parent link="world" />
+    <child link="part_5B1204" />
+  </joint>
+  <link name="part_5B1204">
+    <visual name="part_5B1204">
+      <geometry>
+        <mesh filename="meshes/5B1204.stl" />
+      </geometry>
+      <material name="part_5B1204">
+        <color rgba="0.3568627450980392 0.07058823529411765 0.01568627450980392 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_5B3D23" type="fixed">
+    <parent link="world" />
+    <child link="part_5B3D23" />
+  </joint>
+  <link name="part_5B3D23">
+    <visual name="part_5B3D23">
+      <geometry>
+        <mesh filename="meshes/5B3D23.stl" />
+      </geometry>
+      <material name="part_5B3D23">
+        <color rgba="0.3568627450980392 0.23921568627450981 0.13725490196078433 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_5B493E" type="fixed">
+    <parent link="world" />
+    <child link="part_5B493E" />
+  </joint>
+  <link name="part_5B493E">
+    <visual name="part_5B493E">
+      <geometry>
+        <mesh filename="meshes/5B493E.stl" />
+      </geometry>
+      <material name="part_5B493E">
+        <color rgba="0.3568627450980392 0.28627450980392155 0.24313725490196078 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_5B553B" type="fixed">
+    <parent link="world" />
+    <child link="part_5B553B" />
+  </joint>
+  <link name="part_5B553B">
+    <visual name="part_5B553B">
+      <geometry>
+        <mesh filename="meshes/5B553B.stl" />
+      </geometry>
+      <material name="part_5B553B">
+        <color rgba="0.3568627450980392 0.3333333333333333 0.23137254901960785 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_5C5E63" type="fixed">
+    <parent link="world" />
+    <child link="part_5C5E63" />
+  </joint>
+  <link name="part_5C5E63">
+    <visual name="part_5C5E63">
+      <geometry>
+        <mesh filename="meshes/5C5E63.stl" />
+      </geometry>
+      <material name="part_5C5E63">
+        <color rgba="0.3607843137254902 0.3686274509803922 0.38823529411764707 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_5D1107" type="fixed">
+    <parent link="world" />
+    <child link="part_5D1107" />
+  </joint>
+  <link name="part_5D1107">
+    <visual name="part_5D1107">
+      <geometry>
+        <mesh filename="meshes/5D1107.stl" />
+      </geometry>
+      <material name="part_5D1107">
+        <color rgba="0.36470588235294116 0.06666666666666667 0.027450980392156862 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_5D3D29" type="fixed">
+    <parent link="world" />
+    <child link="part_5D3D29" />
+  </joint>
+  <link name="part_5D3D29">
+    <visual name="part_5D3D29">
+      <geometry>
+        <mesh filename="meshes/5D3D29.stl" />
+      </geometry>
+      <material name="part_5D3D29">
+        <color rgba="0.36470588235294116 0.23921568627450981 0.1607843137254902 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_5D5138" type="fixed">
+    <parent link="world" />
+    <child link="part_5D5138" />
+  </joint>
+  <link name="part_5D5138">
+    <visual name="part_5D5138">
+      <geometry>
+        <mesh filename="meshes/5D5138.stl" />
+      </geometry>
+      <material name="part_5D5138">
+        <color rgba="0.36470588235294116 0.3176470588235294 0.2196078431372549 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_5E3620" type="fixed">
+    <parent link="world" />
+    <child link="part_5E3620" />
+  </joint>
+  <link name="part_5E3620">
+    <visual name="part_5E3620">
+      <geometry>
+        <mesh filename="meshes/5E3620.stl" />
+      </geometry>
+      <material name="part_5E3620">
+        <color rgba="0.3686274509803922 0.21176470588235294 0.12549019607843137 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_605740" type="fixed">
+    <parent link="world" />
+    <child link="part_605740" />
+  </joint>
+  <link name="part_605740">
+    <visual name="part_605740">
+      <geometry>
+        <mesh filename="meshes/605740.stl" />
+      </geometry>
+      <material name="part_605740">
+        <color rgba="0.3764705882352941 0.3411764705882353 0.25098039215686274 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_61341A" type="fixed">
+    <parent link="world" />
+    <child link="part_61341A" />
+  </joint>
+  <link name="part_61341A">
+    <visual name="part_61341A">
+      <geometry>
+        <mesh filename="meshes/61341A.stl" />
+      </geometry>
+      <material name="part_61341A">
+        <color rgba="0.3803921568627451 0.20392156862745098 0.10196078431372549 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_614D39" type="fixed">
+    <parent link="world" />
+    <child link="part_614D39" />
+  </joint>
+  <link name="part_614D39">
+    <visual name="part_614D39">
+      <geometry>
+        <mesh filename="meshes/614D39.stl" />
+      </geometry>
+      <material name="part_614D39">
+        <color rgba="0.3803921568627451 0.30196078431372547 0.2235294117647059 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_624C30" type="fixed">
+    <parent link="world" />
+    <child link="part_624C30" />
+  </joint>
+  <link name="part_624C30">
+    <visual name="part_624C30">
+      <geometry>
+        <mesh filename="meshes/624C30.stl" />
+      </geometry>
+      <material name="part_624C30">
+        <color rgba="0.3843137254901961 0.2980392156862745 0.18823529411764706 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_624E3C" type="fixed">
+    <parent link="world" />
+    <child link="part_624E3C" />
+  </joint>
+  <link name="part_624E3C">
+    <visual name="part_624E3C">
+      <geometry>
+        <mesh filename="meshes/624E3C.stl" />
+      </geometry>
+      <material name="part_624E3C">
+        <color rgba="0.3843137254901961 0.3058823529411765 0.23529411764705882 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_625442" type="fixed">
+    <parent link="world" />
+    <child link="part_625442" />
+  </joint>
+  <link name="part_625442">
+    <visual name="part_625442">
+      <geometry>
+        <mesh filename="meshes/625442.stl" />
+      </geometry>
+      <material name="part_625442">
+        <color rgba="0.3843137254901961 0.32941176470588235 0.25882352941176473 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_625449" type="fixed">
+    <parent link="world" />
+    <child link="part_625449" />
+  </joint>
+  <link name="part_625449">
+    <visual name="part_625449">
+      <geometry>
+        <mesh filename="meshes/625449.stl" />
+      </geometry>
+      <material name="part_625449">
+        <color rgba="0.3843137254901961 0.32941176470588235 0.28627450980392155 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_62553D" type="fixed">
+    <parent link="world" />
+    <child link="part_62553D" />
+  </joint>
+  <link name="part_62553D">
+    <visual name="part_62553D">
+      <geometry>
+        <mesh filename="meshes/62553D.stl" />
+      </geometry>
+      <material name="part_62553D">
+        <color rgba="0.3843137254901961 0.3333333333333333 0.23921568627450981 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_625A4E" type="fixed">
+    <parent link="world" />
+    <child link="part_625A4E" />
+  </joint>
+  <link name="part_625A4E">
+    <visual name="part_625A4E">
+      <geometry>
+        <mesh filename="meshes/625A4E.stl" />
+      </geometry>
+      <material name="part_625A4E">
+        <color rgba="0.3843137254901961 0.35294117647058826 0.3058823529411765 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_637A8F" type="fixed">
+    <parent link="world" />
+    <child link="part_637A8F" />
+  </joint>
+  <link name="part_637A8F">
+    <visual name="part_637A8F">
+      <geometry>
+        <mesh filename="meshes/637A8F.stl" />
+      </geometry>
+      <material name="part_637A8F">
+        <color rgba="0.38823529411764707 0.47843137254901963 0.5607843137254902 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_64402E" type="fixed">
+    <parent link="world" />
+    <child link="part_64402E" />
+  </joint>
+  <link name="part_64402E">
+    <visual name="part_64402E">
+      <geometry>
+        <mesh filename="meshes/64402E.stl" />
+      </geometry>
+      <material name="part_64402E">
+        <color rgba="0.39215686274509803 0.25098039215686274 0.1803921568627451 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_64422B" type="fixed">
+    <parent link="world" />
+    <child link="part_64422B" />
+  </joint>
+  <link name="part_64422B">
+    <visual name="part_64422B">
+      <geometry>
+        <mesh filename="meshes/64422B.stl" />
+      </geometry>
+      <material name="part_64422B">
+        <color rgba="0.39215686274509803 0.25882352941176473 0.16862745098039217 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_644938" type="fixed">
+    <parent link="world" />
+    <child link="part_644938" />
+  </joint>
+  <link name="part_644938">
+    <visual name="part_644938">
+      <geometry>
+        <mesh filename="meshes/644938.stl" />
+      </geometry>
+      <material name="part_644938">
+        <color rgba="0.39215686274509803 0.28627450980392155 0.2196078431372549 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_645740" type="fixed">
+    <parent link="world" />
+    <child link="part_645740" />
+  </joint>
+  <link name="part_645740">
+    <visual name="part_645740">
+      <geometry>
+        <mesh filename="meshes/645740.stl" />
+      </geometry>
+      <material name="part_645740">
+        <color rgba="0.39215686274509803 0.3411764705882353 0.25098039215686274 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_65483E" type="fixed">
+    <parent link="world" />
+    <child link="part_65483E" />
+  </joint>
+  <link name="part_65483E">
+    <visual name="part_65483E">
+      <geometry>
+        <mesh filename="meshes/65483E.stl" />
+      </geometry>
+      <material name="part_65483E">
+        <color rgba="0.396078431372549 0.2823529411764706 0.24313725490196078 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_655038" type="fixed">
+    <parent link="world" />
+    <child link="part_655038" />
+  </joint>
+  <link name="part_655038">
+    <visual name="part_655038">
+      <geometry>
+        <mesh filename="meshes/655038.stl" />
+      </geometry>
+      <material name="part_655038">
+        <color rgba="0.396078431372549 0.3137254901960784 0.2196078431372549 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_65523A" type="fixed">
+    <parent link="world" />
+    <child link="part_65523A" />
+  </joint>
+  <link name="part_65523A">
+    <visual name="part_65523A">
+      <geometry>
+        <mesh filename="meshes/65523A.stl" />
+      </geometry>
+      <material name="part_65523A">
+        <color rgba="0.396078431372549 0.3215686274509804 0.22745098039215686 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_656062" type="fixed">
+    <parent link="world" />
+    <child link="part_656062" />
+  </joint>
+  <link name="part_656062">
+    <visual name="part_656062">
+      <geometry>
+        <mesh filename="meshes/656062.stl" />
+      </geometry>
+      <material name="part_656062">
+        <color rgba="0.396078431372549 0.3764705882352941 0.3843137254901961 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_666666" type="fixed">
+    <parent link="world" />
+    <child link="part_666666" />
+  </joint>
+  <link name="part_666666">
+    <visual name="part_666666">
+      <geometry>
+        <mesh filename="meshes/666666.stl" />
+      </geometry>
+      <material name="part_666666">
+        <color rgba="0.4 0.4 0.4 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_673B1C" type="fixed">
+    <parent link="world" />
+    <child link="part_673B1C" />
+  </joint>
+  <link name="part_673B1C">
+    <visual name="part_673B1C">
+      <geometry>
+        <mesh filename="meshes/673B1C.stl" />
+      </geometry>
+      <material name="part_673B1C">
+        <color rgba="0.403921568627451 0.23137254901960785 0.10980392156862745 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_67563E" type="fixed">
+    <parent link="world" />
+    <child link="part_67563E" />
+  </joint>
+  <link name="part_67563E">
+    <visual name="part_67563E">
+      <geometry>
+        <mesh filename="meshes/67563E.stl" />
+      </geometry>
+      <material name="part_67563E">
+        <color rgba="0.403921568627451 0.33725490196078434 0.24313725490196078 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_675A4B" type="fixed">
+    <parent link="world" />
+    <child link="part_675A4B" />
+  </joint>
+  <link name="part_675A4B">
+    <visual name="part_675A4B">
+      <geometry>
+        <mesh filename="meshes/675A4B.stl" />
+      </geometry>
+      <material name="part_675A4B">
+        <color rgba="0.403921568627451 0.35294117647058826 0.29411764705882354 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_68482E" type="fixed">
+    <parent link="world" />
+    <child link="part_68482E" />
+  </joint>
+  <link name="part_68482E">
+    <visual name="part_68482E">
+      <geometry>
+        <mesh filename="meshes/68482E.stl" />
+      </geometry>
+      <material name="part_68482E">
+        <color rgba="0.40784313725490196 0.2823529411764706 0.1803921568627451 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_684A25" type="fixed">
+    <parent link="world" />
+    <child link="part_684A25" />
+  </joint>
+  <link name="part_684A25">
+    <visual name="part_684A25">
+      <geometry>
+        <mesh filename="meshes/684A25.stl" />
+      </geometry>
+      <material name="part_684A25">
+        <color rgba="0.40784313725490196 0.2901960784313726 0.1450980392156863 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_68543E" type="fixed">
+    <parent link="world" />
+    <child link="part_68543E" />
+  </joint>
+  <link name="part_68543E">
+    <visual name="part_68543E">
+      <geometry>
+        <mesh filename="meshes/68543E.stl" />
+      </geometry>
+      <material name="part_68543E">
+        <color rgba="0.40784313725490196 0.32941176470588235 0.24313725490196078 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_685441" type="fixed">
+    <parent link="world" />
+    <child link="part_685441" />
+  </joint>
+  <link name="part_685441">
+    <visual name="part_685441">
+      <geometry>
+        <mesh filename="meshes/685441.stl" />
+      </geometry>
+      <material name="part_685441">
+        <color rgba="0.40784313725490196 0.32941176470588235 0.2549019607843137 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_68676C" type="fixed">
+    <parent link="world" />
+    <child link="part_68676C" />
+  </joint>
+  <link name="part_68676C">
+    <visual name="part_68676C">
+      <geometry>
+        <mesh filename="meshes/68676C.stl" />
+      </geometry>
+      <material name="part_68676C">
+        <color rgba="0.40784313725490196 0.403921568627451 0.4235294117647059 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_69372D" type="fixed">
+    <parent link="world" />
+    <child link="part_69372D" />
+  </joint>
+  <link name="part_69372D">
+    <visual name="part_69372D">
+      <geometry>
+        <mesh filename="meshes/69372D.stl" />
+      </geometry>
+      <material name="part_69372D">
+        <color rgba="0.4117647058823529 0.21568627450980393 0.17647058823529413 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_69573C" type="fixed">
+    <parent link="world" />
+    <child link="part_69573C" />
+  </joint>
+  <link name="part_69573C">
+    <visual name="part_69573C">
+      <geometry>
+        <mesh filename="meshes/69573C.stl" />
+      </geometry>
+      <material name="part_69573C">
+        <color rgba="0.4117647058823529 0.3411764705882353 0.23529411764705882 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_695743" type="fixed">
+    <parent link="world" />
+    <child link="part_695743" />
+  </joint>
+  <link name="part_695743">
+    <visual name="part_695743">
+      <geometry>
+        <mesh filename="meshes/695743.stl" />
+      </geometry>
+      <material name="part_695743">
+        <color rgba="0.4117647058823529 0.3411764705882353 0.2627450980392157 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_695B44" type="fixed">
+    <parent link="world" />
+    <child link="part_695B44" />
+  </joint>
+  <link name="part_695B44">
+    <visual name="part_695B44">
+      <geometry>
+        <mesh filename="meshes/695B44.stl" />
+      </geometry>
+      <material name="part_695B44">
+        <color rgba="0.4117647058823529 0.3568627450980392 0.26666666666666666 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_69643D" type="fixed">
+    <parent link="world" />
+    <child link="part_69643D" />
+  </joint>
+  <link name="part_69643D">
+    <visual name="part_69643D">
+      <geometry>
+        <mesh filename="meshes/69643D.stl" />
+      </geometry>
+      <material name="part_69643D">
+        <color rgba="0.4117647058823529 0.39215686274509803 0.23921568627450981 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_6A482B" type="fixed">
+    <parent link="world" />
+    <child link="part_6A482B" />
+  </joint>
+  <link name="part_6A482B">
+    <visual name="part_6A482B">
+      <geometry>
+        <mesh filename="meshes/6A482B.stl" />
+      </geometry>
+      <material name="part_6A482B">
+        <color rgba="0.41568627450980394 0.2823529411764706 0.16862745098039217 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_6A6A6A" type="fixed">
+    <parent link="world" />
+    <child link="part_6A6A6A" />
+  </joint>
+  <link name="part_6A6A6A">
+    <visual name="part_6A6A6A">
+      <geometry>
+        <mesh filename="meshes/6A6A6A.stl" />
+      </geometry>
+      <material name="part_6A6A6A">
+        <color rgba="0.41568627450980394 0.41568627450980394 0.41568627450980394 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_6B5B44" type="fixed">
+    <parent link="world" />
+    <child link="part_6B5B44" />
+  </joint>
+  <link name="part_6B5B44">
+    <visual name="part_6B5B44">
+      <geometry>
+        <mesh filename="meshes/6B5B44.stl" />
+      </geometry>
+      <material name="part_6B5B44">
+        <color rgba="0.4196078431372549 0.3568627450980392 0.26666666666666666 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_6B5D50" type="fixed">
+    <parent link="world" />
+    <child link="part_6B5D50" />
+  </joint>
+  <link name="part_6B5D50">
+    <visual name="part_6B5D50">
+      <geometry>
+        <mesh filename="meshes/6B5D50.stl" />
+      </geometry>
+      <material name="part_6B5D50">
+        <color rgba="0.4196078431372549 0.36470588235294116 0.3137254901960784 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_6B707A" type="fixed">
+    <parent link="world" />
+    <child link="part_6B707A" />
+  </joint>
+  <link name="part_6B707A">
+    <visual name="part_6B707A">
+      <geometry>
+        <mesh filename="meshes/6B707A.stl" />
+      </geometry>
+      <material name="part_6B707A">
+        <color rgba="0.4196078431372549 0.4392156862745098 0.47843137254901963 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_6C4E35" type="fixed">
+    <parent link="world" />
+    <child link="part_6C4E35" />
+  </joint>
+  <link name="part_6C4E35">
+    <visual name="part_6C4E35">
+      <geometry>
+        <mesh filename="meshes/6C4E35.stl" />
+      </geometry>
+      <material name="part_6C4E35">
+        <color rgba="0.4235294117647059 0.3058823529411765 0.20784313725490197 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_6C5744" type="fixed">
+    <parent link="world" />
+    <child link="part_6C5744" />
+  </joint>
+  <link name="part_6C5744">
+    <visual name="part_6C5744">
+      <geometry>
+        <mesh filename="meshes/6C5744.stl" />
+      </geometry>
+      <material name="part_6C5744">
+        <color rgba="0.4235294117647059 0.3411764705882353 0.26666666666666666 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_6D5C4B" type="fixed">
+    <parent link="world" />
+    <child link="part_6D5C4B" />
+  </joint>
+  <link name="part_6D5C4B">
+    <visual name="part_6D5C4B">
+      <geometry>
+        <mesh filename="meshes/6D5C4B.stl" />
+      </geometry>
+      <material name="part_6D5C4B">
+        <color rgba="0.42745098039215684 0.3607843137254902 0.29411764705882354 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_6D6F79" type="fixed">
+    <parent link="world" />
+    <child link="part_6D6F79" />
+  </joint>
+  <link name="part_6D6F79">
+    <visual name="part_6D6F79">
+      <geometry>
+        <mesh filename="meshes/6D6F79.stl" />
+      </geometry>
+      <material name="part_6D6F79">
+        <color rgba="0.42745098039215684 0.43529411764705883 0.4745098039215686 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_6E7578" type="fixed">
+    <parent link="world" />
+    <child link="part_6E7578" />
+  </joint>
+  <link name="part_6E7578">
+    <visual name="part_6E7578">
+      <geometry>
+        <mesh filename="meshes/6E7578.stl" />
+      </geometry>
+      <material name="part_6E7578">
+        <color rgba="0.43137254901960786 0.4588235294117647 0.47058823529411764 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_6F5251" type="fixed">
+    <parent link="world" />
+    <child link="part_6F5251" />
+  </joint>
+  <link name="part_6F5251">
+    <visual name="part_6F5251">
+      <geometry>
+        <mesh filename="meshes/6F5251.stl" />
+      </geometry>
+      <material name="part_6F5251">
+        <color rgba="0.43529411764705883 0.3215686274509804 0.3176470588235294 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_6F5549" type="fixed">
+    <parent link="world" />
+    <child link="part_6F5549" />
+  </joint>
+  <link name="part_6F5549">
+    <visual name="part_6F5549">
+      <geometry>
+        <mesh filename="meshes/6F5549.stl" />
+      </geometry>
+      <material name="part_6F5549">
+        <color rgba="0.43529411764705883 0.3333333333333333 0.28627450980392155 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_6F5C43" type="fixed">
+    <parent link="world" />
+    <child link="part_6F5C43" />
+  </joint>
+  <link name="part_6F5C43">
+    <visual name="part_6F5C43">
+      <geometry>
+        <mesh filename="meshes/6F5C43.stl" />
+      </geometry>
+      <material name="part_6F5C43">
+        <color rgba="0.43529411764705883 0.3607843137254902 0.2627450980392157 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_6F6C5C" type="fixed">
+    <parent link="world" />
+    <child link="part_6F6C5C" />
+  </joint>
+  <link name="part_6F6C5C">
+    <visual name="part_6F6C5C">
+      <geometry>
+        <mesh filename="meshes/6F6C5C.stl" />
+      </geometry>
+      <material name="part_6F6C5C">
+        <color rgba="0.43529411764705883 0.4235294117647059 0.3607843137254902 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_706450" type="fixed">
+    <parent link="world" />
+    <child link="part_706450" />
+  </joint>
+  <link name="part_706450">
+    <visual name="part_706450">
+      <geometry>
+        <mesh filename="meshes/706450.stl" />
+      </geometry>
+      <material name="part_706450">
+        <color rgba="0.4392156862745098 0.39215686274509803 0.3137254901960784 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_71625C" type="fixed">
+    <parent link="world" />
+    <child link="part_71625C" />
+  </joint>
+  <link name="part_71625C">
+    <visual name="part_71625C">
+      <geometry>
+        <mesh filename="meshes/71625C.stl" />
+      </geometry>
+      <material name="part_71625C">
+        <color rgba="0.44313725490196076 0.3843137254901961 0.3607843137254902 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_71634F" type="fixed">
+    <parent link="world" />
+    <child link="part_71634F" />
+  </joint>
+  <link name="part_71634F">
+    <visual name="part_71634F">
+      <geometry>
+        <mesh filename="meshes/71634F.stl" />
+      </geometry>
+      <material name="part_71634F">
+        <color rgba="0.44313725490196076 0.38823529411764707 0.30980392156862746 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_716F74" type="fixed">
+    <parent link="world" />
+    <child link="part_716F74" />
+  </joint>
+  <link name="part_716F74">
+    <visual name="part_716F74">
+      <geometry>
+        <mesh filename="meshes/716F74.stl" />
+      </geometry>
+      <material name="part_716F74">
+        <color rgba="0.44313725490196076 0.43529411764705883 0.4549019607843137 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_725D5C" type="fixed">
+    <parent link="world" />
+    <child link="part_725D5C" />
+  </joint>
+  <link name="part_725D5C">
+    <visual name="part_725D5C">
+      <geometry>
+        <mesh filename="meshes/725D5C.stl" />
+      </geometry>
+      <material name="part_725D5C">
+        <color rgba="0.4470588235294118 0.36470588235294116 0.3607843137254902 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_732212" type="fixed">
+    <parent link="world" />
+    <child link="part_732212" />
+  </joint>
+  <link name="part_732212">
+    <visual name="part_732212">
+      <geometry>
+        <mesh filename="meshes/732212.stl" />
+      </geometry>
+      <material name="part_732212">
+        <color rgba="0.45098039215686275 0.13333333333333333 0.07058823529411765 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_73574D" type="fixed">
+    <parent link="world" />
+    <child link="part_73574D" />
+  </joint>
+  <link name="part_73574D">
+    <visual name="part_73574D">
+      <geometry>
+        <mesh filename="meshes/73574D.stl" />
+      </geometry>
+      <material name="part_73574D">
+        <color rgba="0.45098039215686275 0.3411764705882353 0.30196078431372547 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_743E1D" type="fixed">
+    <parent link="world" />
+    <child link="part_743E1D" />
+  </joint>
+  <link name="part_743E1D">
+    <visual name="part_743E1D">
+      <geometry>
+        <mesh filename="meshes/743E1D.stl" />
+      </geometry>
+      <material name="part_743E1D">
+        <color rgba="0.4549019607843137 0.24313725490196078 0.11372549019607843 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_745B50" type="fixed">
+    <parent link="world" />
+    <child link="part_745B50" />
+  </joint>
+  <link name="part_745B50">
+    <visual name="part_745B50">
+      <geometry>
+        <mesh filename="meshes/745B50.stl" />
+      </geometry>
+      <material name="part_745B50">
+        <color rgba="0.4549019607843137 0.3568627450980392 0.3137254901960784 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_74747A" type="fixed">
+    <parent link="world" />
+    <child link="part_74747A" />
+  </joint>
+  <link name="part_74747A">
+    <visual name="part_74747A">
+      <geometry>
+        <mesh filename="meshes/74747A.stl" />
+      </geometry>
+      <material name="part_74747A">
+        <color rgba="0.4549019607843137 0.4549019607843137 0.47843137254901963 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_753D1D" type="fixed">
+    <parent link="world" />
+    <child link="part_753D1D" />
+  </joint>
+  <link name="part_753D1D">
+    <visual name="part_753D1D">
+      <geometry>
+        <mesh filename="meshes/753D1D.stl" />
+      </geometry>
+      <material name="part_753D1D">
+        <color rgba="0.4588235294117647 0.23921568627450981 0.11372549019607843 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_75695C" type="fixed">
+    <parent link="world" />
+    <child link="part_75695C" />
+  </joint>
+  <link name="part_75695C">
+    <visual name="part_75695C">
+      <geometry>
+        <mesh filename="meshes/75695C.stl" />
+      </geometry>
+      <material name="part_75695C">
+        <color rgba="0.4588235294117647 0.4117647058823529 0.3607843137254902 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_766258" type="fixed">
+    <parent link="world" />
+    <child link="part_766258" />
+  </joint>
+  <link name="part_766258">
+    <visual name="part_766258">
+      <geometry>
+        <mesh filename="meshes/766258.stl" />
+      </geometry>
+      <material name="part_766258">
+        <color rgba="0.4627450980392157 0.3843137254901961 0.34509803921568627 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_776B6F" type="fixed">
+    <parent link="world" />
+    <child link="part_776B6F" />
+  </joint>
+  <link name="part_776B6F">
+    <visual name="part_776B6F">
+      <geometry>
+        <mesh filename="meshes/776B6F.stl" />
+      </geometry>
+      <material name="part_776B6F">
+        <color rgba="0.4666666666666667 0.4196078431372549 0.43529411764705883 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_777C80" type="fixed">
+    <parent link="world" />
+    <child link="part_777C80" />
+  </joint>
+  <link name="part_777C80">
+    <visual name="part_777C80">
+      <geometry>
+        <mesh filename="meshes/777C80.stl" />
+      </geometry>
+      <material name="part_777C80">
+        <color rgba="0.4666666666666667 0.48627450980392156 0.5019607843137255 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_784221" type="fixed">
+    <parent link="world" />
+    <child link="part_784221" />
+  </joint>
+  <link name="part_784221">
+    <visual name="part_784221">
+      <geometry>
+        <mesh filename="meshes/784221.stl" />
+      </geometry>
+      <material name="part_784221">
+        <color rgba="0.47058823529411764 0.25882352941176473 0.12941176470588237 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_797985" type="fixed">
+    <parent link="world" />
+    <child link="part_797985" />
+  </joint>
+  <link name="part_797985">
+    <visual name="part_797985">
+      <geometry>
+        <mesh filename="meshes/797985.stl" />
+      </geometry>
+      <material name="part_797985">
+        <color rgba="0.4745098039215686 0.4745098039215686 0.5215686274509804 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_7C6167" type="fixed">
+    <parent link="world" />
+    <child link="part_7C6167" />
+  </joint>
+  <link name="part_7C6167">
+    <visual name="part_7C6167">
+      <geometry>
+        <mesh filename="meshes/7C6167.stl" />
+      </geometry>
+      <material name="part_7C6167">
+        <color rgba="0.48627450980392156 0.3803921568627451 0.403921568627451 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_7D7A80" type="fixed">
+    <parent link="world" />
+    <child link="part_7D7A80" />
+  </joint>
+  <link name="part_7D7A80">
+    <visual name="part_7D7A80">
+      <geometry>
+        <mesh filename="meshes/7D7A80.stl" />
+      </geometry>
+      <material name="part_7D7A80">
+        <color rgba="0.49019607843137253 0.47843137254901963 0.5019607843137255 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_7F6A59" type="fixed">
+    <parent link="world" />
+    <child link="part_7F6A59" />
+  </joint>
+  <link name="part_7F6A59">
+    <visual name="part_7F6A59">
+      <geometry>
+        <mesh filename="meshes/7F6A59.stl" />
+      </geometry>
+      <material name="part_7F6A59">
+        <color rgba="0.4980392156862745 0.41568627450980394 0.34901960784313724 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_7F7F7F" type="fixed">
+    <parent link="world" />
+    <child link="part_7F7F7F" />
+  </joint>
+  <link name="part_7F7F7F">
+    <visual name="part_7F7F7F">
+      <geometry>
+        <mesh filename="meshes/7F7F7F.stl" />
+      </geometry>
+      <material name="part_7F7F7F">
+        <color rgba="0.4980392156862745 0.4980392156862745 0.4980392156862745 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_806345" type="fixed">
+    <parent link="world" />
+    <child link="part_806345" />
+  </joint>
+  <link name="part_806345">
+    <visual name="part_806345">
+      <geometry>
+        <mesh filename="meshes/806345.stl" />
+      </geometry>
+      <material name="part_806345">
+        <color rgba="0.5019607843137255 0.38823529411764707 0.27058823529411763 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_806D62" type="fixed">
+    <parent link="world" />
+    <child link="part_806D62" />
+  </joint>
+  <link name="part_806D62">
+    <visual name="part_806D62">
+      <geometry>
+        <mesh filename="meshes/806D62.stl" />
+      </geometry>
+      <material name="part_806D62">
+        <color rgba="0.5019607843137255 0.42745098039215684 0.3843137254901961 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_808080" type="fixed">
+    <parent link="world" />
+    <child link="part_808080" />
+  </joint>
+  <link name="part_808080">
+    <visual name="part_808080">
+      <geometry>
+        <mesh filename="meshes/808080.stl" />
+      </geometry>
+      <material name="part_808080">
+        <color rgba="0.5019607843137255 0.5019607843137255 0.5019607843137255 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_823A1D" type="fixed">
+    <parent link="world" />
+    <child link="part_823A1D" />
+  </joint>
+  <link name="part_823A1D">
+    <visual name="part_823A1D">
+      <geometry>
+        <mesh filename="meshes/823A1D.stl" />
+      </geometry>
+      <material name="part_823A1D">
+        <color rgba="0.5098039215686274 0.22745098039215686 0.11372549019607843 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_875B62" type="fixed">
+    <parent link="world" />
+    <child link="part_875B62" />
+  </joint>
+  <link name="part_875B62">
+    <visual name="part_875B62">
+      <geometry>
+        <mesh filename="meshes/875B62.stl" />
+      </geometry>
+      <material name="part_875B62">
+        <color rgba="0.5294117647058824 0.3568627450980392 0.3843137254901961 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_882E0B" type="fixed">
+    <parent link="world" />
+    <child link="part_882E0B" />
+  </joint>
+  <link name="part_882E0B">
+    <visual name="part_882E0B">
+      <geometry>
+        <mesh filename="meshes/882E0B.stl" />
+      </geometry>
+      <material name="part_882E0B">
+        <color rgba="0.5333333333333333 0.1803921568627451 0.043137254901960784 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_89AED6" type="fixed">
+    <parent link="world" />
+    <child link="part_89AED6" />
+  </joint>
+  <link name="part_89AED6">
+    <visual name="part_89AED6">
+      <geometry>
+        <mesh filename="meshes/89AED6.stl" />
+      </geometry>
+      <material name="part_89AED6">
+        <color rgba="0.5372549019607843 0.6823529411764706 0.8392156862745098 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_92250B" type="fixed">
+    <parent link="world" />
+    <child link="part_92250B" />
+  </joint>
+  <link name="part_92250B">
+    <visual name="part_92250B">
+      <geometry>
+        <mesh filename="meshes/92250B.stl" />
+      </geometry>
+      <material name="part_92250B">
+        <color rgba="0.5725490196078431 0.1450980392156863 0.043137254901960784 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_955F58" type="fixed">
+    <parent link="world" />
+    <child link="part_955F58" />
+  </joint>
+  <link name="part_955F58">
+    <visual name="part_955F58">
+      <geometry>
+        <mesh filename="meshes/955F58.stl" />
+      </geometry>
+      <material name="part_955F58">
+        <color rgba="0.5843137254901961 0.37254901960784315 0.34509803921568627 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_95989A" type="fixed">
+    <parent link="world" />
+    <child link="part_95989A" />
+  </joint>
+  <link name="part_95989A">
+    <visual name="part_95989A">
+      <geometry>
+        <mesh filename="meshes/95989A.stl" />
+      </geometry>
+      <material name="part_95989A">
+        <color rgba="0.5843137254901961 0.596078431372549 0.6039215686274509 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_99270F" type="fixed">
+    <parent link="world" />
+    <child link="part_99270F" />
+  </joint>
+  <link name="part_99270F">
+    <visual name="part_99270F">
+      <geometry>
+        <mesh filename="meshes/99270F.stl" />
+      </geometry>
+      <material name="part_99270F">
+        <color rgba="0.6 0.15294117647058825 0.058823529411764705 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_99301E" type="fixed">
+    <parent link="world" />
+    <child link="part_99301E" />
+  </joint>
+  <link name="part_99301E">
+    <visual name="part_99301E">
+      <geometry>
+        <mesh filename="meshes/99301E.stl" />
+      </geometry>
+      <material name="part_99301E">
+        <color rgba="0.6 0.18823529411764706 0.11764705882352941 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_995A0D" type="fixed">
+    <parent link="world" />
+    <child link="part_995A0D" />
+  </joint>
+  <link name="part_995A0D">
+    <visual name="part_995A0D">
+      <geometry>
+        <mesh filename="meshes/995A0D.stl" />
+      </geometry>
+      <material name="part_995A0D">
+        <color rgba="0.6 0.35294117647058826 0.050980392156862744 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_9AA5AF" type="fixed">
+    <parent link="world" />
+    <child link="part_9AA5AF" />
+  </joint>
+  <link name="part_9AA5AF">
+    <visual name="part_9AA5AF">
+      <geometry>
+        <mesh filename="meshes/9AA5AF.stl" />
+      </geometry>
+      <material name="part_9AA5AF">
+        <color rgba="0.6039215686274509 0.6470588235294118 0.6862745098039216 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_9DCFEC" type="fixed">
+    <parent link="world" />
+    <child link="part_9DCFEC" />
+  </joint>
+  <link name="part_9DCFEC">
+    <visual name="part_9DCFEC">
+      <geometry>
+        <mesh filename="meshes/9DCFEC.stl" />
+      </geometry>
+      <material name="part_9DCFEC">
+        <color rgba="0.615686274509804 0.8117647058823529 0.9254901960784314 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_9E734C" type="fixed">
+    <parent link="world" />
+    <child link="part_9E734C" />
+  </joint>
+  <link name="part_9E734C">
+    <visual name="part_9E734C">
+      <geometry>
+        <mesh filename="meshes/9E734C.stl" />
+      </geometry>
+      <material name="part_9E734C">
+        <color rgba="0.6196078431372549 0.45098039215686275 0.2980392156862745 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_9F2008" type="fixed">
+    <parent link="world" />
+    <child link="part_9F2008" />
+  </joint>
+  <link name="part_9F2008">
+    <visual name="part_9F2008">
+      <geometry>
+        <mesh filename="meshes/9F2008.stl" />
+      </geometry>
+      <material name="part_9F2008">
+        <color rgba="0.6235294117647059 0.12549019607843137 0.03137254901960784 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_9F513B" type="fixed">
+    <parent link="world" />
+    <child link="part_9F513B" />
+  </joint>
+  <link name="part_9F513B">
+    <visual name="part_9F513B">
+      <geometry>
+        <mesh filename="meshes/9F513B.stl" />
+      </geometry>
+      <material name="part_9F513B">
+        <color rgba="0.6235294117647059 0.3176470588235294 0.23137254901960785 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_9F8980" type="fixed">
+    <parent link="world" />
+    <child link="part_9F8980" />
+  </joint>
+  <link name="part_9F8980">
+    <visual name="part_9F8980">
+      <geometry>
+        <mesh filename="meshes/9F8980.stl" />
+      </geometry>
+      <material name="part_9F8980">
+        <color rgba="0.6235294117647059 0.5372549019607843 0.5019607843137255 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_A13E25" type="fixed">
+    <parent link="world" />
+    <child link="part_A13E25" />
+  </joint>
+  <link name="part_A13E25">
+    <visual name="part_A13E25">
+      <geometry>
+        <mesh filename="meshes/A13E25.stl" />
+      </geometry>
+      <material name="part_A13E25">
+        <color rgba="0.6313725490196078 0.24313725490196078 0.1450980392156863 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_A42507" type="fixed">
+    <parent link="world" />
+    <child link="part_A42507" />
+  </joint>
+  <link name="part_A42507">
+    <visual name="part_A42507">
+      <geometry>
+        <mesh filename="meshes/A42507.stl" />
+      </geometry>
+      <material name="part_A42507">
+        <color rgba="0.6431372549019608 0.1450980392156863 0.027450980392156862 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_A5A5A5" type="fixed">
+    <parent link="world" />
+    <child link="part_A5A5A5" />
+  </joint>
+  <link name="part_A5A5A5">
+    <visual name="part_A5A5A5">
+      <geometry>
+        <mesh filename="meshes/A5A5A5.stl" />
+      </geometry>
+      <material name="part_A5A5A5">
+        <color rgba="0.6470588235294118 0.6470588235294118 0.6470588235294118 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_A6A3C3" type="fixed">
+    <parent link="world" />
+    <child link="part_A6A3C3" />
+  </joint>
+  <link name="part_A6A3C3">
+    <visual name="part_A6A3C3">
+      <geometry>
+        <mesh filename="meshes/A6A3C3.stl" />
+      </geometry>
+      <material name="part_A6A3C3">
+        <color rgba="0.6509803921568628 0.6392156862745098 0.7647058823529411 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_A7D292" type="fixed">
+    <parent link="world" />
+    <child link="part_A7D292" />
+  </joint>
+  <link name="part_A7D292">
+    <visual name="part_A7D292">
+      <geometry>
+        <mesh filename="meshes/A7D292.stl" />
+      </geometry>
+      <material name="part_A7D292">
+        <color rgba="0.6549019607843137 0.8235294117647058 0.5725490196078431 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_AA2D0F" type="fixed">
+    <parent link="world" />
+    <child link="part_AA2D0F" />
+  </joint>
+  <link name="part_AA2D0F">
+    <visual name="part_AA2D0F">
+      <geometry>
+        <mesh filename="meshes/AA2D0F.stl" />
+      </geometry>
+      <material name="part_AA2D0F">
+        <color rgba="0.6666666666666666 0.17647058823529413 0.058823529411764705 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_AAAAAA" type="fixed">
+    <parent link="world" />
+    <child link="part_AAAAAA" />
+  </joint>
+  <link name="part_AAAAAA">
+    <visual name="part_AAAAAA">
+      <geometry>
+        <mesh filename="meshes/AAAAAA.stl" />
+      </geometry>
+      <material name="part_AAAAAA">
+        <color rgba="0.6666666666666666 0.6666666666666666 0.6666666666666666 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_AB4D35" type="fixed">
+    <parent link="world" />
+    <child link="part_AB4D35" />
+  </joint>
+  <link name="part_AB4D35">
+    <visual name="part_AB4D35">
+      <geometry>
+        <mesh filename="meshes/AB4D35.stl" />
+      </geometry>
+      <material name="part_AB4D35">
+        <color rgba="0.6705882352941176 0.30196078431372547 0.20784313725490197 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_AD2C0B" type="fixed">
+    <parent link="world" />
+    <child link="part_AD2C0B" />
+  </joint>
+  <link name="part_AD2C0B">
+    <visual name="part_AD2C0B">
+      <geometry>
+        <mesh filename="meshes/AD2C0B.stl" />
+      </geometry>
+      <material name="part_AD2C0B">
+        <color rgba="0.6784313725490196 0.17254901960784313 0.043137254901960784 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_B0240A" type="fixed">
+    <parent link="world" />
+    <child link="part_B0240A" />
+  </joint>
+  <link name="part_B0240A">
+    <visual name="part_B0240A">
+      <geometry>
+        <mesh filename="meshes/B0240A.stl" />
+      </geometry>
+      <material name="part_B0240A">
+        <color rgba="0.6901960784313725 0.1411764705882353 0.0392156862745098 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_B2B2B2" type="fixed">
+    <parent link="world" />
+    <child link="part_B2B2B2" />
+  </joint>
+  <link name="part_B2B2B2">
+    <visual name="part_B2B2B2">
+      <geometry>
+        <mesh filename="meshes/B2B2B2.stl" />
+      </geometry>
+      <material name="part_B2B2B2">
+        <color rgba="0.6980392156862745 0.6980392156862745 0.6980392156862745 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_B3421D" type="fixed">
+    <parent link="world" />
+    <child link="part_B3421D" />
+  </joint>
+  <link name="part_B3421D">
+    <visual name="part_B3421D">
+      <geometry>
+        <mesh filename="meshes/B3421D.stl" />
+      </geometry>
+      <material name="part_B3421D">
+        <color rgba="0.7019607843137254 0.25882352941176473 0.11372549019607843 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_B52005" type="fixed">
+    <parent link="world" />
+    <child link="part_B52005" />
+  </joint>
+  <link name="part_B52005">
+    <visual name="part_B52005">
+      <geometry>
+        <mesh filename="meshes/B52005.stl" />
+      </geometry>
+      <material name="part_B52005">
+        <color rgba="0.7098039215686275 0.12549019607843137 0.0196078431372549 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_B73415" type="fixed">
+    <parent link="world" />
+    <child link="part_B73415" />
+  </joint>
+  <link name="part_B73415">
+    <visual name="part_B73415">
+      <geometry>
+        <mesh filename="meshes/B73415.stl" />
+      </geometry>
+      <material name="part_B73415">
+        <color rgba="0.7176470588235294 0.20392156862745098 0.08235294117647059 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_BFBFBF" type="fixed">
+    <parent link="world" />
+    <child link="part_BFBFBF" />
+  </joint>
+  <link name="part_BFBFBF">
+    <visual name="part_BFBFBF">
+      <geometry>
+        <mesh filename="meshes/BFBFBF.stl" />
+      </geometry>
+      <material name="part_BFBFBF">
+        <color rgba="0.7490196078431373 0.7490196078431373 0.7490196078431373 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_C03716" type="fixed">
+    <parent link="world" />
+    <child link="part_C03716" />
+  </joint>
+  <link name="part_C03716">
+    <visual name="part_C03716">
+      <geometry>
+        <mesh filename="meshes/C03716.stl" />
+      </geometry>
+      <material name="part_C03716">
+        <color rgba="0.7529411764705882 0.21568627450980393 0.08627450980392157 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_C3E2F2" type="fixed">
+    <parent link="world" />
+    <child link="part_C3E2F2" />
+  </joint>
+  <link name="part_C3E2F2">
+    <visual name="part_C3E2F2">
+      <geometry>
+        <mesh filename="meshes/C3E2F2.stl" />
+      </geometry>
+      <material name="part_C3E2F2">
+        <color rgba="0.7647058823529411 0.8862745098039215 0.9490196078431372 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_CA3A15" type="fixed">
+    <parent link="world" />
+    <child link="part_CA3A15" />
+  </joint>
+  <link name="part_CA3A15">
+    <visual name="part_CA3A15">
+      <geometry>
+        <mesh filename="meshes/CA3A15.stl" />
+      </geometry>
+      <material name="part_CA3A15">
+        <color rgba="0.792156862745098 0.22745098039215686 0.08235294117647059 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_CBD2EE" type="fixed">
+    <parent link="world" />
+    <child link="part_CBD2EE" />
+  </joint>
+  <link name="part_CBD2EE">
+    <visual name="part_CBD2EE">
+      <geometry>
+        <mesh filename="meshes/CBD2EE.stl" />
+      </geometry>
+      <material name="part_CBD2EE">
+        <color rgba="0.796078431372549 0.8235294117647058 0.9333333333333333 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_CC2B0B" type="fixed">
+    <parent link="world" />
+    <child link="part_CC2B0B" />
+  </joint>
+  <link name="part_CC2B0B">
+    <visual name="part_CC2B0B">
+      <geometry>
+        <mesh filename="meshes/CC2B0B.stl" />
+      </geometry>
+      <material name="part_CC2B0B">
+        <color rgba="0.8 0.16862745098039217 0.043137254901960784 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_CCCCD1" type="fixed">
+    <parent link="world" />
+    <child link="part_CCCCD1" />
+  </joint>
+  <link name="part_CCCCD1">
+    <visual name="part_CCCCD1">
+      <geometry>
+        <mesh filename="meshes/CCCCD1.stl" />
+      </geometry>
+      <material name="part_CCCCD1">
+        <color rgba="0.8 0.8 0.8196078431372549 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_D2320D" type="fixed">
+    <parent link="world" />
+    <child link="part_D2320D" />
+  </joint>
+  <link name="part_D2320D">
+    <visual name="part_D2320D">
+      <geometry>
+        <mesh filename="meshes/D2320D.stl" />
+      </geometry>
+      <material name="part_D2320D">
+        <color rgba="0.8235294117647058 0.19607843137254902 0.050980392156862744 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_D29897" type="fixed">
+    <parent link="world" />
+    <child link="part_D29897" />
+  </joint>
+  <link name="part_D29897">
+    <visual name="part_D29897">
+      <geometry>
+        <mesh filename="meshes/D29897.stl" />
+      </geometry>
+      <material name="part_D29897">
+        <color rgba="0.8235294117647058 0.596078431372549 0.592156862745098 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_D29F09" type="fixed">
+    <parent link="world" />
+    <child link="part_D29F09" />
+  </joint>
+  <link name="part_D29F09">
+    <visual name="part_D29F09">
+      <geometry>
+        <mesh filename="meshes/D29F09.stl" />
+      </geometry>
+      <material name="part_D29F09">
+        <color rgba="0.8235294117647058 0.6235294117647059 0.03529411764705882 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_D4300D" type="fixed">
+    <parent link="world" />
+    <child link="part_D4300D" />
+  </joint>
+  <link name="part_D4300D">
+    <visual name="part_D4300D">
+      <geometry>
+        <mesh filename="meshes/D4300D.stl" />
+      </geometry>
+      <material name="part_D4300D">
+        <color rgba="0.8313725490196079 0.18823529411764706 0.050980392156862744 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_D9D9CC" type="fixed">
+    <parent link="world" />
+    <child link="part_D9D9CC" />
+  </joint>
+  <link name="part_D9D9CC">
+    <visual name="part_D9D9CC">
+      <geometry>
+        <mesh filename="meshes/D9D9CC.stl" />
+      </geometry>
+      <material name="part_D9D9CC">
+        <color rgba="0.8509803921568627 0.8509803921568627 0.8 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_DA5C1A" type="fixed">
+    <parent link="world" />
+    <child link="part_DA5C1A" />
+  </joint>
+  <link name="part_DA5C1A">
+    <visual name="part_DA5C1A">
+      <geometry>
+        <mesh filename="meshes/DA5C1A.stl" />
+      </geometry>
+      <material name="part_DA5C1A">
+        <color rgba="0.8549019607843137 0.3607843137254902 0.10196078431372549 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_DBCCB2" type="fixed">
+    <parent link="world" />
+    <child link="part_DBCCB2" />
+  </joint>
+  <link name="part_DBCCB2">
+    <visual name="part_DBCCB2">
+      <geometry>
+        <mesh filename="meshes/DBCCB2.stl" />
+      </geometry>
+      <material name="part_DBCCB2">
+        <color rgba="0.8588235294117647 0.8 0.6980392156862745 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_E6E6E6" type="fixed">
+    <parent link="world" />
+    <child link="part_E6E6E6" />
+  </joint>
+  <link name="part_E6E6E6">
+    <visual name="part_E6E6E6">
+      <geometry>
+        <mesh filename="meshes/E6E6E6.stl" />
+      </geometry>
+      <material name="part_E6E6E6">
+        <color rgba="0.9019607843137255 0.9019607843137255 0.9019607843137255 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_E9E9E9" type="fixed">
+    <parent link="world" />
+    <child link="part_E9E9E9" />
+  </joint>
+  <link name="part_E9E9E9">
+    <visual name="part_E9E9E9">
+      <geometry>
+        <mesh filename="meshes/E9E9E9.stl" />
+      </geometry>
+      <material name="part_E9E9E9">
+        <color rgba="0.9137254901960784 0.9137254901960784 0.9137254901960784 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_EB8376" type="fixed">
+    <parent link="world" />
+    <child link="part_EB8376" />
+  </joint>
+  <link name="part_EB8376">
+    <visual name="part_EB8376">
+      <geometry>
+        <mesh filename="meshes/EB8376.stl" />
+      </geometry>
+      <material name="part_EB8376">
+        <color rgba="0.9215686274509803 0.5137254901960784 0.4627450980392157 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_EB8E54" type="fixed">
+    <parent link="world" />
+    <child link="part_EB8E54" />
+  </joint>
+  <link name="part_EB8E54">
+    <visual name="part_EB8E54">
+      <geometry>
+        <mesh filename="meshes/EB8E54.stl" />
+      </geometry>
+      <material name="part_EB8E54">
+        <color rgba="0.9215686274509803 0.5568627450980392 0.32941176470588235 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_EBEBE6" type="fixed">
+    <parent link="world" />
+    <child link="part_EBEBE6" />
+  </joint>
+  <link name="part_EBEBE6">
+    <visual name="part_EBEBE6">
+      <geometry>
+        <mesh filename="meshes/EBEBE6.stl" />
+      </geometry>
+      <material name="part_EBEBE6">
+        <color rgba="0.9215686274509803 0.9215686274509803 0.9019607843137255 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_EDEDED" type="fixed">
+    <parent link="world" />
+    <child link="part_EDEDED" />
+  </joint>
+  <link name="part_EDEDED">
+    <visual name="part_EDEDED">
+      <geometry>
+        <mesh filename="meshes/EDEDED.stl" />
+      </geometry>
+      <material name="part_EDEDED">
+        <color rgba="0.9294117647058824 0.9294117647058824 0.9294117647058824 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_EEEEA6" type="fixed">
+    <parent link="world" />
+    <child link="part_EEEEA6" />
+  </joint>
+  <link name="part_EEEEA6">
+    <visual name="part_EEEEA6">
+      <geometry>
+        <mesh filename="meshes/EEEEA6.stl" />
+      </geometry>
+      <material name="part_EEEEA6">
+        <color rgba="0.9333333333333333 0.9333333333333333 0.6509803921568628 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_F2F2ED" type="fixed">
+    <parent link="world" />
+    <child link="part_F2F2ED" />
+  </joint>
+  <link name="part_F2F2ED">
+    <visual name="part_F2F2ED">
+      <geometry>
+        <mesh filename="meshes/F2F2ED.stl" />
+      </geometry>
+      <material name="part_F2F2ED">
+        <color rgba="0.9490196078431372 0.9490196078431372 0.9294117647058824 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_F2F2F2" type="fixed">
+    <parent link="world" />
+    <child link="part_F2F2F2" />
+  </joint>
+  <link name="part_F2F2F2">
+    <visual name="part_F2F2F2">
+      <geometry>
+        <mesh filename="meshes/F2F2F2.stl" />
+      </geometry>
+      <material name="part_F2F2F2">
+        <color rgba="0.9490196078431372 0.9490196078431372 0.9490196078431372 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_F7F7F2" type="fixed">
+    <parent link="world" />
+    <child link="part_F7F7F2" />
+  </joint>
+  <link name="part_F7F7F2">
+    <visual name="part_F7F7F2">
+      <geometry>
+        <mesh filename="meshes/F7F7F2.stl" />
+      </geometry>
+      <material name="part_F7F7F2">
+        <color rgba="0.9686274509803922 0.9686274509803922 0.9490196078431372 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_F9B501" type="fixed">
+    <parent link="world" />
+    <child link="part_F9B501" />
+  </joint>
+  <link name="part_F9B501">
+    <visual name="part_F9B501">
+      <geometry>
+        <mesh filename="meshes/F9B501.stl" />
+      </geometry>
+      <material name="part_F9B501">
+        <color rgba="0.9764705882352941 0.7098039215686275 0.00392156862745098 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_FCFFD7" type="fixed">
+    <parent link="world" />
+    <child link="part_FCFFD7" />
+  </joint>
+  <link name="part_FCFFD7">
+    <visual name="part_FCFFD7">
+      <geometry>
+        <mesh filename="meshes/FCFFD7.stl" />
+      </geometry>
+      <material name="part_FCFFD7">
+        <color rgba="0.9882352941176471 1.0 0.8431372549019608 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_FF991A" type="fixed">
+    <parent link="world" />
+    <child link="part_FF991A" />
+  </joint>
+  <link name="part_FF991A">
+    <visual name="part_FF991A">
+      <geometry>
+        <mesh filename="meshes/FF991A.stl" />
+      </geometry>
+      <material name="part_FF991A">
+        <color rgba="1.0 0.6 0.10196078431372549 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_FFFF7F" type="fixed">
+    <parent link="world" />
+    <child link="part_FFFF7F" />
+  </joint>
+  <link name="part_FFFF7F">
+    <visual name="part_FFFF7F">
+      <geometry>
+        <mesh filename="meshes/FFFF7F.stl" />
+      </geometry>
+      <material name="part_FFFF7F">
+        <color rgba="1.0 1.0 0.4980392156862745 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_FFFF86" type="fixed">
+    <parent link="world" />
+    <child link="part_FFFF86" />
+  </joint>
+  <link name="part_FFFF86">
+    <visual name="part_FFFF86">
+      <geometry>
+        <mesh filename="meshes/FFFF86.stl" />
+      </geometry>
+      <material name="part_FFFF86">
+        <color rgba="1.0 1.0 0.5254901960784314 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="fix_part_FFFFFF" type="fixed">
+    <parent link="world" />
+    <child link="part_FFFFFF" />
+  </joint>
+  <link name="part_FFFFFF">
+    <visual name="part_FFFFFF">
+      <geometry>
+        <mesh filename="meshes/FFFFFF.stl" />
+      </geometry>
+      <material name="part_FFFFFF">
+        <color rgba="1.0 1.0 1.0 1" />
+      </material>
+    </visual>
+  </link>
+</robot>

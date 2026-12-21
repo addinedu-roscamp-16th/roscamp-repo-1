@@ -1,0 +1,88 @@
+<!doctype html><html lang=ko><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><link rel=icon href="data:,"><title>FryBot · PC B 서버 관제</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0a1019;color:#eef3fa;font:14px/1.5 "Noto Sans CJK KR",sans-serif;--line:#283445;--sub:#a1b1c5;--mint:#56e0b0}main{max-width:1630px;margin:auto;padding:18px 3vw}header,.row,.line,h2{display:flex;align-items:center;justify-content:space-between;gap:10px}header{margin-bottom:16px;flex-wrap:wrap}h1{font-size:19px;letter-spacing:-.6px;margin:0}h1 b{color:var(--mint);font:800 24px Arial;margin-right:15px}h2{font-size:16px;margin:0 0 12px}small,.sub{color:var(--sub);font-size:12px;font-weight:400}button,select,.pill{border:1px solid #364357;color:#dce6f4;background:#1a2637;border-radius:7px;padding:6px 10px;font:inherit;font-size:12px}button,select{cursor:pointer}button:hover{border-color:var(--mint)}.ok{color:var(--mint)}.bad{color:#ff8984}.warn{color:#ffcb75}.mono,time{font-family:monospace;font-size:13px}.grid{display:grid;gap:14px;grid-template-columns:1.45fr 1fr;align-items:start}.stack{display:grid;gap:14px;min-width:0}section,.tile{border:1px solid var(--line);background:#111b29;border-radius:13px;padding:16px;min-width:0}.stats{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:14px}.tile{padding:12px 16px}.tile strong{display:block;font-size:21px;margin-top:4px}.cams,.arms{display:grid;grid-template-columns:1fr 1fr;gap:10px}.cam{position:relative;background:#070b11;border:1px solid var(--line);border-radius:9px;overflow:hidden;padding:0;aspect-ratio:16/10}.cam img{width:100%;height:100%;object-fit:contain}.cam span{position:absolute;bottom:8px;left:8px;background:#080c16da;padding:4px 9px;border-radius:5px}.cam:fullscreen{width:100vw;height:100vh}.line{border-top:1px solid var(--line);padding:9px 0;flex-wrap:wrap}.line:last-child{padding-bottom:0}.arm,.table{background:#192639;border-radius:8px;padding:10px}.arm b{font-size:17px}.tables{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}.table{text-align:center;padding:9px 3px}.table small{display:block}.bar{display:inline-block;width:55px;height:6px;border-radius:5px;background:#314057;overflow:hidden;margin-left:6px}.bar i{display:block;height:100%;background:var(--mint)}.chips{display:flex;gap:6px;flex-wrap:wrap}.chip{padding:5px 9px;background:#182535;border-radius:6px;font-size:12px}.empty{padding:22px;text-align:center;color:var(--sub)}#alarms:not(:empty){background:#392729;color:#ffb8ad;padding:10px 15px;border-radius:8px;margin-bottom:14px}#local:not(:empty){margin-bottom:12px}.order{border-top:1px solid var(--line);padding:10px 0}.flow{display:flex;gap:4px;margin:9px 0}.flow span{flex:1;text-align:center;border-radius:4px;background:#223044;font-size:11px;padding:4px 0;color:#99aabc}.flow .done{color:#75f3c6;background:#133c39}.flow .now{background:#56e0b0;color:#10261f;font-weight:bold}#orders,#events{max-height:310px;overflow:auto}#events{max-height:145px}footer{padding:15px 0} @media(max-width:920px){.grid{grid-template-columns:1fr}.stats{grid-template-columns:repeat(3,1fr)}.tile{padding:9px}.tile strong{font-size:17px}}@media(max-width:560px){.cams{grid-template-columns:1fr}.tables{grid-template-columns:repeat(3,1fr)}.row{flex-wrap:wrap}.stats{grid-template-columns:1fr 1fr}section{padding:12px}}
+.cam.wide{grid-column:1/-1;width:100%;aspect-ratio:16/9}.cam.wide:fullscreen{height:100vh}body.focus main{max-width:none;padding:0}body.focus main>*:not(.grid),body.focus .grid>.stack:last-child,body.focus .grid>.stack:first-child>section:not(:first-child),body.focus .cams>.cam:not(.wide){display:none}body.focus .grid,body.focus .cams{display:block}body.focus .cam.wide{width:100%;height:calc(100vh - 82px);display:block}body.focus .cam.wide:fullscreen{height:100vh}body.focus section{padding:12px}body:not(.focus) #backcam{display:none}#screens:not([hidden]){display:flex;align-items:center;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:-6px 0 16px}body.focus #screens{display:none!important}#screens div{display:flex;align-items:center;gap:2px}#screens a,#screens span{font-weight:600;display:inline-flex;align-items:center;gap:8px;padding:11px 16px;color:#c2cfe2;text-decoration:none;border-bottom:3px solid transparent}#screens span{color:var(--mint);border-color:var(--mint)}#screens i{font:16px Arial;color:#8faac4}#screens a:hover,#screens a:focus-visible{color:var(--mint);background:#152937;border-radius:6px 6px 0 0}#screens select{margin-bottom:3px}@media(max-width:640px){#screens a,#screens span{padding:9px 7px;font-size:13px}}</style><main>
+<header><h1><b>FryBot</b><span id="title">서버 관제 · PC B</span></h1><div class=row><span class="pill warn" id=mode>모드 확인 중</span><span id=live>연결 중</span><time id=clock></time><button onclick="refresh()">새로고침</button></div></header><nav id="screens" aria-label="매장 화면" hidden>
+<span aria-current="page">서버 관제</span>
+<a href="http://127.0.0.1:5173/admin" target="_blank" rel="noopener noreferrer">관제 어드민 <i>↗</i></a>
+<a href="http://127.0.0.1:5173/kiosk" target="_blank" rel="noopener noreferrer">키오스크 <i>↗</i></a>
+<div><a id="tabletLink" href="http://127.0.0.1:5173/table/1" target="_blank" rel="noopener noreferrer">태블릿 화면 <i>↗</i></a>
+<select id="tabletNumber" aria-label="태블릿 테이블 번호"><option value="1">1번 테이블</option><option value="2">2번 테이블</option><option value="3">3번 테이블</option><option value="4">4번 테이블</option><option value="5">5번 테이블</option><option value="6">6번 테이블</option></select></div>
+</nav>
+<section style="margin-bottom:14px"><h2>실장비 관측 · ROS 73 <small id="hwSummary"></small></h2><div id="hwRows" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px"></div></section>
+<section style="margin-bottom:14px"><h2>PC B 배포 점검 <small id=checked></small></h2>
+<div class=chips id=revs></div><div id=files></div>
+<details style="margin-top:8px"><summary style="cursor:pointer" class=sub>비교 범위와 파일별 차이</summary><p class=sub>PC B의 main 커밋을 기준으로 API 컨테이너의 Python·requirements, ROS 시뮬레이터의 Python 모듈과 조리 설정 4개, 프런트엔드 작업 폴더의 src 파일을 비교합니다. 추가와 누락도 차이에 포함합니다. DB와 PC A는 비교에서 제외합니다.</p><div id=changes style="max-height:240px;overflow:auto;overflow-wrap:anywhere"></div></details></section>
+<section style="margin-bottom:14px"><h2>서버 상태 <small>PC B · 자동 점검</small></h2><div id=remote></div><details id=dev hidden style="margin-top:9px"><summary class=sub style="cursor:pointer">PC A 로컬 상태 · 참고용</summary><div id=local></div></details></section><div id=alarms></div><div class=stats id=stats></div>
+<div class=grid><div class=stack>
+<section><h2>현장 카메라 <button id=backcam onclick="location.hash=''">전체 관제 보기</button><small>클릭하면 전체 화면 · 최대 2 fps</small></h2>
+<div class=cams><button class=cam><img id=C920 alt="C920"><span id=cC920>C920</span></button><button class=cam><img id=LKZC alt="LKZC"><span id=cLKZC>LKZC</span></button><button class="cam wide"><img id=Lenovo alt="조리 로봇팔 Lenovo FHD"><span id=cLenovo>조리 로봇팔 · Lenovo</span></button></div></section>
+<section><h2>주문 진행 <select id=filter><option>전체 주문</option><option>진행 중</option><option>완료</option></select></h2><div id=orders></div><div id=tasks></div></section>
+<section><h2>테이블 <small>ROS 관제 · 착석 상태</small></h2><div class=tables id=tables></div></section>
+<section><h2>상태 변경 기록 <small>현재 화면을 연 이후</small></h2><div id=events class=sub>변경 대기 중</div></section>
+</div><div class=stack>
+<section><h2>시뮬레이션 · 조리 로봇팔 <small id=jobs></small></h2><div id=arms class=arms></div></section>
+<section><h2>시뮬레이션 · 서빙 로봇 <small>위치 · 임무 · 배터리</small></h2><div id=robots></div></section>
+<section><h2>PC B 컨테이너 <small>Docker · 6초 주기</small></h2><div id=docker></div></section>
+</div></div><footer class=sub>PC B · Tailscale　/　읽기 전용　/　관제 1초 · API 4초　/　현장 영상과 시뮬레이션 상태는 별개입니다.</footer>
+</main><script>if(['127.0.0.1','localhost'].includes(location.hostname)){
+ const num=document.getElementById('tabletNumber'),link=document.getElementById('tabletLink')
+ document.getElementById('screens').hidden=false
+ function tablet(){link.href='http://127.0.0.1:5173/table/'+num.value}
+ num.onchange=tablet;tablet()
+}
+
+const $=id=>document.getElementById(id),esc=x=>String(x??'–').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'),time=()=>new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Seoul'}),put=(id,v)=>$(id).innerHTML=v,chip=v=>'<span class=chip>'+v+'</span>',status=(ok,t)=>'<span class="'+(ok?'ok':'bad')+'">● '+esc(t)+'</span>',tile=(a,b)=>'<div class=tile><small>'+a+'</small><strong>'+b+'</strong></div>',log=[],prev=new Map()
+function track(k,v){if(prev.has(k)&&prev.get(k)!==v){log.unshift(time()+'　'+esc(k)+'　'+esc(prev.get(k))+' → '+esc(v));log.length=Math.min(40,log.length);put('events',log.join('<br>'))}prev.set(k,v)}
+let latest,busy=false
+const names={AVAILABLE:'빈 자리',IN_USE:'이용 중',ASSIGNED:'배정',VACANT_CHECK:'확인 중',ORDERED:'주문 접수',QUEUED:'대기',COOKING:'조리 중',READY:'인계 대기',LOADED:'적재',SERVING:'서빙 중',DELIVERED:'전달 완료',COMPLETED:'완료',CANCELED:'취소',ON_HOLD:'보류'}
+function show(d){
+ $('hwSummary').textContent=d.equipment?.summary||'조회 실패'
+ put('hwRows',(d.equipment?.rows||[]).map(x=>'<div><b>'+esc(x.name)+'</b><br><span style="color:'+(x.warn?'#ffcb80':'#65e1ba')+'">'+esc(x.text)+'</span></div>').join(''))
+
+ latest=d;const m=d.docker||{},f=d.ros?.data||{},rows=Object.entries(m.rows||{}),ok=v=>v.startsWith('Up')&&!v.includes('unhealthy'),r=f.robots||[],a=Object.entries(f.arms||{}),o=f.orders||[],warn=[]
+ function overview(id,label,p){
+let items=Object.entries(p.checks||{}),metrics=Object.entries(p.local||{})
+put(id,'<div class=chips><b style="padding:5px 3px">'+label+'</b>'+ (items.length?items.map(([k,v])=>chip(status(v,k))).join(''):'상태 대기 중')+metrics.map(([k,v])=>chip(esc(k)+' '+esc(v))).join('')+'</div>')
+for(let [k,v] of items)if(id==="remote"&&!v)warn.push(label+' '+k+' 확인 필요')
+}
+if('station' in d){put('title','PC B 서버 관제 · PC A에서 조회');$('dev').hidden=false;overview('local','PC A',d.station)}
+overview('remote','PC B',m)
+$('remote').firstElementChild.insertAdjacentHTML('beforeend',chip(f.stop===true?'<span class=bad>SIM 전체 정지 중</span>':f.stop===false?'SIM 전체 정지 해제 상태':'SIM 정지 상태 미확인'))
+const audit=m.audit||{},stamp=audit.at,valid=stamp&&d.time-stamp<420
+put('checked',stamp?'5분 주기 · '+new Date(stamp*1000).toLocaleTimeString('en-GB',{timeZone:'Asia/Seoul'})+' KST':'수집 대기 중')
+put('revs',valid?chip('GitHub main　'+esc(audit.remote||'조회 실패'))+chip('PC B main　'+esc(audit.main))+chip(audit.synced==null?'동기화 미확인':status(audit.synced,audit.synced?'동기화 일치':'동기화 확인 필요'))+chip('마지막 Pull　'+esc(audit.last||'미확인')):'<span class=warn>배포 정보 미확인 · 서버 연결과 수집기를 확인하세요.</span>')
+let groups=valid?audit.groups||{}:{},lines=[],badCount=0
+let boxes=['FastAPI','ROS Python','조리 설정','주문 화면'].map(k=>{
+let g=groups[k];if(!g)return chip(k+' · 미확인')
+let n=g.diff.length;badCount+=n
+if(n)lines.push('<div class=line><b>'+k+' · '+n+'개 차이</b></div><div class=mono>'+g.diff.map(esc).join('<br>')+'</div>')
+return chip(k+'　<span class="'+(n?'warn':'ok')+'">'+(n?'차이 '+n+' / '+g.total:g.total+'개 일치')+'</span>')})
+put('files','<div class=chips style="margin-top:8px">'+boxes.join('')+'</div>')
+let content=lines.join('')|| (Object.keys(groups).length===4?'점검한 파일 모두 일치':'점검 결과 대기 중')
+if($('changes').innerHTML!==content)put('changes',content)
+if(valid&&audit.synced===false)warn.push('PC B main 동기화 확인 필요')
+if(valid&&badCount)track('배포 파일 차이',badCount+'개')
+if(rows.length)for(const k of ['frybot-api','frybot-mysql','frybot-ros-sim-1','frybot-ros-cameras-1','frybot-ros-observer-1','frybot-adminer','frybot-monitor'])if(!m.rows[k])warn.push('PC B 누락 · '+k)
+ put('mode',m.mode==='sim'?'SIM　시뮬레이션':'구동 모드 미확인')
+ put('clock',time()+' KST');put('live',status(!!d.time,d.time?'실시간':'PC B 연결 끊김'))
+ for(let k of ['api','ros','C920','LKZC','Lenovo']){let up=d[k]?.ok;track(k,up?'정상':'끊김');if(!up)warn.push(k+' 응답 없음 '+esc(d[k]?.error||''))}
+ if(d.ros?.ok&&r.length!==3)warn.push('로봇 등록 '+r.length+'/3');if(d.ros?.ok&&a.length!==2)warn.push('조리 팔 등록 '+a.length+'/2');if(!rows.length)warn.push('Docker 상태 수집 지연')
+ if(f.stop)warn.push('전체 정지')
+ const done=x=>['DELIVERED','COMPLETED','CANCELED','COMPLETE'].includes(x.state)
+ put('stats',tile('PC B · FastAPI / DB',status(d.api?.ok,d.api?.ok?'정상':'미확인'))+tile('ROS 관제',status(d.ros?.ok,d.ros?.ok?'연결됨':'미확인'))+tile('진행 주문',f.orders?o.filter(x=>!done(x)).length+' 건':'–')+tile('온라인 로봇',f.robots?r.filter(x=>x.online).length+' / '+r.length:'–')+tile('컨테이너 실행',rows.length?rows.filter(x=>ok(x[1])).length+' / '+rows.length:'–'))
+ put('docker',rows.sort().map(([k,v])=>{track(k,v.split(' ')[0]);if(!ok(v))warn.push(esc(k)+' '+esc(v));return '<div class=line>'+status(ok(v),k.replace('frybot-',''))+'<small>'+esc(v)+'</small></div>'}).join('')||'수집 대기 중')
+ put('jobs','조리 작업 '+(f.jobs?.length??'–')+'건')
+ put('arms',a.map(([k,v])=>{let good=!v.error||v.error==='NO_ERROR';track(k,v.state);if(!good)warn.push(esc(k+' '+v.error));return '<div class=arm><div class=row><b>ARM '+esc(k.slice(-1).toUpperCase())+'</b>'+status(good,v.ko||v.state)+'</div><small>'+esc(v.state)+' · '+esc(v.error)+'</small></div>'}).join('')||'관제 대기 중')
+ put('robots',r.map(x=>{track(x.id,x.state);if(x.error||!x.online||x.battery_low)warn.push(esc(x.id+' '+(x.error||x.state)));return '<div class=line><div><b>'+esc(x.id)+'</b>　'+status(x.online&&!x.error,x.device?.ko||x.state)+'<br><small>'+esc(x.node)+' · '+esc(x.task_type||'임무 없음')+' '+esc(x.task||'')+' · '+(x.carrying?'적재 중':'비적재')+'</small></div><div class=mono>'+Math.round(x.battery)+'%<span class=bar><i style="width:'+Number(x.battery)+'%"></i></span></div></div>'}).join('')||'관제 대기 중')
+ put('tables',(f.tables||[]).map(x=>'<div class=table>T'+esc(x.id)+'<small>'+esc(names[x.state]||x.state)+'</small></div>').join(''))
+ put('orders',o.slice().reverse().filter(x=>!$('filter').selectedIndex||done(x)===($('filter').selectedIndex===2)).map(x=>'<div class=order><b>#'+esc(x.id)+'　T'+esc(x.table)+'</b>　'+esc(names[x.state]||x.state)+(x.items||[]).map(i=>{track('주문 '+x.id+' · '+i.name+' '+i.id,i.state);let n=['QUEUED','COOKING','READY','LOADED','SERVING','DELIVERED'].indexOf(i.state);return '<div>'+esc(i.name)+' · '+esc(names[i.state]||i.state)+'</div><div class=flow>'+['접수','조리','인계','적재','서빙','전달'].map((v,j)=>'<span class="'+(j<n?'done':j===n?'now':'')+'">'+v+'</span>').join('')+'</div>'}).join('')+'</div>').join('')||'<div class=empty>'+(f.orders?'표시할 주문이 없습니다':'관제 데이터 대기 중')+'</div>')
+ put('tasks','<div class=chips>'+(f.tasks||[]).slice(-5).map(x=>chip(esc([x.id,x.type,x.state||x.status,x.robot].filter(Boolean).join(' · ')))).join('')+'</div>')
+ put('alarms',warn.join('　/　'))
+}
+$('filter').onchange=()=>latest&&show(latest)
+async function refresh(){if(busy)return;busy=true;try{show(await (await fetch('/state',{signal:AbortSignal.timeout(4000)})).json())}catch(e){show({})}finally{busy=false}}
+for(const k of ['C920','LKZC','Lenovo']){let im=$(k),label=k==='Lenovo'?'조리 로봇팔 · Lenovo':k;im.parentNode.onclick=()=>document.fullscreenElement?document.exitFullscreen():im.parentNode.requestFullscreen()
+ async function frame(){try{let res=await fetch('/'+k,{signal:AbortSignal.timeout(3000)});if(!res.ok)throw Error();let blob=await res.blob();let old=im.src;im.src=URL.createObjectURL(blob);if(old)URL.revokeObjectURL(old);im.style.visibility='visible';put('c'+k,label+'　'+time())}catch{im.style.visibility='hidden';put('c'+k,label+' · 신호 없음')}finally{setTimeout(frame,document.hidden?3000:500)}}frame()}
+function focusCamera(){document.body.classList.toggle("focus",location.hash==="#arm");document.title=location.hash==="#arm"?"FryBot · Lenovo 로봇팔":"FryBot · PC B 서버 관제"}window.onhashchange=focusCamera;focusCamera();refresh();setInterval(refresh,1000)
+</script></html>

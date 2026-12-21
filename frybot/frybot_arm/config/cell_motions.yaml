@@ -18,6 +18,30 @@
 # 젯코봇 도구 「로봇 속도」 기본값과 같게 30 (동작 파일 play_hint.speed 50 은 빨라서)
 speed: 30
 
+# [수정 2026-12-19] 이름 동작 순서(phases)의 동작별 예상 시간(초). 진행률과 대역 팔
+# (arm_controller) 재생 시간에만 씀. 실물은 팔이 끝낼 때까지 기다림(하위 작업 제한은
+# master result_timeout_sec 300 s). 값은 각 팔 탭이 12-19 에 알려 준 실측·기록값
+# (aa85: PC armd 실측, SERVE_RICE·PLACE_TURNER·CELL_RETURN 은 서비스 경로 실측 전).
+# phases 에 쓰는 동작은 모두 여기 있어야 함
+motion_sec:
+  MOTION_WOK_STANDBY: 3.1           # aab4 POSE_2 → WOK_STANDBY
+  MOTION_WOK_TOSS_SOLO_TWICE: 10.4  # aab4 3배속 6번 9.9 s + 끝 정지 확인 0.5 s
+  MOTION_WOK_TO_PLATE: 7.0          # aab4 붓기(끝 = 기운 웍 POSE_56)
+  MOTION_WOK_RETURN: 5.0            # aab4 POSE_61 → WOK_STANDBY
+  MOTION_PICK_PLATE: 45.0           # aa85 카메라, 25~67 s(접시 없으면 최대 180 s 대기)
+  MOTION_PLACE_PLATE: 30.0          # aa85 27~30 s
+  MOTION_PICK_TURNER: 45.0          # aa85 태그 23, 끝 = POSE_8(주걱 듦)
+  MOTION_SERVE_RICE: 38.0           # aa85 POSE_8 → POSE_13
+  MOTION_PLACE_TURNER: 28.0         # aa85 끝 = POSE_15
+  MOTION_MOVE_FOOD_PLATE: 73.0      # aa85 끝 = FRY_18(밀기)
+  MOTION_CELL_RETURN: 11.0          # aa85 FRY_18 → 초기자세 직행 → 열기
+  MOTION_TRANSFER_PLATE: 65.0       # aa1f 홈 대기(0~90 s) 뺀 이송 50~65 s
+  MOTION_TRAY_OBS: 15.0             # aa1f 대기 자세로(서보 켬, 끝에 그리퍼 엶) 10~15 s
+  # [수정 2026-12-21] aa1f 0 자세(쉬는 자세). 이미 0 이면 약 1 s, 대기 자세에서 약 22 s(실물), 거치대 쪽 약 30 s(aa1f 탭 추정)
+  MOTION_REST: 35.0
+  # [수정 2026-12-21] aa85 튀김 전체(익힘 대기 제외 180~210 s, aa85 탭 추정. 실물 서비스 경로 측정 전)
+  MOTION_COOK_FRIED_CHICKEN: 200.0
+
 jobs:
   # 볶음밥 조리.
   # [수정 2026-12-09] 동작 5(웍질 2 → 젓기 1 → 웍질 2, 54.2초, 점 30Hz)에서
@@ -26,17 +50,73 @@ jobs:
   # 볶음밥 20에서 '튀김기 접시에 넣기'를 뺀 것(그건 후라이드 치킨 튀기기로 따로).
   # 자세 목록이 있어 자세 단위(mode steps)로 재생. 예전 파일
   # motions/fried_rice_back_cook.json 은 남겨 둠(쓰지 않음)
+  # [수정 2026-12-18] 볶음밥 22 + aab4 웍질(51단계): 21번째 단계(aab4 가 웍 대기
+  # 자세로 간 뒤, 웍->접시에 담기 앞)에서 aab4_motions 의 연속 웍질
+  # (MOTION_WOK_TOSS_SOLO_TWICE, 원본의 3배속 6번, 약 9.9초)을 이름 동작으로 부름.
+  # 원본 motions/fried_rice_22.json(50단계)은 그대로 두고 아래 조각들이 씀
+  # [수정 2026-12-19] 통합 3단계 1차(사용자 확정 순서): 자세 목록(fried_rice_22_wok.json,
+  # 51단계) 대신 세 팔의 이름 동작 순서로 바꿈. 마스터는 어느 팔이 무슨 동작을 언제
+  # 할지만 정하고 speed 를 보내지 않음(속도·도착·파지는 각 팔). 관절값은 각 팔의
+  # *_motions.py 한 곳. fried_rice_22_wok.json 은 지우지 않고 비교 자료로 남김.
+  # phases: 구간 목록. 구간마다 팔 id → 그 팔이 위에서 아래로 할 일(이름 동작 또는
+  # {wait: 초}). 구간의 팔이 모두 끝나야 다음 구간(합류). 한 팔이 실패하면 다른 팔
+  # 동작을 취소하고 그 사유로 끝냄(자동 복구·재시도·HOME 없음, 기운 웍도 그대로)
   COOK_FRIED_RICE:
-    file: motions/fried_rice_22.json
-    arms:
-      robot1: cook_arm_a
-      robot2: cook_arm_b
+    phases:
+      - name: prep                  # 웍질은 WOK_STANDBY ±3° 에서만 됨
+        cook_arm_b: [MOTION_WOK_STANDBY]
+        # [수정 2026-12-21] aa1f 는 조리 순서에서 뺌(서빙 LOAD 로 이송, cook_arm_poses.yaml serving).
+        # 원래: jetcobot_aa1f: [MOTION_REST]  (주문 시작에 0 자세)
+      - name: plate_toss            # 웍질 3묶음 사이 2초(앞 웍질 성공 뒤부터)
+        cook_arm_a: [MOTION_PICK_PLATE, MOTION_PLACE_PLATE, MOTION_PICK_TURNER]
+        cook_arm_b: [MOTION_WOK_TOSS_SOLO_TWICE, {wait: 2.0},
+                     MOTION_WOK_TOSS_SOLO_TWICE, {wait: 2.0},
+                     MOTION_WOK_TOSS_SOLO_TWICE]
+      - name: pour                  # 주걱 들고 POSE_8 대기 + 웍질 3묶음 끝난 뒤
+        cook_arm_b: [MOTION_WOK_TO_PLATE]
+      - name: serve                 # 웍은 기운 채(POSE_56)
+        cook_arm_a: [MOTION_SERVE_RICE]
+      - name: tools                 # 기운 웍은 HOME 금지, WOK_RETURN 으로만
+        cook_arm_a: [MOTION_PLACE_TURNER]
+        cook_arm_b: [MOTION_WOK_RETURN]
+      - name: push
+        cook_arm_a: [MOTION_MOVE_FOOD_PLATE]
+        # [수정 2026-12-21] aa1f 는 조리 순서에서 뺌: AMR 이 픽업에 도착하면 관제가 보내는 서빙
+        # LOAD 로 대기 자세 → 접시 이송 → 0 자세(cook_arm_poses.yaml jetcobot_aa1f.serving).
+        # 원래: jetcobot_aa1f: [MOTION_TRAY_OBS]  (밀기와 함께 대기 자세로)
+      - name: handoff
+        cook_arm_a: [MOTION_CELL_RETURN]
+        # 원래: jetcobot_aa1f: [MOTION_TRANSFER_PLATE, MOTION_REST]
 
-  # [수정 2026-12-10] 후라이드 치킨 튀기기(한 팔: 로봇1 aa85).
-  # 젯코봇 도구 후라이드_튀기기(29.5초, 자세 15개 = 자세 11 + 그리퍼 4):
-  # 튀김기 접시에 넣기. 자세 단위(mode steps)로 재생
+  # 치킨튀기기1215_02의 aa85 교시 31단계. 구버전 fried_chicken.json은 비교용으로 보존.
+  # [수정 2026-12-21] 사용자 지시: 관제가 메시지 1개(셀 작업 COOK_FRIED_CHICKEN)를 보내면
+  # 마스터가 튀김 전체를 맡음. 자세 파일(fried_chicken_1215_02.json) 재생 대신 이름 동작 순서.
+  #   fry: 튀김 대기 = 관제 params 의 fry_time(초). 없으면 배율 적용 전 600 s
+  #        → aa85 MOTION_COOK_FRIED_CHICKEN(익힘 카메라 확인 → 바구니 들어 털기 → 오른쪽 칸
+  #        → 카메라 접시 잡기 → 인계 자리 FRY_18 밀기)
+  #   handoff: aa85 초기자세(MOTION_CELL_RETURN). aa1f 이송은 서빙 LOAD 에서 실행.
+  # 시작 조건(사람): 바구니가 왼쪽 튀김기 칸, 익은 색 모형 조각, 접시 받침에 접시, 인계 자리 빔,
+  # AMR 쟁반 빈 파란 칸(쟁반 하나에 홈 하나: 볶음밥 뒤라면 쟁반을 비움).
+  # 대기 동안에도 aa85 를 잡음(볶음밥과 동시 진행은 아직 안 됨, 마스터 C-5 규칙 그대로)
+  # 예전 자세 파일 항목(file·mode steps·robot jetcobot_aa85)은 아래 주석으로 남김
+  #   file: motions/fried_chicken_1215_02.json / mode: steps / robot: jetcobot_aa85
+  #   arms: {robot1: cook_arm_a}
   COOK_FRIED_CHICKEN:
-    file: motions/fried_chicken.json
+    phases:
+      - name: fry
+        cook_arm_a: [{wait: 600.0, param: fry_time}, MOTION_COOK_FRIED_CHICKEN]
+        # [수정 2026-12-21] aa1f 는 조리 순서에서 뺌(서빙 LOAD 로 이송, 볶음밥과 같음)
+        # 원래: jetcobot_aa1f: [MOTION_REST]
+      - name: handoff
+        cook_arm_a: [MOTION_CELL_RETURN]
+        # 원래: jetcobot_aa1f: [MOTION_TRAY_OBS, MOTION_TRANSFER_PLATE, MOTION_REST]
+
+  # [수정 2026-12-21] 예전 COOK_FRIED_CHICKEN(자세 파일 재생). 교시 대조 시험
+  # (test_motion_audit, test_tool_motion)용으로 이름만 바꿔 남김. 관제는 보내지 않음
+  FRIED_CHICKEN_1215_02_STEPS:
+    file: motions/fried_chicken_1215_02.json
+    mode: steps
+    robot: jetcobot_aa85
     arms:
       robot1: cook_arm_a
 
@@ -104,6 +184,14 @@ jobs:
   CELL_RETURN:                    # 제자리로 돌아가기
     file: motions/fried_rice_22.json
     group: 제자리로 돌아가기
+    arms:
+      robot1: cook_arm_a
+      robot2: cook_arm_b
+  # [수정 2026-12-18] 웍질만(aab4 연속 웍질, 3배속 6번). aab4 가 웍 대기 자세(WOK_STANDBY)에서
+  # 3도 안이어야 움직임(아니면 ENTRY_MISMATCH)
+  WOK_TOSS:                    # 웍질
+    file: motions/fried_rice_22_wok.json
+    group: 웍질
     arms:
       robot1: cook_arm_a
       robot2: cook_arm_b

@@ -37,9 +37,17 @@ I/F 목록에 없음). 피드백 진행률은 그대로.
   조각 PICK_PLATE 등)은 젯코봇 도구에서 만든 동작 파일의 자세 목록을 자세마다
   구간 하나(그 팔만)로 보내고, 하위 작업 params_json 에 play = "steps" 를
   실어 구동부가 자세 하나씩 실행합니다. 설명: frybot_arm/tool_motion.py
+
+[수정 2026-12-19] 통합 3단계 1차, 이름 동작 순서(cell_motions.yaml 의 phases, 지금은
+  COOK_FRIED_RICE): 마스터는 어느 팔(aa85·aab4·aa1f)이 무슨 이름 동작을 언제 할지만
+  정함. 구간마다 팔별 목록을 동시에 실행하고(한 목록은 순서대로, {wait: 초} 는 앞 동작
+  성공 뒤부터), 구간의 팔이 모두 끝나야 다음 구간. 한 팔이 실패하면 다른 팔 동작을
+  취소하고 그 사유로 끝냄(자동 복구·재시도 없음). 하위 작업에 speed 를 싣지 않음.
+  시작 전 세 팔 READY 확인만 하고 마스터 J6 사전 검사는 하지 않음(사용자 결정).
 """
 # [수정 2026-12-04] 정정 1: import 묶음을 가이드 순서로(ruff I001, 한 줄씩)
 import json
+import math
 
 # [수정 2026-12-04] os, get_package_share_directory: 자세 파일 기본 경로
 # [수정 2026-12-14] 작업 지시 54(T-122): signal·sys 추가(종료 신호를 직접 받음)
@@ -49,7 +57,6 @@ import sys
 import threading
 import time
 
-from action_msgs.msg import GoalStatus
 from ament_index_python.packages import get_package_share_directory
 import rclpy
 from rclpy.action import ActionClient
@@ -61,14 +68,21 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
+from sensor_msgs.msg import JointState
+from std_msgs.msg import String
 # [수정 2026-12-11] 작업 지시 49: 장면 상태 발행과 함께 DurabilityPolicy·
 # QoSProfile·String import 삭제
 
 from frybot_arm import ARM_IDS
 from frybot_arm import MASTER_ACTION
 # [수정 2026-12-10] 젯코봇 도구 동작(config/cell_motions.yaml)
+from frybot_arm.core import action_wait
 from frybot_arm import job_params
+from frybot_arm.core import joint_motion
+from frybot_arm.core import ros_compat
 from frybot_arm import tool_motion
+from frybot_arm.core import wok_sync
+from frybot_arm.arm_motion import JOINTS
 
 # [수정 2026-12-11] 작업 지시 48 E(T-115): 공용 자료형은 cell_types 에서.
 # 셀 작업 시간표(TimelineRun)·CELL_JOBS·WOK_JOBS 는 지움
@@ -85,10 +99,48 @@ _POLL_SEC = 0.02
 _OFFLINE_SEC = 1.0
 # [수정 2026-12-14] 작업 지시 54(T-122): 노드 종료(SIGINT·SIGTERM)로 멈춘
 # 작업의 사유, 종료 신호 뒤 하위 작업 취소·결과를 기다리는 최대 시간(s,
-# _wait_results 2 s 포함), 이 시간(s) 안에 끝나지 않으면 프로세스를 바로 끝냄
+# action_wait 취소 대기 2 s 포함), 이 시간(s) 안에 끝나지 않으면 프로세스를 바로 끝냄
 SHUTDOWN_REASON = 'SHUTDOWN'
 SHUTDOWN_GRACE_SEC = 3.0
 EXIT_LIMIT_SEC = 4.5
+# [수정 2026-12-19] 이름 동작 순서에서 상위 params_json 중 하위 작업에 넘기는 값
+# (speed·play·keyframes 는 넘기지 않음)
+# [수정 2026-12-21] fry_time: 튀김 대기({wait, param: fry_time})에 쓰고 하위 작업에도 실음
+NAMED_PASS_KEYS = ('cook_task_id', 'menu', 'fry_time')
+# [수정 2026-12-21] 이름 동작별 하위 작업 결과 제한(초). 없으면 result_timeout_sec(300).
+# 튀김 전체는 대기 없이 180~210 s(추정)에 접시가 없으면 180 s 더 기다림: 바구니를 쥔
+# 구간에 300 s 취소가 나지 않게 관제 제한(420 s)보다 조금 짧게(aa85 탭 권고 12-21)
+NAMED_RESULT_SEC = {'MOTION_COOK_FRIED_CHICKEN': 400.0}
+
+
+def wait_sec(item: tuple, params: dict) -> float:
+    """[수정 2026-12-21] 이름 동작 순서의 대기 시간(초)을 정한다.
+
+    Args:
+        item: ('wait', 초) 또는 ('wait', params 이름, 기본 초).
+        params: 셀 작업 params_json 에서 넘긴 값(NAMED_PASS_KEYS).
+
+    Returns:
+        params 의 그 값이 양수 유한 숫자면 그 값, 아니면 기본 초.
+    """
+    if len(item) == 3:
+        v = params.get(item[1])
+        if (not isinstance(v, bool) and isinstance(v, (int, float))
+                and math.isfinite(v) and v > 0):
+            return float(v)
+    return float(item[-1])
+
+
+def cell_j6_paths(motion):
+    """각 팔의 실제 실행 순서를 유지한다. 번호는 그리퍼를 포함한 셀 단계 번호다."""
+    paths = {}
+    for i, (arm, kind, q) in enumerate(motion['steps'], 1):
+        if kind == 'pose':
+            # SubJob.to_params가 전송하는 정밀도와 일치시킨다.
+            paths.setdefault(arm, []).append((f'step{i}', round(q[5], 3)))
+    return paths
+
+
 # [수정 2026-12-11] 작업 지시 49: 장면 상태의 처음 값(cell_types.SCENE0)
 # 안내 주석 삭제(장면 상태 발행 삭제)
 
@@ -102,7 +154,19 @@ class ArmMasterController(Node):
         p = self.declare_parameter
         # arm_ids: 넘길 팔 목록. server_wait_sec: 팔 액션 서버를 기다릴 시간
         arm_ids = p('arm_ids', list(ARM_IDS)).value
+        # [수정 2026-12-18] aa1f 탭: 접시 이송 팔도 Master 를 거침(Task Manager →
+        # Master → /jetcobot_aa1f/arm_job, 예: AMR 이 도크에 서면 MOTION_TRANSFER_PLATE).
+        # 런치가 arm_ids 를 두 조리 팔로 주어도 더함. 빈 문자열이면 끔
+        transfer = p('transfer_arm', joint_motion.TRANSFER_ARM).value
+        if transfer and transfer not in arm_ids:
+            arm_ids = list(arm_ids) + [transfer]
         self._server_wait = p('server_wait_sec', 2.0).value
+        self._accept_sec = p('accept_timeout_sec', 5.0).value
+        self._result_sec = p('result_timeout_sec', 300.0).value
+        self._ready_sec = p('ready_timeout_sec', 5.0).value
+        for seconds in (self._server_wait, self._accept_sec, self._result_sec, self._ready_sec):
+            if not math.isfinite(seconds) or seconds <= 0:
+                raise ValueError('ArmJob 대기 시간은 유한한 양수여야 합니다.')
         cb = ReentrantCallbackGroup()
         # 팔 이름 -> 그 팔의 /<arm_id>/arm_job 액션 클라이언트
         self._arms = {
@@ -141,7 +205,10 @@ class ArmMasterController(Node):
         # 없음). Master 가 자기 하위 작업을 보낼 때는 팔 액션으로 바로 가서
         # 여기를 거치지 않음. 결과를 돌려주기 전에 지움
         self._busy = {}
+        self._unconfirmed = set()
+        self._pending = {}
         self._busy_lock = threading.Lock()
+        self.create_timer(.5, self._expire_pending, callback_group=cb)
         # [수정 2026-12-14] 작업 지시 54(T-122)(R09-19): 노드 종료 표시. 켜지면
         # _stop_reason 이 SHUTDOWN 을 돌려 하위 작업을 취소하고, 새 작업은
         # 거절. 전에는 Ctrl+C 에 실행기만 빠져나가 하위 목표를 취소하지 않았고
@@ -149,7 +216,16 @@ class ArmMasterController(Node):
         self.stopping = threading.Event()
         self._stop_t = None
         # [수정 2026-12-02] 셀 동작(두 팔 협동 동작 파일)
-        self._motions = self._load_motions(p('cell_motions', '').value)
+        self._motions = self._load_motions(
+            p('cell_motions', '').value, p('wok_order_sim', False).value)
+        self._clock_pub = self.create_publisher(String, wok_sync.TOPIC, 1)
+        self._j6_lock = threading.Lock()
+        self._j6 = {}
+        if self._motions:
+            for arm in arm_ids:
+                self.create_subscription(
+                    JointState, f'/{arm}/joint_states',
+                    lambda msg, a=arm: self._observe_j6(a, msg), 1, callback_group=cb)
         self.get_logger().info(
             f'arm master controller up: {", ".join(self._arms)}'
             # [수정 2026-12-11] 작업 지시 48 E(T-115): cell_plan 삭제
@@ -162,12 +238,13 @@ class ArmMasterController(Node):
     # 셀이 켜졌는지) 삭제. 셀 작업은 도구 동작(self._motions)만
 
     # [수정 2026-12-02] 새 메서드
-    def _load_motions(self, path: str) -> dict:
+    def _load_motions(self, path: str, wok_order_sim: bool = False) -> dict:
         """셀 동작 설정을 읽는다. 실패하면 셀 동작 없이 뜬다.
 
         Args:
             path: cell_motions.yaml 경로. 비우면 설치된 기본 파일, 'none'
                 이면 끔.
+            wok_order_sim: 가상 양팔 시험에서만 볶음밥 주문에 웍질을 포함한다.
 
         Returns:
             셀 작업 이름 → 동작(tool_motion.load_config 의 항목).
@@ -187,16 +264,51 @@ class ArmMasterController(Node):
         for job, m in list(motions.items()):
             # [수정 2026-12-10] 구동부는 자세 단위(steps)만 받음(점 재생은
             # 팀 자세 파일의 motion·windows 작업으로)
-            if m['mode'] != tool_motion.PLAY_STEPS:
+            # [수정 2026-12-19] 이름 동작 순서(named)도 받음
+            if m['mode'] not in (tool_motion.PLAY_STEPS, tool_motion.PLAY_NAMED):
                 self.get_logger().error(
-                    f'tool motion {job}: mode {m["mode"]} 은 지원 안 함(steps 만)')
+                    f'tool motion {job}: mode {m["mode"]} 은 지원 안 함(steps, named 만)')
                 del motions[job]
                 continue
-            missing = [a for a in m['arms'] if a not in self._arms]
+            used = {arm for arm, _, _ in m['steps']} | set(tool_motion.named_arms(m))
+            missing = sorted(used - self._arms.keys())
             if missing:
                 self.get_logger().error(
                     f'cell motion {job}: arms not in arm_ids: {missing}')
                 del motions[job]
+        rice = motions.get('COOK_FRIED_RICE')
+        # [수정 2026-12-19] 볶음밥이 이름 동작 순서면 옛 51단계 기준의 양팔 웍질
+        # 가상 시험(wok_order_sim)은 쓸 수 없음(그 경우 아래에서 볶음밥을 뺌)
+        if rice and rice['mode'] != tool_motion.PLAY_STEPS:
+            rice = None
+        if wok_order_sim:
+            # 검증에 실패하면 원래 동작으로 대체하지 않고 주문을 거절한다.
+            motions.pop('COOK_FRIED_RICE', None)
+        # [수정 2026-12-18] 볶음밥에 이름 동작 단계(aab4 웍질)가 있어도 양팔 웍질
+        # 가상 시험은 원래 50단계(이름 동작을 뺀 것) 기준으로 확인·재생한다
+        if rice:
+            rice = dict(rice, steps=[s for s in rice['steps'] if s[1] != 'motion'])
+        if rice and {s[0] for s in rice['steps']} == set(ARM_IDS):
+            try:
+                rows = wok_sync.tracks()
+                motions[wok_sync.PAIR] = dict(
+                    rice, name=wok_sync.PAIR,
+                    steps=[(arm, 'pose', rows[arm][0]) for arm in ARM_IDS])
+                # 22번 원본 교시의 삽입점을 다시 확인한다.
+                preview = wok_sync.tracks(True)
+                steps = rice['steps']
+                if (len(steps) == 50 and steps[17] == (wok_sync.A, 'gripper', 0)
+                        and steps[18] == (wok_sync.A, 'pose', preview[wok_sync.A][0])
+                        and steps[19] == (wok_sync.B, 'pose', preview[wok_sync.B][0])):
+                    motions[wok_sync.PREVIEW] = dict(
+                        rice, name=wok_sync.PREVIEW, wok_preview=True)
+                    if wok_order_sim:
+                        motions['COOK_FRIED_RICE'] = motions[wok_sync.PREVIEW]
+                        self.get_logger().info('COOK_FRIED_RICE: 19단계 뒤 양팔 웍질 (FakeBackend 전용)')
+            except (OSError, ValueError, KeyError) as exc:
+                self.get_logger().error(f'웍질 자료 확인 필요: {exc}')
+        if wok_order_sim and 'COOK_FRIED_RICE' not in motions:
+            self.get_logger().error('COOK_FRIED_RICE 비활성화: 웍질 자료 또는 연결 자세 불일치')
         return motions
 
     # [수정 2026-12-11] 작업 지시 48 E(T-115): _setup_cell(cook_cell.yaml 배치와
@@ -235,6 +347,12 @@ class ArmMasterController(Node):
             self.get_logger().warning(f'{goal.job} rejected: {why}')
             return GoalResponse.REJECT
         # [수정 2026-12-01] 셀 작업은 셀이 켜져 있고 아는 작업일 때만
+        if not math.isfinite(goal.duration) or goal.duration < 0:
+            return GoalResponse.REJECT
+        try:
+            job_params.load(goal.params_json)
+        except ValueError:
+            return GoalResponse.REJECT
         if goal.arm_id == CELL_ID:
             # [수정 2026-12-02] 젯코봇 도구 동작은 cook_cell 과 상관없이 받음
             # [수정 2026-12-11] 작업 지시 47 C-5(T-109): 셀 작업도 쓰는 팔을
@@ -261,8 +379,9 @@ class ArmMasterController(Node):
             return sorted(self._arms)
         # 협동 궤적(mode traj)은 arms, 자세 단위(mode steps, 볶음밥 22)는
         # steps 의 팔 이름에 팔이 있음(steps 면 arms 가 비어 있음)
+        # [수정 2026-12-19] 이름 동작 순서(named)는 phases 의 팔
         arms = set(m.get('arms') or {}) | {
-            s[0] for s in m.get('steps') or ()}
+            s[0] for s in m.get('steps') or ()} | set(tool_motion.named_arms(m))
         return sorted(arms) if arms else sorted(self._arms)
 
     def _claim(self, goal: ArmJob.Goal) -> GoalResponse:
@@ -276,16 +395,34 @@ class ArmMasterController(Node):
         """
         arms = self._goal_arms(goal)
         with self._busy_lock:
+            if self._unconfirmed.intersection(arms):
+                self.get_logger().warning(f'{goal.job} 거절: 하위 목표 종료 미확인 {arms}')
+                return GoalResponse.REJECT
             used = {a: self._busy[a] for a in arms if a in self._busy}
             if used:
                 self.get_logger().warning(
                     f'{goal.arm_id}/{goal.job} rejected: arm busy '
                     + ', '.join(f'{a} <- {w}' for a, w in used.items()))
                 return GoalResponse.REJECT
+            self._pending[id(goal)] = (goal, time.monotonic())
             for a in arms:
                 self._busy[a] = (f'{goal.arm_id}/{goal.job}'
                                  f'({goal.task_id or "-"})')
         return GoalResponse.ACCEPT
+
+    def _expire_pending(self):
+        # 수락 응답 전송 자체가 실패하면 rclpy는 execute 콜백을 호출하지 않는다.
+        with self._busy_lock:
+            for key, (goal, accepted) in list(self._pending.items()):
+                if time.monotonic() - accepted > self._accept_sec:
+                    del self._pending[key]
+                    for arm in self._goal_arms(goal):
+                        self._busy.pop(arm, None)
+                    self.get_logger().warning(f'{goal.job} 실행 전 수락 만료')
+
+    def _unresolved(self, arm):
+        with self._busy_lock:
+            self._unconfirmed.add(arm)
 
     def _release(self, goal: ArmJob.Goal) -> None:
         """작업이 쓰던 팔 표시를 지운다(결과를 돌려주기 전)."""
@@ -304,7 +441,13 @@ class ArmMasterController(Node):
         Returns:
             _run_goal 의 결과.
         """
+        with self._busy_lock:
+            claim = self._pending.pop(id(gh.request), None)
+        if claim is None:
+            return self._finish(gh, gh.request.job, 'REJECTED')
         try:
+            if time.monotonic() - claim[1] > self._accept_sec:
+                return self._finish(gh, gh.request.job, 'ARM_TIMEOUT')
             return self._run_goal(gh)
         finally:
             self._release(gh.request)
@@ -349,49 +492,112 @@ class ArmMasterController(Node):
                 if reason == 'OK':
                     self._motion.commit([ph])
                 return self._finish(gh, goal.job, reason)
-        arm = self._arms[goal.arm_id]
-        if not arm.wait_for_server(timeout_sec=self._server_wait):
-            gh.abort()
-            return ArmJob.Result(success=False, reason='ARM_OFFLINE')
-        sent = arm.send_goal_async(
-            goal, feedback_callback=lambda fb: self._feedback(gh, fb))
-        while not sent.done():
-            time.sleep(_POLL_SEC)
-        child = sent.result()
-        if not child.accepted:
-            gh.abort()
-            return ArmJob.Result(success=False, reason='REJECTED')
-        # 결과를 기다리며, 취소 요청이 오면 팔 쪽 목표에 한 번 넘김
-        result_future = child.get_result_async()
-        cancel_sent = False
-        why = ''   # [수정 2026-12-05] 작업 지시 28 2번: 관제 정지 사유
-        while not result_future.done():
-            stop = self._stop_reason(gh)
-            if stop and not cancel_sent:
-                child.cancel_goal_async()
-                cancel_sent = True
-                why = '' if stop == 'CANCELED' else stop
-            time.sleep(_POLL_SEC)
-        # 팔의 결과 상태대로 이 목표도 끝냄(취소, 성공, 그 밖은 중단)
-        wrapped = result_future.result()
-        result = wrapped.result
-        # [수정 2026-12-05] 작업 지시 28 2번: 관제 정지로 취소했으면 그 사유로
-        # 중단(취소 요청이 없는 목표는 canceled 로 끝낼 수 없음)
-        if why and not result.success:
-            gh.abort()
-            result.reason = why
-        elif wrapped.status == GoalStatus.STATUS_CANCELED:
-            gh.canceled()
-            result.reason = result.reason or 'CANCELED'
-        elif result.success:
-            gh.succeed()
-            # [수정 2026-12-11] 작업 지시 48 E(T-115): 대기 자세 복귀 뒤 웍질을
-            # 처음(toss1)부터 하게 하던 처리 삭제(웍질 궤적을 지움)
-        else:
-            gh.abort()
-        return result
+        reason, replies = self._dispatch(gh, {
+            goal.arm_id: (goal, lambda fb: self._feedback(gh, fb))})
+        if reason:
+            return self._finish(gh, goal.job, reason)
+        gh.succeed()
+        return replies[goal.arm_id]
 
-    # ---- [수정 2026-12-01] 양팔 조리 셀 ----
+    def _dispatch(self, gh, requests, timeout=None, pulse=None, stop=None):
+        # [수정 2026-12-19] stop: 멈출 사유를 돌려주는 함수(이름 동작 순서에서 다른 팔
+        # 목록이 실패하면 이 팔도 멈추게). 없으면 상위 목표의 취소·정지·종료만 봄
+        return action_wait.dispatch(
+            self._arms, requests, stop or (lambda: self._stop_reason(gh)), self.get_logger(),
+            server_wait=self._server_wait, accept_sec=self._accept_sec,
+            result_sec=timeout or self._result_sec, uncertain=self._unresolved, pulse=pulse)
+
+    def _check_arms(self, gh, motion):
+        """그리퍼 전용 단계도 포함한다. 구버전의 일반 OK는 준비 응답이 아니다."""
+        check = (wok_sync.CHECK if motion.get('wok_preview')
+                 else joint_motion.READY_JOB)
+        # [수정 2026-12-19] 이름 동작 순서(named)는 phases 의 팔 모두
+        arms = {s[0] for s in motion['steps']} | set(tool_motion.named_arms(motion))
+        requests = {
+            arm: (ArmJob.Goal(arm_id=arm, job=check,
+                              task_id=gh.request.task_id), None)
+            for arm in sorted(arms)}
+        reason, replies = self._dispatch(gh, requests, self._ready_sec)
+        if reason:
+            return reason
+        for arm in requests:
+            if replies[arm].reason != joint_motion.READY_OK:
+                return f'STATE_UNCONFIRMED arm={arm}'
+        return ''
+
+    def _observe_j6(self, arm, msg):
+        """joint_states는 라디안이며 축 순서는 이름으로 확인한다."""
+        angle = None
+        if len(msg.name) == len(msg.position) and msg.name.count(JOINTS[5]) == 1:
+            angle = math.degrees(msg.position[msg.name.index(JOINTS[5])])
+        with self._j6_lock:
+            self._j6[arm] = (time.monotonic(), angle)
+
+    def _check_cell_j6(self, gh, motion):
+        try:
+            for arm, kind, value in motion['steps']:
+                if kind == 'pose':
+                    joint_motion.check_angles(value)
+                elif kind == 'motion':     # [수정 2026-12-18] 허용된 이름 동작만
+                    if value not in tool_motion.STEP_MOTIONS.get(arm, {}):
+                        return 'BAD_PARAMS'
+                elif kind != 'gripper' or type(value) is not int or not 0 <= value <= 100:
+                    return 'BAD_PARAMS'
+        except ValueError as exc:
+            return str(exc)
+        paths = cell_j6_paths(motion)
+        for arm, path in paths.items():
+            problem = joint_motion.j6_path_error(path)
+            if problem:
+                return f'{problem} arm={arm}'
+        # 그리퍼가 첫 단계인 경우에도 양팔의 진입 구간을 먼저 확인한다.
+        started = time.monotonic()
+        while True:
+            stop = self._stop_reason(gh)
+            if stop:
+                return stop
+            with self._j6_lock:
+                samples = dict(self._j6)
+            now = time.monotonic()
+            pending = []
+            for arm, path in paths.items():
+                stamp, angle = samples.get(arm, (0, None))
+                if stamp < started or now - stamp > _OFFLINE_SEC or angle is None:
+                    pending.append(arm)
+                    continue
+                label, target = path[0]
+                problem = joint_motion.j6_problem(angle, target, 'current', label)
+                if problem:
+                    return f'{problem} arm={arm}'
+            if not pending:
+                return ''
+            if now - started >= self._server_wait:
+                self.get_logger().warning(f'J6 joint_states 수신 시간 초과: {pending}')
+                return 'ARM_OFFLINE'
+            time.sleep(_POLL_SEC)
+
+    def _run_wok(self, gh, job, speed, done, total):
+        clock = wok_sync.Conductor(self._clock_pub, job)
+        duration = wok_sync.duration(job)
+        params = json.dumps(dict(cell_job=job, digest=wok_sync.DIGEST,
+                                 session=clock.session, speed=speed))
+
+        def feedback(arm, msg):
+            clock.observe(arm, msg.feedback)
+            if not msg.feedback.phase.endswith((':armed', ':synced')):
+                self._cell_feedback(gh, arm, msg, (done, duration, total))
+
+        requests = {
+            arm: (ArmJob.Goal(task_id=gh.request.task_id, arm_id=arm,
+                              job=wok_sync.CHILD, duration=duration, params_json=params),
+                  lambda msg, a=arm: feedback(a, msg))
+            for arm in ARM_IDS}
+        reason, replies = self._dispatch(gh, requests, pulse=clock.pulse)
+        if reason:
+            return reason
+        if clock.frame != clock.last or any(r.reason != 'OK' for r in replies.values()):
+            return 'WOK_INCOMPLETE'
+        return 'OK'
 
     def _execute_cell(self, gh: ServerGoalHandle) -> ArmJob.Result:
         """셀 작업 하나를 구간별로 두 팔에 보내고 맞춘다.
@@ -407,12 +613,37 @@ class ArmMasterController(Node):
         # [수정 2026-12-02] 셀 동작: 동작 파일의 두 팔 궤적
         if goal.job in self._motions:
             m = self._motions[goal.job]
+            # [수정 2026-12-19] 이름 동작 순서(볶음밥): 팔별 목록 + 구간 끝 합류.
+            # 마스터 J6 사전 검사는 하지 않음(사용자 결정: 세 팔 READY 확인 + 각
+            # 동작의 자체 진입 검사). 치킨·옛 자세 단위 경로는 아래 그대로
+            if m['mode'] == tool_motion.PLAY_NAMED:
+                return self._finish(gh, goal.job, self._run_named(gh, m))
+            # 상위 피드백과 결과에는 관제의 작업명을 유지한다.
+            job = wok_sync.PREVIEW if m.get('wok_preview') else goal.job
+            if job in wok_sync.JOBS:
+                speed = job_params.load(goal.params_json).get('speed', m['speed'])
+                if type(speed) is not int or not 1 <= speed <= m['speed']:
+                    return self._finish(gh, goal.job, 'BAD_PARAMS')
+                m = dict(m, speed=speed)
+            problem = self._check_cell_j6(gh, m) or self._check_arms(gh, m)
+            if problem:
+                return self._finish(gh, goal.job, problem)
+            if job == wok_sync.PAIR:
+                reason = self._run_wok(gh, job, m['speed'], 0., wok_sync.duration(job))
+                return self._finish(gh, goal.job, reason)
             # [수정 2026-12-09] 자세 단위(mode steps): 자세마다 구간 하나,
             # 그 자세의 팔만 움직이고 끝나야 다음 자세(두 팔 차례 그대로)
-            phases = tool_motion.plan_steps(goal.job, m)
+            try:
+                phases = tool_motion.plan_steps(job, m)
+            except ValueError as exc:
+                self.get_logger().warning(str(exc))
+                return self._finish(gh, goal.job, 'BAD_PARAMS')
             extra = {'play': tool_motion.PLAY_STEPS, 'speed': m['speed']}
             total = sum(max(s.duration for s in ph.subjobs.values())
                         for ph in phases)
+            if job == wok_sync.PREVIEW:
+                extra['play'] = wok_sync.PREVIEW
+                total += wok_sync.duration(job)
             self.get_logger().info(
                 f'tool motion {goal.job}: {m["name"]}, {m["mode"]}, '
                 f'{len(phases)} phase(s), {total:.1f} s planned')
@@ -422,7 +653,12 @@ class ArmMasterController(Node):
             # 분기 삭제. _on_goal 이 도구 동작만 받으므로 여기 오지 않음
             return self._finish(gh, goal.job, 'NO_POSE')
         done = 0.0
-        for ph in phases:
+        for index, ph in enumerate(phases):
+            if job == wok_sync.PREVIEW and index == 19:
+                reason = self._run_wok(gh, job, m['speed'], done, total)
+                if reason != 'OK':
+                    return self._finish(gh, goal.job, reason)
+                done += wok_sync.duration(job)
             reason = self._run_phase(gh, goal, ph, done, total, extra)
             if reason != 'OK':
                 return self._finish(gh, goal.job, reason)
@@ -434,9 +670,156 @@ class ArmMasterController(Node):
     # [수정 2026-12-11] 작업 지시 48 E(T-115): _execute_timeline(젓기 시간표
     # 셀 작업)과 _execute_wok(웍 팔 STIR_FRY 웍질 궤적) 삭제
 
+    # [수정 2026-12-19] 통합 3단계 1차: 이름 동작 순서 실행(신규)
+    def _run_named(self, gh: ServerGoalHandle, m: dict) -> str:
+        """이름 동작 순서를 구간별로 실행한다.
+
+        시작 전에 순서의 팔 모두에 준비 확인(READY)을 보낸다. 구간마다 팔별
+        목록을 동시에 실행하고, 구간의 팔이 모두 끝나야 다음 구간으로 간다.
+
+        Args:
+            gh: 셀 작업 목표 핸들.
+            m: tool_motion.load_named 의 결과.
+
+        Returns:
+            'OK' 또는 첫 실패 사유(취소·정지·종료 포함).
+        """
+        goal = gh.request
+        problem = self._check_arms(gh, m)
+        if problem:
+            return problem
+        # 하위 작업에는 위치 정보만 넘김. speed·play·keyframes 는 싣지 않음
+        # (관제가 speed 를 보내도 넘기지 않음: 속도는 각 팔의 설정)
+        up = job_params.load_or_empty(goal.params_json)
+        base = {k: up[k] for k in NAMED_PASS_KEYS if k in up}
+        def seconds(item):
+            return wait_sec(item, base) if item[0] == 'wait' else item[-1]
+
+        lens = [max(sum(map(seconds, lane)) for lane in lanes.values())
+                for _, lanes in m['phases']]
+        total, done = sum(lens), 0.0
+        self.get_logger().info(
+            f'named order {goal.job}: {len(lens)} phase(s), {total:.1f} s planned, '
+            f'arms {", ".join(tool_motion.named_arms(m))}')
+        started = time.monotonic()
+        for (name, lanes), ph_len in zip(m['phases'], lens):
+            t0 = time.monotonic()
+            self.get_logger().info(f'{goal.job}/{name} start: ' + '; '.join(
+                f'{arm}=' + ' > '.join(i[1] if i[0] == 'motion' else f'wait{seconds(i):g}'
+                                       for i in lane) for arm, lane in lanes.items()))
+            reason = self._run_lanes(gh, name, lanes, base, done, total)
+            self.get_logger().info(
+                f'{goal.job}/{name} -> {reason} ({time.monotonic() - t0:.1f} s, '
+                f'order {time.monotonic() - started:.1f} s)')
+            if reason != 'OK':
+                return reason
+            done += ph_len
+        return 'OK'
+
+    def _run_lanes(self, gh: ServerGoalHandle, phase: str, lanes: dict,
+                   base: dict, done: float, total: float) -> str:
+        """한 구간의 팔별 목록을 동시에 실행하고 모두 끝날 때까지 기다린다.
+
+        한 팔이 실패하면 나머지 팔의 진행 중 하위 작업을 취소하고(action_wait
+        가 취소 결과를 기다림) 그 팔의 다음 할 일은 보내지 않는다.
+
+        Args:
+            gh: 셀 작업 목표 핸들.
+            phase: 구간 이름.
+            lanes: 팔 id → [('motion', 이름, 초) | ('wait', 초)
+                | ('wait', params 이름, 기본 초)].
+            base: 하위 작업 params_json 에 함께 실을 값.
+            done: 앞 구간들의 예상 시간 합(초, 진행률용).
+            total: 전체 예상 시간(초).
+
+        Returns:
+            'OK' 또는 첫 실패 사유.
+        """
+        failed, lock, halt = [], threading.Lock(), threading.Event()
+
+        def stop() -> str:
+            return self._stop_reason(gh) or ('CANCELED' if halt.is_set() else '')
+
+        def fail(reason: str) -> None:
+            with lock:
+                if not failed:
+                    failed.append(reason)
+                halt.set()
+
+        def run(arm: str, lane: list) -> None:
+            offset = done
+            try:
+                for item in lane:
+                    if item[0] == 'wait':
+                        # [수정 2026-12-21] params 값 대기(예: 관제 fry_time)
+                        reason = self._named_wait(wait_sec(item, base), stop)
+                    else:
+                        reason = self._named_motion(gh, arm, item[1], item[2], phase,
+                                                    base, stop, (offset, item[2], total))
+                    if reason != 'OK':
+                        fail(reason)
+                        return
+                    offset += wait_sec(item, base) if item[0] == 'wait' else item[-1]
+            except Exception as exc:   # noqa: BLE001  다른 팔도 멈추게 사유로 남김
+                fail(f'{type(exc).__name__}: {exc}')
+
+        threads = [threading.Thread(target=run, args=(arm, lane), daemon=True,
+                                    name=f'lane-{arm}') for arm, lane in lanes.items()]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return failed[0] if failed else (self._stop_reason(gh) or 'OK')
+
+    def _named_motion(self, gh: ServerGoalHandle, arm: str, job: str, sec: float,
+                      phase: str, base: dict, stop, times: tuple) -> str:
+        """팔 하나에 이름 동작 하나를 보내고 결과를 기다린다(재전송 없음).
+
+        Args:
+            gh: 셀 작업 목표 핸들.
+            arm: 팔 id.
+            job: 이름 동작(MOTION_*).
+            sec: 예상 시간(초). 하위 목표 duration(대역 팔 재생 시간)과 진행률.
+            phase: 구간 이름.
+            base: params_json 에 함께 실을 값.
+            stop: 멈출 사유를 돌려주는 함수.
+            times: (앞 시간 합, 이 동작 예상 시간, 전체 예상 시간) 초.
+
+        Returns:
+            'OK'(팔이 정확히 성공을 돌려줌) 또는 실패 사유.
+        """
+        goal = gh.request
+        child = ArmJob.Goal(task_id=goal.task_id, arm_id=arm, job=job,
+                            duration=float(sec), params_json=json.dumps(
+                                dict(base, cell_job=goal.job, phase=phase)))
+        self.get_logger().info(f'sub-goal {goal.job}/{phase} -> /{arm}/arm_job job={job}')
+        t0 = time.monotonic()
+        reason, _ = self._dispatch(gh, {arm: (child, lambda fb: self._cell_feedback(
+            gh, arm, fb, times))}, NAMED_RESULT_SEC.get(job), stop=stop)
+        reason = reason or 'OK'
+        self.get_logger().info(
+            f'sub-goal {goal.job}/{phase} {arm} {job} -> {reason} '
+            f'({time.monotonic() - t0:.1f} s)')
+        return reason
+
+    @staticmethod
+    def _named_wait(sec: float, stop) -> str:
+        """팔 목록 안의 대기(앞 동작 성공 뒤부터 셈). 멈출 사유가 생기면 바로 끝낸다."""
+        end = time.monotonic() + sec
+        while True:
+            reason = stop()
+            if reason:
+                return reason
+            left = end - time.monotonic()
+            if left <= 0:
+                return 'OK'
+            time.sleep(min(_POLL_SEC, left))
+
     def _finish(self, gh: ServerGoalHandle, job: str,
                 reason: str) -> ArmJob.Result:
         """셀 작업 목표를 끝낸다(성공·취소·중단)."""
+        if reason == 'OK':
+            reason = self._stop_reason(gh) or reason
         self.get_logger().info(f'{job} -> {reason}')
         if reason == 'OK':
             gh.succeed()
@@ -463,83 +846,29 @@ class ArmMasterController(Node):
         Returns:
             'OK' 또는 실패 사유(ARM_OFFLINE, CANCELED, REJECTED, 팔의 사유).
         """
-        # 모든 팔이 보여야 시작(한 팔이라도 없으면 아무 팔도 움직이지 않음)
-        for arm_id in ph.subjobs:
-            if not self._arms[arm_id].wait_for_server(
-                    timeout_sec=self._server_wait):
-                self.get_logger().warning(f'{arm_id} offline')
-                return 'ARM_OFFLINE'
-        # [수정 2026-12-11] 작업 지시 48 C(R09-22, T-113): JSON 객체가 아니면
-        # 빈 값(전에는 목록·숫자면 update 에서 예외로 셀 작업이 끝나지 않음)
         extra = job_params.load_or_empty(goal.params_json)
+        for key in ('cell_job', 'phase', 'play', 'keyframes'):
+            extra.pop(key, None)
         extra.update(more or {})
         cell_job = goal.job
         # [수정 2026-12-11] 작업 지시 49: 장면 상태용 키프레임 이벤트 모으기
         # (events·fired) 삭제
         ph_len = max(s.duration for s in ph.subjobs.values())
-        sent = {}
+        requests = {}
         for arm_id, sub in ph.subjobs.items():
             child = ArmJob.Goal(
                 task_id=goal.task_id, arm_id=arm_id, job=sub.job,
                 duration=float(sub.duration),
                 params_json=json.dumps(sub.to_params(
-                    cell_job, ph.name, **{k: v for k, v in extra.items()
-                                          if k != 'keyframes'})))
+                    cell_job, ph.name, **extra)))
             self.get_logger().info(
                 f'sub-goal {cell_job}/{ph.name} -> /{arm_id}/arm_job '
                 f'job={sub.job} duration={sub.duration:.2f} '
                 f'keyframes={len(sub.keyframes)}')
-            sent[arm_id] = self._arms[arm_id].send_goal_async(
-                child, feedback_callback=(
-                    lambda fb, a=arm_id: self._cell_feedback(
-                        gh, a, fb, (t_done, ph_len, t_total))))
-        handles = {}
-        while len(handles) < len(sent):
-            for arm_id, fut in sent.items():
-                if arm_id not in handles and fut.done():
-                    handles[arm_id] = fut.result()
-            time.sleep(_POLL_SEC)
-        if not all(h.accepted for h in handles.values()):
-            self._cancel_all(handles)
-            return 'REJECTED'
-        results = {a: h.get_result_async() for a, h in handles.items()}
-        gone = {a: None for a in handles}
-        while not all(f.done() for f in results.values()):
-            # [수정 2026-12-05] 작업 지시 28 2번: 취소와 관제 정지
-            stop = self._stop_reason(gh)
-            if stop:
-                self._cancel_all(handles, results)
-                self._wait_results(results)
-                return stop
-            now = time.time()
-            for a, f in results.items():
-                if f.done():
-                    res = f.result()
-                    if res.status != GoalStatus.STATUS_SUCCEEDED:
-                        self._cancel_all(handles, results)
-                        self._wait_results(results)
-                        return res.result.reason or 'ARM_FAIL'
-                    continue
-                # 하위 작업 중 팔 노드가 사라지면 결과가 오지 않음
-                if self._arms[a].server_is_ready():
-                    gone[a] = None
-                elif gone[a] is None:
-                    gone[a] = now
-                elif now - gone[a] > _OFFLINE_SEC:
-                    self.get_logger().warning(f'{a} went offline')
-                    self._cancel_all(handles, results)
-                    return 'ARM_OFFLINE'
-            time.sleep(_POLL_SEC)
-        for a, f in results.items():
-            res = f.result()
-            self.get_logger().info(
-                f'sub-result {cell_job}/{ph.name} <- {a} '
-                f'success={res.result.success} reason={res.result.reason}')
-            if res.status != GoalStatus.STATUS_SUCCEEDED:
-                return res.result.reason or 'ARM_FAIL'
-        # [수정 2026-12-11] 작업 지시 49: 구간 끝에 놓친 키프레임 이벤트를
-        # 장면 상태에 적용하던 부분 삭제
-        return 'OK'
+            requests[arm_id] = (child, lambda fb, a=arm_id: self._cell_feedback(
+                gh, a, fb, (t_done, ph_len, t_total)))
+        reason, _ = self._dispatch(gh, requests)
+        return reason or 'OK'
 
     # [수정 2026-12-14] 작업 지시 54(T-122)(R09-19): 신규. 신호를 받은 그 자리
     # (main 의 신호 처리기)에서 부름
@@ -595,23 +924,6 @@ class ArmMasterController(Node):
             return SHUTDOWN_REASON
         return self._fms.reason()
 
-    def _cancel_all(self, handles: dict, results: dict | None = None):
-        """끝나지 않은 하위 작업을 모두 취소한다."""
-        for a, h in handles.items():
-            if results is None or not results[a].done():
-                h.cancel_goal_async()
-                self.get_logger().info(f'cancel {a} sub-job')
-
-    @staticmethod
-    def _wait_results(results: dict, timeout: float = 2.0) -> None:
-        """취소한 하위 작업의 결과를 잠깐 기다린다."""
-        t0 = time.time()
-        while (not all(f.done() for f in results.values())
-               and time.time() - t0 < timeout):
-            time.sleep(_POLL_SEC)
-
-    # [수정 2026-12-11] 작업 지시 49: 키프레임 이벤트 적용(인자 events·
-    # fired)을 지우고 진행률 전달만 남김
     def _cell_feedback(self, gh: ServerGoalHandle, arm_id: str, fb,
                        times: tuple) -> None:
         """하위 작업 피드백을 상위 목표의 진행으로 낸다.
@@ -695,7 +1007,13 @@ def main() -> None:
         while rclpy.ok() and not node.shutdown_ready():
             executor.spin_once(timeout_sec=0.1)
     finally:
-        executor.shutdown(timeout_sec=0, wait_for_threads=False)
+        # 마지막 spin_once가 예약한 콜백이 실행기 가드 해제와 겹치지 않도록
+        # 새 입력을 끊고 한 주기만 비운다. SDK 작업의 무기한 종료 대기는 금지.
+        executor.remove_node(node)
+        if rclpy.ok():
+            executor.spin_once(timeout_sec=0.05)
+        # [수정 2026-12-17] 구버전 rclpy 장비에서 실행해도 TypeError 가 없게
+        ros_compat.shutdown_executor(executor)
         node.destroy_node()
         rclpy.try_shutdown()
 

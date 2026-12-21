@@ -3,6 +3,8 @@
 로봇(mobile_controller)이 /fleet/arm_status 에 OFFLINE 을 실으면(팔 구동부
 보고를 받은 적 없음 = 연결 안 됨, 3초 넘게 끊김 = 연결 두절) 관제는 그
 로봇을 오류로 치지 않고(안내·이동은 됨) 서빙·회수만 다른 로봇에 준다.
+[수정 2026-12-21] 작업 지시 95(T-154): 기본은 늘 온라인이라, 이 시험은
+serving_arm_always_online=False 로 예전 동작을 봄.
 모의 함대(MockFleet, test_map_v06b) pinky1 홈 H1, pinky2 홈 H2.
 """
 import os
@@ -16,7 +18,8 @@ from frybot_control.mock_fleet import TimeModel  # noqa: E402
 def _world() -> MockFleet:
     os.environ['FRYBOT_MAP_ID'] = 'test_map_v06b'
     w = MockFleet(['pinky1', 'pinky2'], TimeModel('ideal', 0.08), dt=0.1,
-                  pv_base=0, scheduler='min_cost_eta_rh', planner='ccbs')
+                  pv_base=0, scheduler='min_cost_eta_rh', planner='ccbs',
+                  serving_arm_always_online=False)
     w.place('pinky1', 'H1')
     w.place('pinky2', 'H2')
     return w

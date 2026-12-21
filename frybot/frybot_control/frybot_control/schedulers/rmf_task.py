@@ -62,6 +62,9 @@ class RmfTaskScheduler(MinCostScheduler):
                 t += ph[2]
             # [수정 2026-12-16] 작업 지시 66: 서 있는 단계(지금 서 있으면
             # 남은 시간)
+            # [수정 2026-12-21] 작업 지시 93: 입구에서 도는 시간
+            elif ph[0] == 'turn':
+                t += ph[2]
             elif ph[0] == 'hold':
                 now_ = ph is task.phases[task.pi] and task.hold_left >= 0
                 t += task.hold_left if now_ else ph[2]
@@ -109,7 +112,7 @@ class RmfTaskScheduler(MinCostScheduler):
                 for ph in t.phases[i + 1:]:
                     if ph[0] == 'move':
                         break
-                    if ph[0] in ('arm', 'hold'):
+                    if ph[0] in ('arm', 'hold', 'turn'):
                         sec += ph[2]
                 return sec
             (i0, first), (i1, last) = moves[0], moves[-1]

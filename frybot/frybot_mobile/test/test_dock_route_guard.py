@@ -10,6 +10,7 @@ import types
 
 import pytest
 
+from frybot_control.layout import Graph
 from frybot_mobile import mobile_controller as mcm
 
 # test_map_v07: D1_IN(0.124, 0.2015) -> D1_STOP(0.014, 0.2015), 후진 도크
@@ -84,6 +85,10 @@ def _ctrl(x: float, dock_fail: str = ''):
     # [수정 2026-12-17] 작업 지시 72: 조리대 대기 줄이 없는 지도
     c.md_in, c.queue_spots, c.faced_gh = '', {}, None
     c.chargers = set()  # [수정 2026-12-17] T-133
+    # [수정 2026-12-21] 작업 지시 93: 입구에서 돌지 않는 지도
+    c.greet_yaw, c.greet_node = None, 'B5'
+    # [수정 2026-12-21] 작업 지시 94: 옆 홈 판단용 로드맵
+    c.road = Graph('test_map_v07')
     c.calls = []
     c._rear_blocked = lambda: False
     c.pub_cmd = types.SimpleNamespace(publish=lambda m: None)

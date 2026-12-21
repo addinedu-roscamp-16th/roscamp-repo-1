@@ -103,16 +103,17 @@ ros2 launch frybot_arm cooking.launch.py
 | `planner` | `ccbs` | `sipp`, `ccbs`, `cbs`, `od_id`, `mstar` (뒤의 둘은 비교용) |
 | `rviz` | `true` | RViz 표시 |
 | `serving_arm` | 없음 | `real`이면 서빙 팔 작업을 `/<로봇>/serving_arm/arm_job`으로 넘김 |
-| `serving_robots` | 없음 | SERVE·COLLECT를 맡길 로봇(쉼표) |
+| `serving_robots` | 없음 | SERVE·COLLECT를 맡길 로봇(쉼표). 비우면 모든 로봇(실기기도 2026-12-21부터) |
+| `serving_arm_always_online` | `true` | 서빙 팔이 끊겨도 관제가 온라인으로 봄. `false`면 "연결 안 됨"을 보이고 그 로봇에 서빙·회수를 주지 않음. `serving_robots`의 기본값은 바뀌지 않으므로 비어 있으면 여전히 모든 로봇이 후보. 실물 팔 로봇의 구동부가 꺼져 있으면 서빙이 배정된 뒤 팔 작업이 `ARM_OFFLINE`으로 보류되고, 음식 받는 곳을 막아 다른 로봇의 서빙도 멈출 수 있음(시뮬에서 확인). 구동부를 먼저 켜거나 `serving_robots`에 서빙을 맡길 로봇만 적음. |
 | `cook_time_scale` | `20` | 조리 시간 축소 |
-| `voice` | `true` | 단계별 음성 안내를 이 PC 스피커로 냄. 실기기는 로봇의 LCD·LED(`expression:=true`)도 켬. LCD 는 안내 시작·서빙 완료 때 happy 1회, 안내 중 "저를 따라와주세요!", 자리 도착 때 "좋은 시간 보내세요!" 2초, 평소 꺼짐(실기기 확인 2026-12-16). 끄기: `voice:=false`(안내 때 로봇이 서 있는 시간은 따로 `guide_start_hold:=0 guide_arrive_hold:=0`) |
+| `voice` | `true` | 단계별 음성 안내를 이 PC 스피커로 냄. 실기기는 로봇의 LCD·LED(`expression:=true`)도 켬. LCD 는 안내 시작(v08 은 필요한 경우 입구에서 손님 쪽으로 돈 뒤. 2026-12-21 추가, PC·시뮬만 확인, 실기기 확인 필요)·서빙 완료 때 happy 1회, 안내 중 "저를 따라와주세요!", 자리 도착 때 "좋은 시간 보내세요!" 2초, 평소 꺼짐(실기기 확인 2026-12-16). 끄기: `voice:=false`(안내 때 로봇이 서 있는 시간은 따로 `guide_start_hold:=0 guide_arrive_hold:=0`) |
 | `imu` | `true` | 실기기 전용. 로봇이 IMU 값(`/<로봇>/imu_raw`)을 냄. 기록용(실기기 확인 필요). 끄기: `imu:=false` |
 
 전체 인자는 `frybot/README.md`의 "런치 인자" 표에 있습니다.
 
 ## 3. 실기기 (Pinky)
 
-실기기는 도메인 73을 씁니다. 로봇·서빙 팔 주소와 계정은 저장소의 `frybot/frybot_bringup/config/registry/` 등록부(`robots.yaml`, 공유기별 `robots_509.yaml`·`robots_ax6000.yaml`)에 있습니다. 2026-12-18 사용자 결정으로 비밀번호를 포함해 저장소에 둡니다(예전 위치 `~/.config/frybot/`는 저장소 파일이 없을 때만 읽음).
+실기기는 도메인 73을 씁니다. 로봇·서빙 팔 주소와 계정은 저장소의 `frybot/frybot_bringup/config/registry/` 등록부(`robots.yaml`, 공유기별 `robots_509.yaml`·`robots_ax6000.yaml`)에 있습니다. 기본 `robots.yaml`은 2026-12-21부터 `ax6000m_003_5G` 주소이며, `AIE_509_5G`에서는 `robots_509.yaml`을 지정합니다. 2026-12-18 사용자 결정으로 비밀번호를 포함해 저장소에 둡니다(예전 위치 `~/.config/frybot/`는 저장소 파일이 없을 때만 읽음).
 
 ```bash
 # 새 등록부가 필요할 때만: 예시를 복사해 주소·계정을 채운 뒤 빌드

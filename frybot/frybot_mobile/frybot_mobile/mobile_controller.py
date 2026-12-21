@@ -121,6 +121,10 @@ MD_SETTLE_WAIT, MD_SETTLE_ODOM = 2.0, 0.3
 # 주행 반복문이 이 시간(초) 넘게 돌지 않으면 굳은 것으로 봄(반복문 안의 정상
 # 대기는 최대 1초)
 DRIVE_LOOP_STALL = 2.0
+# [수정 2026-12-21] 작업 지시 93: 입구에서 손님 쪽으로 도는 제한 시간(초, 관제의
+# 12초보다 짧게)과, 입구 노드에 이미 선 것으로 보는 거리(m)
+GREET_TURN_SEC = 8.0
+GREET_NEAR = 0.10
 # 굳었다 풀리면 이 시간(초) 동안 멈춰 Nav2·도킹에 남은 명령을 먼저 끊음
 DRIVE_HOLD = 1.0
 # drive_ok 를 true 로 바꾼 뒤 주행을 이어 갈 때까지(초). 드라이버의 문이 먼저
@@ -520,6 +524,11 @@ class MobileController(Node):
                           g.nodes[self.md_in][0] - g.nodes[n][0])
             for n in queue.get('spots', ())}
         self.faced_gh = None  # 대기 자리에서 이미 돌아 본 경로
+        # [수정 2026-12-21] 작업 지시 93: 입구에서 손님을 볼 방향(rad, 지도의
+        # stations.greet_yaw_deg). None 이면 입구에서 돌지 않음
+        self.greet_yaw = g.greet_yaw
+        self.greet_node = g.resolve('ENTRANCE')
+        self.road = g  # [수정 2026-12-21] 작업 지시 94: 옆 홈 판단에 씀
         self.md_timeout = float(os.environ.get('MARKER_DOCK_TIMEOUT', '120'))
         self.md_state, self.md_skip_gh, self.md_out_gh = '', None, None   # md_out_gh: 충전대 후진 출차를 이미 한 경로
         # [수정 2026-12-17] 작업 지시 69(C-01): 이번 도킹이 마지막으로 하던
@@ -1385,6 +1394,21 @@ class MobileController(Node):
             # [수정 2026-11-20] T-44: 선분 옆이면(_on_lane) 막다른 노드로
             # 돌아가 회전하지 않고 출구로 바로 감
             reached = 0
+        # [수정 2026-12-21] 작업 지시 93: 입구 한 노드짜리 GUIDE 경로는 제자리
+        # 에서 손님 쪽으로 돌라는 뜻. 노드 근처면 다시 맞추러 가지 않음
+        greet = (guide and len(route) == 1 and self.greet_yaw is not None
+                 and route[0].node_id == self.greet_node)
+        if greet and reached < 0 and math.hypot(
+                route[0].x - self.x, route[0].y - self.y) <= GREET_NEAR:
+            reached = 0
+        # [수정 2026-12-21] 작업 지시 94(T-153): 옆 홈을 본 채 후진할 경로는
+        # 첫 노드에 다시 맞추러 가며 돌지 않음
+        if (yielding and reached < 0 and len(route) > 1 and math.hypot(
+                route[0].x - self.x, route[0].y - self.y) <= GREET_NEAR
+                and self.road.home_behind(route[0].x, route[0].y,
+                                          route[1].x, route[1].y)):
+            reached = 0
+        keep_back = set()  # 돌면 안 되는 후진 구간
         self.reached = reached  # 상태 보고용
         if reached == 0:
             self.node_id = route[0].node_id
@@ -1489,6 +1513,18 @@ class MobileController(Node):
                 continue
             # 마지막 노드에 도착: 루프를 나가 성공으로 끝냄
             if reached >= len(route) - 1:
+                # [수정 2026-12-21] 작업 지시 93: 손님 쪽으로 돌고 끝냄. 정지·
+                # 취소는 반복 처음의 확인이, 관제 끊김은 _md_turn 이 다룸
+                if greet:
+                    why = self._md_turn(gh, self.greet_yaw, dt,
+                                        GREET_TURN_SEC)
+                    if why == 'STOPPED':
+                        continue
+                    if why:
+                        self.get_logger().warn(
+                            f'{self.rid}: 입구에서 손님 쪽으로 다 돌지 못함'
+                            f'({why}): 그대로 인사함')
+                    break
                 # [수정 2026-12-17] 작업 지시 72: 대기 자리에서는 차례가 되면
                 # 바로 들어가도록 도킹 시작 노드를 보고 나서 도착으로 끝냄
                 if (route[-1].node_id in self.queue_spots
@@ -1723,7 +1759,14 @@ class MobileController(Node):
                 # 벽 앞에서 제자리 회전하다 실패했음(실기기 serve_v04_real_s2)
                 # [수정 2026-11-20] T-42(2차): 출구가 뒤쪽이 아니어도(옆·앞)
                 # 첫 구간은 cmd_vel 로. 뒤쪽(오차 > 90도)이면 후진
-                if (tgt == 1 and not guide and not yielding
+                # [수정 2026-12-21] 작업 지시 94(T-153): 비켜 서기 경로가 옆
+                # 홈을 등지는 쪽이면 늘 홈을 본 채 후진. 로봇은 홈이 찼는지
+                # 모르므로 비어 있어도 같음
+                if yielding and self.road.home_behind(
+                        self.x, self.y, route[tgt].x, route[tgt].y):
+                    keep_back.add(tgt)
+                    rev[tgt] = yield_rev = True
+                elif (tgt == 1 and not guide and not yielding
                         and route[0].node_id in self.dead_ends):
                     dead_exit.add(tgt)
                     rev[tgt] = err > math.pi / 2
@@ -1753,8 +1796,39 @@ class MobileController(Node):
                     # there): back into it, so the robot drives out forwards without turning round twice.
                     if 0 < tgt < len(route) - 1 and route[tgt + 1].node_id == route[tgt - 1].node_id:
                         pockets.add(tgt)
-                    rev[tgt] = tgt in pockets or (back_streak and tgt <= 2 and err > 2.1)
+                    # [수정 2026-12-21] 작업 지시 94: 실측 지도의 Nav2 는
+                    # 전진만 하므로(아래 nav2_rev) 경량 시뮬도 똑같이 돎
+                    rev[tgt] = tgt in pockets or (
+                        back_streak and tgt <= 2 and err > 2.1
+                        and not self.measured_map)
                     back_streak = rev[tgt]
+                # [수정 2026-12-21] 작업 지시 94: 반 바퀴쯤 돌 때 옆 홈을
+                # 등지는 쪽으로 돌지 않게 홈 쪽을 먼저 봄(C3 의 ±90도 등)
+                # 홈 앞 자리로 들어갈 때 뒤로 가면 등이 홈 로봇에 닿으므로
+                # 앞을 보고 들어감(안내는 손님을 앞에 두고 후진하므로 뺌)
+                if (rev[tgt] and not guide and tgt not in keep_back
+                        and tgt not in dead_exit
+                        and self.road.home_behind(
+                            route[tgt].x, route[tgt].y, self.x, self.y)):
+                    rev[tgt] = False
+                    pockets.discard(tgt)
+                via = (None if rev[tgt] or tgt in dead_exit or math.hypot(
+                    route[tgt].x - self.x, route[tgt].y - self.y) < 0.05
+                    else self.road.turn_via(self.x, self.y, self.yaw,
+                                            route[tgt].x, route[tgt].y))
+                if via is not None:
+                    why = self._md_turn(gh, via, dt, GREET_TURN_SEC)
+                    if why:
+                        rev.pop(tgt)
+                    if why and why != 'STOPPED':
+                        self.get_logger().error(
+                            f'{self.rid}: 옆 홈 앞에서 돌지 못함({why}), '
+                            '경로를 돌려줌(NAV2_FAILED)')
+                        self.nav_state, self.drive_error = 'IDLE', True
+                        res.reached_index, res.reason = reached, 'NAV2_FAILED'
+                        gh.abort()
+                        return res
+                    continue
             # [수정 2026-12-17] 작업 지시 76(T-137): 안내·도킹·비켜 서기·
             # 막다른 곳 출구·후진이 아닌 구간에서만 사람 감속·정지를 봄.
             # 실측 지도의 Nav2 는 대피 자리(pockets) 말고는 전진만 함
@@ -1822,9 +1896,11 @@ class MobileController(Node):
             # [수정 2026-11-20] T-42(2차): 막다른 곳 첫 구간은 전진이어도 이
             # 분기(Nav2 제자리 회전 없음). 뒤 라이다 검사는 후진일 때만
             elif (self.drive == 'nav2' and self.measured_map
-                  and self.yield_reverse
-                  and (tgt in dead_exit
-                       or rev[tgt] and (yielding or tgt in pockets))):
+                  # [수정 2026-12-21] 작업 지시 94: keep_back 은 설정과
+                  # 상관없이 후진
+                  and (tgt in keep_back or self.yield_reverse
+                       and (tgt in dead_exit
+                            or rev[tgt] and (yielding or tgt in pockets)))):
                 # Real robot stepping aside: back up along the granted edge (the Nav2 controller of the measured map
                 # does not reverse). The lidar must show the way back clear; if it stays blocked, turn round instead.
                 # [수정 2026-11-20] T-46: 막다른 곳에서 전진으로 나갈 때 앞
@@ -1838,11 +1914,31 @@ class MobileController(Node):
                     if front is False:
                         self.nav_state = 'FRONT_BLOCKED'
                     done = False
-                elif rev[tgt] and self._rear_blocked():
+                # [수정 2026-12-21] 작업 지시 94: 홈을 보도록 맞추는 동안은
+                # 뒤가 아직 갈 쪽이 아니므로 다 맞춘 뒤부터 뒤를 봄
+                elif rev[tgt] and not (
+                        tgt in keep_back and abs(wrap(math.atan2(
+                            self.y - route[tgt].y, self.x - route[tgt].x)
+                            - self.yaw)) > 0.2) and self._rear_blocked():
                     self.pub_cmd.publish(Twist())
                     self.nav_state = 'YIELD_BLOCKED'
                     rear_since = rear_since or time.monotonic()
-                    if time.monotonic() - rear_since > 6.0:
+                    # [수정 2026-12-21] 작업 지시 94(T-153): 돌면 주차한 로봇에
+                    # 닿으므로 "돌아서 가기"를 하지 않고 서 있음. 오래 막히면
+                    # 돌지 않은 채 경로를 돌려줌(관제가 기다렸다 다시 보냄)
+                    if tgt in keep_back:
+                        watch = None
+                        if time.monotonic() - rear_since > self.person_limit:
+                            self.get_logger().error(
+                                f'{self.rid}: {route[tgt].node_id} 로 후진할 '
+                                '뒤가 막힘, 돌지 않고 경로를 돌려줌'
+                                '(NAV2_FAILED)')
+                            self.nav_state, self.drive_error = 'IDLE', True
+                            res.reached_index = reached
+                            res.reason = 'NAV2_FAILED'
+                            gh.abort()
+                            return res
+                    elif time.monotonic() - rear_since > 6.0:
                         self.get_logger().warn(f'{self.rid}: way back to {route[tgt].node_id} is blocked, turning round')
                         rev[tgt], yield_rev, rear_since = False, False, None
                         pockets.discard(tgt)
@@ -2607,8 +2703,10 @@ class MobileController(Node):
             return 'MARKER_DOCK_FAILED'
         return why
 
-    def _md_turn(self, gh, face, dt) -> str:
+    # [수정 2026-12-21] 작업 지시 93: limit 추가(없으면 전과 같음)
+    def _md_turn(self, gh, face, dt, limit: float | None = None) -> str:
         """제자리에서 맵 방향 face(rad)로 돌린다. '' = 완료, 'STOPPED' = 비상정지·취소, 그 밖은 실패 사유."""
+        limit = self.md_turn_timeout if limit is None else limit
         t0 = time.monotonic()
         self.nav_state = 'DOCKING'
         while rclpy.ok():
@@ -2628,7 +2726,7 @@ class MobileController(Node):
                 self._stop()
                 time.sleep(0.5)                                   # 완전히 멈추고 마커 도킹 시작
                 return ''
-            if time.monotonic() - t0 > self.md_turn_timeout:
+            if time.monotonic() - t0 > limit:
                 self._stop()
                 return 'TURN_TIMEOUT'
             time.sleep(dt)

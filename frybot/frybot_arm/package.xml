@@ -22,12 +22,15 @@
        표시(cell_scene)를 지워 python3-numpy, geometry_msgs,
        visualization_msgs 삭제(이 패키지 코드에서 쓰는 곳 없음) -->
   <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>frybot_description</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>robot_state_publisher</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>rmw_fastrtps_cpp</exec_depend>
   <exec_depend>rviz2</exec_depend>
   <test_depend>python3-pytest</test_depend>
+  <test_depend>launch_testing</test_depend>
   <export><build_type>ament_python</build_type></export>
 </package>

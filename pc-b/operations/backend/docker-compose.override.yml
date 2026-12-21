@@ -1,0 +1,17 @@
+services:
+  db:
+    ports: !override
+      - "127.0.0.1:3306:3306"
+  api:
+    ports: !override
+      - "127.0.0.1:8000:8000"
+    environment:
+      FRYBOT_SCHEMA: final
+      FRYBOT_DATA_SOURCE: SIM
+      DB_NAME: frybot
+      DB_USER: frybot_api
+      DB_PASSWORD: ${FRYBOT_API_PASSWORD:?}
+      FRYBOT_SIM_ADMIN: "1"
+      FRYBOT_ROS_WEB_URL: http://host.docker.internal:8080
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

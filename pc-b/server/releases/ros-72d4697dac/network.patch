@@ -1,0 +1,35 @@
+--- frybot_control/central_control_node.py
++++ frybot_control/central_control_node.py
+@@ -485,7 +485,7 @@
+                 """요청마다 찍히는 접속 로그를 끈다."""
+                 pass
+         try:
+-            ThreadingHTTPServer(('0.0.0.0', port), H).serve_forever()
++            ThreadingHTTPServer(('127.0.0.1', port), H).serve_forever()
+         except OSError as e:
+             self.get_logger().error(f'AI ingest port {port} unavailable: {e}')
+ 
+--- frybot_sim/ai_server.py
++++ frybot_sim/ai_server.py
+@@ -64,7 +64,7 @@
+         self.url = central_url
+         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+-        self.sock.bind(('0.0.0.0', udp_port))
++        self.sock.bind(('127.0.0.1', udp_port))
+         self.last = {}  # (종류, 작업 id) → 직전 판정
+         # [수정 2026-12-05] 작업 지시 29 11.2 C-1(T-90): 오류 종류 →
+         # (마지막 경고 시각, 그 뒤 버린 수)
+--- frybot_web/httpd.py
++++ frybot_web/httpd.py
+@@ -121,6 +121,9 @@
+             pass
+ 
+     # 모든 인터페이스(0.0.0.0)에서 받고 요청마다 스레드로 처리
+-    srv = ThreadingHTTPServer(('0.0.0.0', port), H)
++    if port == 8080 and os.environ.get('FRYBOT_BRIDGE'):
++        bridge = ThreadingHTTPServer((os.environ['FRYBOT_BRIDGE'], port), H)
++        threading.Thread(target=bridge.serve_forever, daemon=True).start()
++    srv = ThreadingHTTPServer(('127.0.0.1', port), H)
+     threading.Thread(target=srv.serve_forever, daemon=True).start()
+     return srv
