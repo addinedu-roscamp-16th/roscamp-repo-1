@@ -40,6 +40,7 @@ from frybot_interfaces.action import ArmJob
 from frybot_interfaces.msg import ArmStatus
 
 from frybot_arm import job_params
+from frybot_arm.core import joint_motion
 from frybot_arm.arm_motion import JOINTS, REST, arm_pose
 from frybot_arm.arm_motion import cook_status_state
 from frybot_arm.camera_streamer import CameraStreamer
@@ -146,6 +147,12 @@ class ArmController(Node):
     def _job(self, gh: ServerGoalHandle) -> ArmJob.Result:
         """작업 하나를 duration 초 동안 수행한다(대역: 관절 애니메이션)."""
         g = gh.request
+        if g.job == joint_motion.READY_JOB:
+            if g.arm_id != self.arm_id or self.job != 'IDLE':
+                gh.abort()
+                return ArmJob.Result(success=False, reason='REJECTED')
+            gh.succeed()
+            return ArmJob.Result(success=True, reason=joint_motion.READY_OK)
         # [수정 2026-12-01] 작업 지시 24 리뷰 D: 깨진 params_json 이면 예외로
         # 액션이 끝나지 않게 실패(BAD_PARAMS)로 돌려줌
         # [수정 2026-12-11] 작업 지시 48 C(R09-22, T-113): JSON 객체가 아닌

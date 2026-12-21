@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""[수정 2026-12-14] PC 소스 트리에서 JetCobot 세 대의 사용자 서비스를 관리한다.
+
+세 팔 모두 로컬 Frybot 등록부를 우선 사용한다. 없으면 기존 팀 도구를 사용한다.
+기존 SSH 는 팀 도구 robot_link/launch/rssh.sh(팀 공용 키, BatchMode: 비밀번호를
+묻지 않음)로 시작·정지·상태·로그 조회에만 쓰고, 팔 동작은 ROS 2 액션으로 보낸다.
+
+  ./arm-service aa85 check|status|start|stop|logs
+
+[수정 2026-12-14 2차] start 는 3초 뒤 서비스가 살아 있는지와 마지막 로그를
+보여 줌(시리얼 점유·장비 불일치로 바로 끝난 경우 이유가 보임). start·status 는
+Linger 가 꺼져 있으면 경고: 꺼져 있으면 마지막 SSH 세션이 끝날 때 systemd 가
+사용자 서비스를 함께 멈춤(로봇 관리자가 한 번 sudo loginctl enable-linger).
+"""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import aa85_ssh
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('arm', choices=aa85_ssh.ARMS)
+    parser.add_argument('action',
+                        choices=('check', 'status', 'start', 'stop', 'logs'))
+    args = parser.parse_args()
+    arm_id, mac, _ = aa85_ssh.ARMS[args.arm]
+    alias = 'jetcobot_' + args.arm
+    cfg = aa85_ssh.settings(args.arm)
+    errors = []
+    if cfg is None:
+        link = Path(__file__).resolve().parents[3] / 'tools/jetcobot_tool/robot_link'
+        wrapper = link / 'launch/rssh.sh'
+        team = link / 'team'
+        if not wrapper.is_file():
+            errors.append('팀 도구의 launch/rssh.sh가 없습니다.')
+        if not (team / 'id_team').is_file():
+            errors.append('팀 도구에 SSH 키가 설정되지 않았습니다.')
+        try:
+            records = json.loads((team / 'robots.json').read_text(encoding='utf-8'))
+            matches = [r for r in records if alias == r.get('alias') or alias in r.get('old', [])]
+            if (len(matches) != 1 or matches[0].get('alias') != alias
+                    or not all(matches[0].get(k) for k in ('ip', 'user', 'hostkey', 'mac'))):
+                errors.append(f'팀 도구에서 {alias} 등록 정보를 확인하세요.')
+        except (OSError, ValueError, TypeError, AttributeError):
+            errors.append('팀 도구의 robot_link/team/robots.json 설정이 필요합니다.')
+    if errors:
+        print(*errors, sep='\n', file=sys.stderr)
+        return 2
+    if args.action == 'check':
+        print(f'{alias} 로컬 설정 항목 확인 완료 (원격 접속 안 함)')
+        return 0
+    # 사용자 입력을 원격 셸에 직접 전달하지 않는다. 별칭이 잘못 연결돼도 차단한다.
+    unit = f'frybot-cook-arm@{arm_id}.service'
+    ctl = 'systemctl --user --no-ask-password --no-pager'
+    linger = ('[ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)"'
+              ' = yes ] || echo "경고: Linger=no — SSH 세션이 모두 끝나면 서비스도'
+              ' 멈춥니다. 로봇 관리자가 한 번: sudo loginctl enable-linger $USER"'
+              ' >&2')
+    body = {
+        'start': (f'{ctl} start {unit} || exit $?; sleep 3; {linger}; '
+                  f'{ctl} is-active --quiet {unit} && echo "{unit} 실행 중" '
+                  f'|| {{ echo "{unit} 이 바로 끝났습니다:" >&2; '
+                  f'journalctl --user -u {unit} -n 15 --no-pager >&2; exit 3; }}'),
+        'stop': f'exec {ctl} stop {unit}',
+        'status': f'{linger}; exec {ctl} status {unit}',
+        'logs': f'exec journalctl --user -u {unit} -n 60 --no-pager',
+    }[args.action]
+    cmd = (f'test "$(cat /sys/class/net/eth0/address)" = "{mac}" || '
+           '{ echo "Robot mismatch" >&2; exit 1; }; ' + body)
+    if cfg is not None:
+        return aa85_ssh.run(cfg, body, arm=args.arm)
+    return subprocess.run(['bash', str(wrapper), alias, cmd],
+                          stdin=subprocess.DEVNULL, check=False).returncode
+
+
+if __name__ == '__main__':
+    sys.exit(main())

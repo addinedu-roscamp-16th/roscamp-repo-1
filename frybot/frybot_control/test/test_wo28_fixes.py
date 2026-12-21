@@ -95,16 +95,19 @@ def test_canceled_cook_returns_its_handoff_slot():
 # [수정 2026-12-11] 작업 지시 48 E(T-115): 볶음밥에 PLACE_HANDOFF 공정이
 # 없어져 튀김(오른팔 PLACE_HANDOFF)으로 봄
 def test_canceled_cook_after_place_handoff_keeps_slot():
-    """내놓기(PLACE_HANDOFF)를 보낸 뒤 취소: 접시가 놓였을 수 있어 칸 유지."""
+    """내놓기를 보낸 뒤 취소: 접시가 놓였을 수 있어 칸 유지.
+
+    [수정 2026-12-21] 튀김은 셀 작업 COOK_FRIED_CHICKEN 안에서 접시를 놓음(보낸 뒤 취소 = 칸 유지).
+    """
     io = _IO()
     core = FleetCore(io, robot_ids=['pinky1'], pv_base=0, cooking=True,
                      handoff_slots=2, use_doneness=False)
     t1 = core.submit_task('COOK', menu='FRIED', table_id=1)
-    now = _finish(core, io, t1, 'PLACE_HANDOFF', 1.0)
+    now = _finish(core, io, t1, 'COOK_FRIED_CHICKEN', 1.0)
     ok, msg = core.command('CANCEL_TASK', t1)
     assert ok, msg
     core.tick(now)
-    core.on_arm_result('cook_arm_a', t1, False, 'CANCELED')
+    core.on_arm_result('cook_cell', t1, False, 'CANCELED')
     core.tick(now + 0.1)
     assert core.slots['FRY_PICKUP'] == 1
     assert [e for e in io.logs if e['event'] == 'COOK_SLOT_KEPT']
