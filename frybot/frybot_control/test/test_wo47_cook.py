@@ -91,10 +91,7 @@ def test_retry_refused_when_joint_report_is_stale():
     assert not ok and '관절값 보고 없음' in msg
 
 
-# [수정 2026-12-11] 작업 지시 48 E(T-115): 5단계 볶음밥 대신 튀김(한 팔
-# 공정)으로 대기 자세 확인이 없는지 봄
-def test_retry_of_other_cook_steps_is_not_gated():
-    """도구 동작이 아닌 공정(튀김)의 재시도는 대기 자세 확인 없음."""
+def test_chicken_cell_retry_requires_fresh_base_reports():
     core, io = _core()
     tid = core.submit_task('COOK', menu='FRIED', table_id=1)
     core.tick(1.0)
@@ -102,6 +99,14 @@ def test_retry_of_other_cook_steps_is_not_gated():
     core.command('ESTOP', 'ALL')
     core.on_arm_result(io.jobs[-1][0], tid, False, 'E_STOP')
     core.command('RESUME', 'ALL')
+    ok, msg = core.command('RETRY_TASK', tid)
+    assert not ok and 'ARM_RECOVER' in msg
+    _joints(core, off=5.0)
+    assert not core.command('RETRY_TASK', tid)[0]
+    _joints(core)
+    core.now += 3.5
+    assert not core.command('RETRY_TASK', tid)[0]
+    _joints(core)
     assert core.command('RETRY_TASK', tid)[0]
 
 

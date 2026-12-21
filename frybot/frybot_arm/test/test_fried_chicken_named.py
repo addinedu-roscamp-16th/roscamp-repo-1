@@ -1,7 +1,7 @@
 """[수정 2026-12-21] 튀김 셀 작업(COOK_FRIED_CHICKEN) 이름 동작 순서와 관제 fry_time 대기.
 
 사용자 지시(12-21): 관제가 메시지 1개를 보내면 마스터가 튀김 전체를 맡는다. 튀김 대기는
-관제 params 의 fry_time, 없으면 검증용 5 s.
+관제 params 의 fry_time, 없으면 600 s.
 """
 import math
 from pathlib import Path
@@ -27,7 +27,7 @@ def test_chicken_named_order():
     assert set(m['phases'][0][1]) == {'cook_arm_a', 'jetcobot_aa1f'}
     assert [i[1] for i in m['phases'][0][1]['jetcobot_aa1f']] == ['MOTION_REST']
     fry = m['phases'][0][1]['cook_arm_a']
-    assert fry[0] == ('wait', 'fry_time', 5.0)
+    assert fry[0] == ('wait', 'fry_time', 600.0)
     assert fry[1][:2] == ('motion', 'MOTION_COOK_FRIED_CHICKEN')
     hand = m['phases'][1][1]
     assert [i[1] for i in hand['cook_arm_a']] == ['MOTION_CELL_RETURN']
@@ -36,24 +36,24 @@ def test_chicken_named_order():
 
 
 def test_planned_time_counts_default_wait():
-    """예상 시간에는 기본 대기 5 s 가 들어감(lane_sec 는 마지막 값을 더함)."""
+    """예상 시간에는 기본 대기 600 s 가 들어감(lane_sec 는 마지막 값을 더함)."""
     fry = _chicken()['phases'][0][1]['cook_arm_a']
-    assert tool_motion.lane_sec(fry) == pytest.approx(5.0 + 200.0)
+    assert tool_motion.lane_sec(fry) == pytest.approx(600.0 + 200.0)
 
 
 @pytest.mark.parametrize('params, want', [
     ({'fry_time': 2.0}, 2.0),
     ({'fry_time': 600}, 600.0),
-    ({}, 5.0),
-    ({'fry_time': 0}, 5.0),
-    ({'fry_time': -3}, 5.0),
-    ({'fry_time': True}, 5.0),
-    ({'fry_time': 'x'}, 5.0),
-    ({'fry_time': math.inf}, 5.0),
-    ({'fry_time': math.nan}, 5.0),
+    ({}, 600.0),
+    ({'fry_time': 0}, 600.0),
+    ({'fry_time': -3}, 600.0),
+    ({'fry_time': True}, 600.0),
+    ({'fry_time': 'x'}, 600.0),
+    ({'fry_time': math.inf}, 600.0),
+    ({'fry_time': math.nan}, 600.0),
 ])
 def test_wait_uses_control_fry_time(params, want):
-    assert wait_sec(('wait', 'fry_time', 5.0), params) == want
+    assert wait_sec(('wait', 'fry_time', 600.0), params) == want
 
 
 def test_plain_wait_unchanged():

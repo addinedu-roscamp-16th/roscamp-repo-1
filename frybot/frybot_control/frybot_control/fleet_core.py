@@ -69,11 +69,11 @@ COOK_ARM_IDS = {'A': 'cook_arm_a', 'B': 'cook_arm_b', 'CELL': 'cook_cell'}
 # 0 이라 하한만 적용
 COOK_ARM_TIMEOUT_MIN = 120.0
 COOK_ARM_TIMEOUT_FACTOR = 3.0
-# [수정 2026-12-21] 셀 튀김(COOK_FRIED_CHICKEN) 계획 시간(초)과 검증용 튀김 대기(fry_time).
-# 팔 제한 = max(120, 3 × 140) = 420 s(튀김 동작 180~210 s 추정 + 접시 대기 여유).
+# [수정 2026-12-21] 셀 튀김(COOK_FRIED_CHICKEN) 계획 시간(초)과 배율 적용 전 튀김 대기(fry_time).
+# 팔 제한 = 튀김 대기 + max(120, 3 × 140)(튀김 동작 180~210 s 추정 + 접시 대기 여유).
 # 2026-12-21 실물(C0001~C0005)에서 관제 메시지 1개로 마스터가 튀김을 맡는 것을 확인
 FRY_CELL_SEC = 140.0
-FRY_VERIFY_SEC = 5.0
+FRY_UNSCALED_SEC = 600.0
 # [수정 2026-12-11] 작업 지시 48 E(T-115): 스위치 COOK_FRIED_RICE_STEPS 와
 # 예전 5단계 볶음밥 공정(STIR_FRY → STIR_ASSIST → STIR_FRY → PLATE →
 # PLACE_HANDOFF) 삭제. 볶음밥은 늘 도구 동작 COOK_FRIED_RICE 하나
@@ -83,7 +83,7 @@ FRY_VERIFY_SEC = 5.0
 COOK_TWO_ARM_MAX_WAIT = 120.0
 # [수정 2026-12-11] 작업 지시 47 C-1(T-109): 도구 동작 셀 작업(Master 의
 # config/cell_motions.yaml). 재시도는 두 팔이 대기 자세(base)일 때만 받음
-TOOL_CELL_JOBS = ('COOK_FRIED_RICE',)
+TOOL_CELL_JOBS = ('COOK_FRIED_RICE', 'COOK_FRIED_CHICKEN')
 # 조리 팔 대기 자세(도, frybot_arm/config/cook_arm_poses.yaml 의 base)와
 # 닿음 기준(같은 파일 tolerance_deg, 모든 관절 오차 미만). task_manager 가
 # 설치된 자세 파일 값으로 덮어씀. 관절값 보고가 이보다 오래되면 판정 못 함
@@ -4802,12 +4802,8 @@ class FleetCore:
                     j.busy, j.label = True, op[2]
                     j.op_at = self.now  # [수정 2026-12-17] 작업 지시 72
                     params = {'cook_task_id': t.id, 'menu': t.menu}
-                    if op[2] == 'DROP_IN_FRYER':
-                        params['fry_time'] = 600.0 / self.cook_scale
-                    # [수정 2026-12-21] 셀 튀김의 튀김 대기(마스터가 기다림).
-                    # 최종은 600.0 / self.cook_scale, 지금은 검증용 FRY_VERIFY_SEC(사용자 결정)
-                    if op[2] == 'COOK_FRIED_CHICKEN':
-                        params['fry_time'] = FRY_VERIFY_SEC
+                    if op[2] in ('DROP_IN_FRYER', 'COOK_FRIED_CHICKEN'):
+                        params['fry_time'] = FRY_UNSCALED_SEC / self.cook_scale
                     # [수정 2026-12-01] 작업 지시 20: 셀 작업은 cook_cell
                     arm_id = COOK_ARM_IDS[op[1]]
                     # [수정 2026-12-01] 작업 지시 24 F1·F7: 취소·시간 제한용
@@ -4820,6 +4816,9 @@ class FleetCore:
                     j.deadline = self.now + max(
                         COOK_ARM_TIMEOUT_MIN,
                         COOK_ARM_TIMEOUT_FACTOR * op[3])
+                    # 셀 작업은 마스터가 튀김 대기까지 담당한다.
+                    if op[2] == 'COOK_FRIED_CHICKEN':
+                        j.deadline += params['fry_time']
                     self.io.arm_job(arm_id, t.id, op[2], op[3], params)
                     self.io.log('COOK_STEP', task_id=t.id,
                                 order_id=t.order_id, robot_id=arm_id,

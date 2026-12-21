@@ -93,7 +93,7 @@ jobs:
   # 치킨튀기기1215_02의 aa85 교시 31단계. 구버전 fried_chicken.json은 비교용으로 보존.
   # [수정 2026-12-21] 사용자 지시: 관제가 메시지 1개(셀 작업 COOK_FRIED_CHICKEN)를 보내면
   # 마스터가 튀김 전체를 맡음. 자세 파일(fried_chicken_1215_02.json) 재생 대신 이름 동작 순서.
-  #   fry: 튀김 대기 = 관제 params 의 fry_time(초). 없으면 5 s(검증용, 사용자 결정 12-21)
+  #   fry: 튀김 대기 = 관제 params 의 fry_time(초). 없으면 배율 적용 전 600 s
   #        → aa85 MOTION_COOK_FRIED_CHICKEN(익힘 카메라 확인 → 바구니 들어 털기 → 오른쪽 칸
   #        → 카메라 접시 잡기 → 인계 자리 FRY_18 밀기)
   #   handoff: aa85 초기자세(MOTION_CELL_RETURN) + aa1f 대기 자세 → 접시 이송(볶음밥과 같음.
@@ -107,7 +107,7 @@ jobs:
   COOK_FRIED_CHICKEN:
     phases:
       - name: fry
-        cook_arm_a: [{wait: 5.0, param: fry_time}, MOTION_COOK_FRIED_CHICKEN]
+        cook_arm_a: [{wait: 600.0, param: fry_time}, MOTION_COOK_FRIED_CHICKEN]
         jetcobot_aa1f: [MOTION_REST]   # [수정 2026-12-21] 시작에 0 자세(사용자 지시)
       - name: handoff
         cook_arm_a: [MOTION_CELL_RETURN]

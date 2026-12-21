@@ -692,7 +692,10 @@ class ArmMasterController(Node):
         # (관제가 speed 를 보내도 넘기지 않음: 속도는 각 팔의 설정)
         up = job_params.load_or_empty(goal.params_json)
         base = {k: up[k] for k in NAMED_PASS_KEYS if k in up}
-        lens = [max(tool_motion.lane_sec(lane) for lane in lanes.values())
+        def seconds(item):
+            return wait_sec(item, base) if item[0] == 'wait' else item[-1]
+
+        lens = [max(sum(map(seconds, lane)) for lane in lanes.values())
                 for _, lanes in m['phases']]
         total, done = sum(lens), 0.0
         self.get_logger().info(
@@ -702,7 +705,7 @@ class ArmMasterController(Node):
         for (name, lanes), ph_len in zip(m['phases'], lens):
             t0 = time.monotonic()
             self.get_logger().info(f'{goal.job}/{name} start: ' + '; '.join(
-                f'{arm}=' + ' > '.join(i[1] if i[0] == 'motion' else f'wait{i[-1]:g}'
+                f'{arm}=' + ' > '.join(i[1] if i[0] == 'motion' else f'wait{seconds(i):g}'
                                        for i in lane) for arm, lane in lanes.items()))
             reason = self._run_lanes(gh, name, lanes, base, done, total)
             self.get_logger().info(
@@ -756,7 +759,7 @@ class ArmMasterController(Node):
                     if reason != 'OK':
                         fail(reason)
                         return
-                    offset += item[-1]
+                    offset += wait_sec(item, base) if item[0] == 'wait' else item[-1]
             except Exception as exc:   # noqa: BLE001  다른 팔도 멈추게 사유로 남김
                 fail(f'{type(exc).__name__}: {exc}')
 

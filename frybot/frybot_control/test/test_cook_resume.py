@@ -225,3 +225,13 @@ def test_other_cook_suspension_retry_unchanged():
     c.cmd('RETRY_TASK', tid)
     c.tick(3)
     assert c.sent(tid) == [JOB, JOB]
+
+
+def test_chicken_retry_requires_both_arms_at_base():
+    from types import SimpleNamespace
+    from frybot_control.fleet_core import FleetCore, RECOVER_ORDER
+    job = SimpleNamespace(pc=0, ops=[('arm', 'CELL', 'COOK_FRIED_CHICKEN', 140)])
+    for blocked in RECOVER_ORDER:
+        probe = SimpleNamespace(_off_base=lambda arm: 'off' if arm == blocked else '')
+        assert FleetCore._tool_retry_block(probe, job) == 'off'
+    assert FleetCore._tool_retry_block(SimpleNamespace(_off_base=lambda arm: ''), job) == ''
