@@ -1,7 +1,7 @@
 import subprocess as sp,hashlib,json,time,os,sys
 from pathlib import Path
 root=Path.home()/'FryBot'
-repo=root/'roscamp-repo-1-main'
+repo=root/'roscamp-repo-1-sync'
 def run(*a):
  return sp.check_output(a,cwd=repo,timeout=15,env={**os.environ,'GIT_TERMINAL_PROMPT':'0','GIT_OPTIONAL_LOCKS':'0'},text=True).strip()
 def hashes(path):

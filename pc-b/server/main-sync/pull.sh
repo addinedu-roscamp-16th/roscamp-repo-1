@@ -11,7 +11,7 @@ if [[ "${1:-}" == catchup && -f last-success && $(cut -d' ' -f1 last-success) ==
 exec >>"$state/pull.log" 2>&1
 trap 'rc=$?; if ((rc)); then echo "$(date -Is) FAILED code=$rc"; fi' EXIT
 echo "$(date -Is) START ${1:-manual}"
-cd "$HOME/FryBot/roscamp-repo-1-main"
+cd "$HOME/FryBot/roscamp-repo-1-sync"
 [[ $(git branch --show-current) == main ]] || { echo "Expected main"; exit 2; }
 [[ $(git remote get-url origin) == https://github.com/addinedu-roscamp-16th/roscamp-repo-1.git ]] || { echo "Unexpected origin"; exit 3; }
 [[ -z $(git status --porcelain) ]] || { echo "Local changes, update paused"; exit 4; }

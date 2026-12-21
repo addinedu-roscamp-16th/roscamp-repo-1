@@ -177,7 +177,7 @@ class CentralControl(Node, RestaurantIO):
         # (frybot_ai guest_tracker)에 POST. 바뀌면 바로, 아니면 1초마다
         # (AI 서버가 다시 떠도 고정이 이어지도록). 'none' 이면 보내지 않음
         self.guides_url = p('ai_guides_url',
-                            'http://127.0.0.1:8095/guides').value
+                            os.environ.get('FRYBOT_AI_GUIDES_URL', 'http://127.0.0.1:8095/guides')).value
         self.guides_sent = (None, 0.0)  # (마지막으로 보낸 목록, 시각)
         self.guides_thread = None
         self.guides_warned = False
