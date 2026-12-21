@@ -1208,6 +1208,12 @@ def main() -> int:
     elif a.command == 'sim':
         os.environ['ROS_DOMAIN_ID'] = '74'
         os.environ['ROS_AUTOMATIC_DISCOVERY_RANGE'] = 'SUBNET'
+    if a.command == 'real':
+        from frybot_control.control_guard import lease, preflight
+        domain = int(config['real']['domain_id'])
+        with lease(domain, 'fleet_run'):
+            preflight(domain)
+            return Session(a, config).run()
     return Session(a, config).run()
 
 

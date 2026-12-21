@@ -389,6 +389,10 @@ def setup(context):
 
             nodes += [waiter, RegisterEventHandler(OnProcessExit(
                 target_action=waiter, on_exit=start_views))]
+    from frybot_control.control_guard import lease, preflight
+    domain = int(context.environment.get('ROS_DOMAIN_ID', '0'))
+    context.frybot_real_lease = lease(domain, 'real_launch')
+    preflight(domain)
     return nodes
 
 

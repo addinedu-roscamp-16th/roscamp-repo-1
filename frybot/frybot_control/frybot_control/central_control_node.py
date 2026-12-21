@@ -542,7 +542,10 @@ class CentralControl(Node, RestaurantIO):
 
 def main():
     """Central Control 노드를 6 스레드 실행기로 돌린다."""
+    from frybot_control.control_guard import node_lease
     rclpy.init()
+    # Keep the lease in the main frame until spin exits.
+    _guard = node_lease(rclpy.get_default_context().get_domain_id(), 'central_control')
     n = CentralControl()
     ex = MultiThreadedExecutor(num_threads=6)
     ex.add_node(n)

@@ -448,7 +448,10 @@ class TaskManager(Node, FleetIO):
 
 def main():
     """task_manager 명령의 진입점. Ctrl+C 까지 노드를 돌린다."""
+    from frybot_control.control_guard import node_lease
     rclpy.init()
+    # Keep the lease in the main frame until spin exits.
+    _guard = node_lease(rclpy.get_default_context().get_domain_id(), 'task_manager')
     n = TaskManager()
     try:
         rclpy.spin(n)
