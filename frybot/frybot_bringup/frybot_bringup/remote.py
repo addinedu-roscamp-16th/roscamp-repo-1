@@ -18,10 +18,8 @@ from launch.actions import RegisterEventHandler
 from launch.event_handlers import OnProcessExit
 from launch_ros.actions import Node
 
-# [수정 2026-11-20] T-47: load_arms, mounted_arms 추가(서빙 팔을 올린 로봇)
 from .robot_remote import load_arms
 from .robot_remote import load_registry
-from .robot_remote import mounted_arms
 from .robot_remote import registry_file
 from .robot_remote import registry_missing
 
@@ -51,26 +49,8 @@ def registry_notice(robots_file: str = '') -> list:
     return [LogInfo(msg=missing + ' -> 로봇 쪽은 기동하지 않음')]
 
 
-# [수정 2026-11-20] T-47: 신규. 관제가 SERVE·COLLECT 를 맡길 로봇
-def serving_robots(robots_file: str = '') -> list:
-    """등록부에서 켜진 서빙 팔의 mount 에 든 로봇을 모두 돌려준다.
-
-    이번 런치에 든 로봇으로 줄이지 않는다. 팔 있는 로봇이 런치에 없으면
-    관제가 SERVE 를 거절하게 하려는 것(비어 있으면 모든 로봇이 받음).
-
-    Args:
-        robots_file: 런치의 robots_file 인자. 비우면 기본 위치.
-
-    Returns:
-        로봇 이름 목록(정렬). 등록부나 arms 구역이 없거나 읽지 못하면 빈
-        목록.
-    """
-    try:
-        arms = load_arms(robots_file)
-        reg = load_registry(robots_file)
-    except (OSError, ValueError):
-        return []
-    return sorted(rid for rid in reg if mounted_arms(rid, arms))
+# [수정 2026-12-21] 작업 지시 95(T-154): serving_robots() 삭제. 서빙을 맡길
+# 로봇의 기본값이 등록부 mount 에서 모든 로봇으로 바뀌어 쓰는 곳이 없음
 
 
 # [수정 2026-12-01] 작업 지시 20: 신규. 관제 PC 가 탐색할 조리 팔 Pi

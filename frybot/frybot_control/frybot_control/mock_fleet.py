@@ -50,6 +50,8 @@ STALL_SEC = 30.0
 # [수정 2026-11-18] W11: 의도된 대기 판정 기준(초)과 계획에 없는 정지 참고 기준
 INTENDED_LIMIT_SEC = 20.0  # intended20(판정) 기준
 UNPLANNED_REF_SEC = 20.0  # unplanned20(참고) 기준
+# [수정 2026-12-21] 작업 지시 93: 제자리 회전 속도(rad/s, 추정값)
+TURN_RATE = 0.8
 
 
 # [수정 2026-11-18] W8-1: 해시 씨앗을 0으로 두고 다시 실행하던 fix_hash_seed 를
@@ -135,6 +137,10 @@ class Bot:
     factor: float = 1.0  # 이 구간의 흔들림 배율(시간에 곱함)
     # [수정 2026-11-18] W10: 이번 단계에 구간 출발 지연으로 서 있었는지
     delayed: bool = False
+    # [수정 2026-12-21] 작업 지시 93: 입구에서 손님 쪽으로 도는 중
+    turning: bool = False
+    # [수정 2026-12-21] 작업 지시 94: 이 구간을 뒤로 가는지(홈을 본 채 후진)
+    back: bool = False
 
 
 class MockFleet(FleetIO):
@@ -249,6 +255,12 @@ class MockFleet(FleetIO):
         bot.pv, bot.granted, bot.seg, bot.mode = plan_version, 0, None, mode
         # 이미 첫 노드에 서 있으면 첫 노드 도착(0)으로 치고, 아니면 -1 로
         # 두어 허가 없이 첫 노드까지 먼저 감(_move)
+        # [수정 2026-12-21] 작업 지시 93: 입구 한 노드짜리 GUIDE 경로는
+        # 손님 쪽으로 돌라는 뜻(mobile_controller 와 같음)
+        graph = self.core.graph
+        bot.turning = (mode == 'GUIDE' and len(steps) == 1
+                       and graph.greet_yaw is not None
+                       and steps[0].node == graph.resolve('ENTRANCE'))
         first = bot.route[0]
         at_start = math.hypot(bot.x - first[1], bot.y - first[2]) < 1e-3
         bot.reached = 0 if at_start else -1
@@ -391,6 +403,8 @@ class MockFleet(FleetIO):
         """
         tgt = bot.reached + 1
         if tgt >= len(bot.route):  # 경로 끝
+            if bot.turning:  # [수정 2026-12-21] 작업 지시 93
+                self._turn(bot)
             return
         if tgt > bot.granted and bot.reached != -1:  # 허가 대기
             return
@@ -403,6 +417,10 @@ class MockFleet(FleetIO):
                 else 1.0
             )
             bot.seg = (bot.pv, tgt)
+            # [수정 2026-12-21] 작업 지시 94: mobile_controller 와 같은 기준
+            bot.back = bot.mode == 'YIELD' and bool(
+                self.core.graph.home_behind(bot.x, bot.y,
+                                            *bot.route[tgt][1:]))
             bot.hold = self.model.overhead * bot.factor
         # 출발 지연 중이면 이번 단계는 서 있음
         if bot.hold > 0.0:
@@ -414,7 +432,8 @@ class MockFleet(FleetIO):
         step = self.model.speed_of(bot.mode) / bot.factor * self.dt
         # 이번 단계에 닿지 못하면 목표 쪽으로 step 만큼만 감
         if dist > step:
-            bot.yaw = math.atan2(ty - bot.y, tx - bot.x)
+            bot.yaw = math.atan2(ty - bot.y, tx - bot.x) \
+                + (math.pi if bot.back else 0.0)
             bot.x += (tx - bot.x) / dist * step
             bot.y += (ty - bot.y) / dist * step
             return
@@ -425,6 +444,17 @@ class MockFleet(FleetIO):
         self.core.on_route_progress(bot.id, pv, tgt)
         if last and bot.pv == pv:
             bot.route = None
+
+    # [수정 2026-12-21] 작업 지시 93: 신규
+    def _turn(self, bot: Bot) -> None:
+        """입구에서 손님 쪽으로 한 단계 돌고, 다 돌면 결과를 낸다."""
+        err = math.remainder(self.core.graph.greet_yaw - bot.yaw, math.tau)
+        step = TURN_RATE * self.dt
+        if abs(err) > step:
+            bot.yaw += math.copysign(step, err)
+            return
+        bot.yaw, bot.turning, bot.route = bot.yaw + err, False, None
+        self.core.on_route_result(bot.id, bot.pv, True, 'OK', 0)
 
     def move_robots(self) -> None:
         """수락 알림, 팔 결과, 로봇 이동·보고, 지표 갱신을 한 번 함."""
@@ -499,13 +529,17 @@ class MockFleet(FleetIO):
 
         Returns:
             INTENDED(계획상 출발 시각 전, 비켜 선 뒤 상대를 기다림, 팔 작업,
-            안내 화면을 보이며 섬)
+            안내 화면을 보이며 섬, 입구에서 돎)
             또는 UNPLANNED(락 대기, 경로·예정 없음, 계획 실패 뒤 재시도 대기).
         """
         if r.arm_busy:
             return INTENDED
         # [수정 2026-12-16] 작업 지시 66: 안내 화면을 보이며 서 있는 단계
         if r.task is not None and r.task.hold_left >= 0:
+            return INTENDED
+        # [수정 2026-12-21] 작업 지시 93: 입구에서 도는 단계
+        if r.task is not None and r.task.pi < len(r.task.phases) \
+                and r.task.phases[r.task.pi][0] == 'turn':
             return INTENDED
         if r.pending_goal and r.yield_to:
             return INTENDED

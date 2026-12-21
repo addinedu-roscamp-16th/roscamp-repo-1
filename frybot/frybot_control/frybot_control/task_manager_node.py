@@ -98,22 +98,35 @@ class TaskManager(Node, FleetIO):
                               auto_home=p('auto_home', True).value,
                               # [수정 2026-11-18] W6: 계획의 구간 지연(초)
                               plan_overhead=p('plan_overhead', 0.0).value,
-                              # [수정 2026-11-20] T-47: 서빙 팔을 올린 로봇
+                              # [수정 2026-11-20] T-47: 서빙을 맡길 로봇
                               # (쉼표로 구분, 비면 모든 로봇)
                               serving_robots=[
                                   s.strip() for s in
                                   p('serving_robots', '').value.split(',')
                                   if s.strip()],
+                              # [수정 2026-12-21] 작업 지시 95(T-154):
+                              # 서빙 팔 OFFLINE 보고를 대기로 봄(기본 켬)
+                              serving_arm_always_online=p(
+                                  'serving_arm_always_online', True).value,
                               # [수정 2026-12-01] 실측 지도에서도 COOK 을
                               # 받음(매장 시뮬만 켬, 기본 거절)
                               cooking=p('cooking', False).value,
                               # [수정 2026-12-16] 작업 지시 66: 안내 시작의
                               # happy, 자리 도착 문구를 보이는 동안 서 있는
                               # 시간(초, 0 이면 바로 움직임)
+                              # [수정 2026-12-21] 작업 지시 93: 3.5 -> 4.5
+                              # (happy 3.4초 + 문구 1초 + 전달 지연)
                               guide_start_hold=p(
-                                  'guide_start_hold', 3.5).value,
+                                  'guide_start_hold', 4.5).value,
                               guide_arrive_hold=p(
                                   'guide_arrive_hold', 2.0).value,
+                              # [수정 2026-12-21] 작업 지시 93: 입구 옆
+                              # 자리가 비기를 기다리는 상한(초)과, 손님
+                              # 쪽에서 이만큼(도) 넘게 벗어나면 돎
+                              greet_wait_sec=p(
+                                  'greet_wait_sec', 10.0).value,
+                              greet_turn_tol_deg=p(
+                                  'greet_turn_tol_deg', 25.0).value,
                               # [수정 2026-12-17] 작업 지시 72: 음식이
                               # 완성되기 몇 초 전에 서빙 로봇을 보낼지(0 =
                               # 완성된 뒤. 대기 줄이 있는 지도에서만 동작)
@@ -195,7 +208,9 @@ class TaskManager(Node, FleetIO):
         # [수정 2026-11-20] T-47: 서빙 임무를 받는 로봇을 기동 로그에 남김
         self.get_logger().info(
             'serving robots (SERVE, COLLECT): '
-            f'{sorted(self.core.serving_robots) or "all"}')
+            f'{sorted(self.core.serving_robots) or "all"}, '
+            'serving arm always online: '
+            f'{self.core.serving_arm_always_online}')
 
     # ---------------------------------------------------------------- FleetIO
     def send_route(self, rid, task_id, pv, mode, visit_id, steps):
@@ -205,7 +220,8 @@ class TaskManager(Node, FleetIO):
             rid: 로봇 이름.
             task_id: 임무 번호(임무 없는 이동은 관제가 정한 값).
             pv: 경로 번호(plan_version).
-            mode: NORMAL / GUIDE / YIELD.
+            mode: NORMAL / GUIDE / YIELD. 입구 한 노드짜리 GUIDE 는
+                제자리에서 손님 쪽으로 돌라는 뜻(작업 지시 93).
             visit_id: 손님 안내면 방문 번호, 아니면 0.
             steps: 노드(node)와 출발 예정 시각(depart)을 가진 경로 단계 목록.
         """

@@ -651,7 +651,8 @@ def run_mock(config: dict, seed: int = 0, dock: float = 25.0,
                              mf.MEASURED_OVERHEAD, jitter=0.2,
                              guide_speed=0.05),
         seed=seed, pv_base=0, scheduler='min_cost_eta_rh', planner='ccbs',
-        guide_start_hold=3.5, guide_arrive_hold=2.0)
+        # [수정 2026-12-21] 작업 지시 93: 3.5 -> 4.5(런치 기본값과 같게)
+        guide_start_hold=4.5, guide_arrive_hold=2.0)
     fleet.docks, fleet.count = {}, collections.Counter()
     graph = fleet.core.graph
     fleet.homes = {graph.home_of(r) for r in robots}

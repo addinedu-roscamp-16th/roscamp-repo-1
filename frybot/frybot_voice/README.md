@@ -16,7 +16,7 @@ ros2 topic pub --once /voice_event std_msgs/msg/String "{data: 'serve_take'}"
 
 | 안내 | LCD |
 | --- | --- |
-| `guide_follow`(안내 시작) | happy 1회(약 3.4초) → "저를 따라와주세요!" 고정. 관제가 로봇을 3.5초 세워 둠(`guide_start_hold`) |
+| `guide_follow`(안내 시작) | happy 1회(약 3.4초) → "저를 따라와주세요!" 고정. 관제가 필요한 경우 손님 쪽으로 돌린 뒤(v08) 4.5초 세워 둠(`guide_start_hold`). 시뮬 3건에서 문구가 뜨고 1.27~1.36초 뒤 출발(2026-12-21 변경, PC·시뮬 확인, 실기기 확인 필요) |
 | `guide_resume`(손님을 만난 뒤 자리 도착 전에 보류된 안내 임무의 재개, 소리 없음) | 문구만 |
 | `guide_arrive`(자리 도착) | "좋은 시간 보내세요!" 2초 → 스스로 꺼짐. 관제가 로봇을 2초 세워 둠(`guide_arrive_hold`) |
 | `serve_arrive`(서빙 완료) | happy 1회 → 꺼짐. 세워 두지 않음 |
