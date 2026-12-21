@@ -190,3 +190,18 @@ def test_motion_files_within_limits():
         for q in tr.angles:
             for v, (lo, hi) in zip(q, LIMITS_DEG, strict=True):
                 assert lo <= v <= hi
+
+
+def test_stream_fault_stops_and_restores_mode(tmp_path):
+    runner, fake = _short_motion(tmp_path)
+    before = fake.get_fresh_mode()
+    stream = fake.stream_angles
+
+    def fault(q, speed):
+        stream(q, speed)
+        fake.error_code = 19
+
+    fake.stream_angles = fault
+    assert runner.run('GO', '', 0., lambda: False).startswith('COLLISION_PROTECTION')
+    assert ('stop',) in fake.log
+    assert fake.error_code == 19 and fake.get_fresh_mode() == before

@@ -131,4 +131,5 @@ def test_fried_waits_until_fried_rice_frees_arm_a():
     _step(core, 1.2)
     _step(core, 1.3)
     assert core.res_owner['ARM_A'] == t2
-    assert ('cook_arm_a', 'LOAD_BASKET') in io.jobs
+    # [수정 2026-12-21] 튀김은 셀 작업 하나
+    assert ('cook_cell', 'COOK_FRIED_CHICKEN') in io.jobs

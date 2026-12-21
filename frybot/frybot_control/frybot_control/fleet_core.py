@@ -69,6 +69,11 @@ COOK_ARM_IDS = {'A': 'cook_arm_a', 'B': 'cook_arm_b', 'CELL': 'cook_cell'}
 # 0 이라 하한만 적용
 COOK_ARM_TIMEOUT_MIN = 120.0
 COOK_ARM_TIMEOUT_FACTOR = 3.0
+# [수정 2026-12-21] 셀 튀김(COOK_FRIED_CHICKEN) 계획 시간(초)과 검증용 튀김 대기(fry_time).
+# 팔 제한 = max(120, 3 × 140) = 420 s(튀김 동작 180~210 s 추정 + 접시 대기 여유).
+# 2026-12-21 실물(C0001~C0005)에서 관제 메시지 1개로 마스터가 튀김을 맡는 것을 확인
+FRY_CELL_SEC = 140.0
+FRY_VERIFY_SEC = 5.0
 # [수정 2026-12-11] 작업 지시 48 E(T-115): 스위치 COOK_FRIED_RICE_STEPS 와
 # 예전 5단계 볶음밥 공정(STIR_FRY → STIR_ASSIST → STIR_FRY → PLATE →
 # PLACE_HANDOFF) 삭제. 볶음밥은 늘 도구 동작 COOK_FRIED_RICE 하나
@@ -4478,9 +4483,17 @@ class FleetCore:
         s = self.cook_scale
         fry = [('acq', {'ARM_A', 'FRYER'}), ('arm', 'A', 'LOAD_BASKET', 3.0), ('arm', 'A', 'DROP_IN_FRYER', 2.0),
                ('rel', {'ARM_A'}), ('timer', 600.0 / s, 'FRYING'), ('doneness',)]
+        # [수정 2026-12-21] 사용자 지시: FRIED 를 마스터 셀 작업 하나(COOK_FRIED_CHICKEN)로
+        # 보냄. 마스터가 fry_time 대기 → aa85 튀김 전체(바구니·익힘 확인·담기·인계 자리) →
+        # aa1f 이송까지 맡음. 관제 FRYING 타이머·익힘(I/F 38) 대기·재튀김은 이 공정에서 뺌.
+        # I/F 29·30·37·38, 05a·05p, DB 설계 갱신 필요. 예전 공정은 아래 주석
+        #   fry + [('acq', {'ARM_A', 'SLOT:FRY_PICKUP'}), ('arm', 'A', 'LIFT_DRAIN', 3.0),
+        #   ('arm', 'A', 'PLATE', 3.0), ('arm', 'A', 'PLACE_HANDOFF', 2.0),
+        #   ('rel', {'ARM_A', 'FRYER'}), ('ready', 'FRY_PICKUP')]
         if menu == 'FRIED':
-            return fry + [('acq', {'ARM_A', 'SLOT:FRY_PICKUP'}), ('arm', 'A', 'LIFT_DRAIN', 3.0), ('arm', 'A', 'PLATE', 3.0),
-                          ('arm', 'A', 'PLACE_HANDOFF', 2.0), ('rel', {'ARM_A', 'FRYER'}), ('ready', 'FRY_PICKUP')]
+            return [('acq', {'ARM_A', 'FRYER', 'SLOT:FRY_PICKUP'}),
+                    ('arm', 'CELL', 'COOK_FRIED_CHICKEN', FRY_CELL_SEC),
+                    ('rel', {'ARM_A', 'FRYER'}), ('ready', 'FRY_PICKUP')]
         if menu == 'SEASONED':
             return fry + [('acq', {'ARM_A', 'ARM_B', 'WOK', 'SLOT:WOK_PICKUP'}), ('arm', 'A', 'LIFT_DRAIN', 3.0),
                           ('arm', 'A', 'TO_WOK', 3.0), ('rel', {'ARM_A', 'FRYER'}), ('arm', 'B', 'ADD_SAUCE', 2.0),
@@ -4791,12 +4804,18 @@ class FleetCore:
                     params = {'cook_task_id': t.id, 'menu': t.menu}
                     if op[2] == 'DROP_IN_FRYER':
                         params['fry_time'] = 600.0 / self.cook_scale
+                    # [수정 2026-12-21] 셀 튀김의 튀김 대기(마스터가 기다림).
+                    # 최종은 600.0 / self.cook_scale, 지금은 검증용 FRY_VERIFY_SEC(사용자 결정)
+                    if op[2] == 'COOK_FRIED_CHICKEN':
+                        params['fry_time'] = FRY_VERIFY_SEC
                     # [수정 2026-12-01] 작업 지시 20: 셀 작업은 cook_cell
                     arm_id = COOK_ARM_IDS[op[1]]
                     # [수정 2026-12-01] 작업 지시 24 F1·F7: 취소·시간 제한용
                     j.arm, j.cancel_at = arm_id, None
                     # [수정 2026-12-05] 작업 지시 28 1번: 내놓기를 보냄
-                    if op[2] == 'PLACE_HANDOFF':
+                    # [수정 2026-12-21] 셀 튀김은 작업 안에서 인계 자리에 접시를 놓으므로 보낸 뒤
+                    # 취소되면 접시가 있을 수 있음 → PLACE_HANDOFF 와 같이 칸 유지
+                    if op[2] in ('PLACE_HANDOFF', 'COOK_FRIED_CHICKEN'):
                         j.placed = True
                     j.deadline = self.now + max(
                         COOK_ARM_TIMEOUT_MIN,

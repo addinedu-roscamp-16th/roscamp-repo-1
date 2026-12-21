@@ -1,0 +1,291 @@
+"""오른팔 aa85. J1~J6 단위는 도. 그리퍼 정지는 실제 파지 성공을 보장하지 않는다.
+
+[수정 2026-12-14] 실행 규칙(joint_motion.execute): 동작의 첫 moveJ 는 속도 20
+이하로 감(젯코봇 도구와 같음). 시작 자세 3° 검사는 없앰. 관절 한계·J6 경계·
+오류 코드(충돌 보호) 검사는 움직이기 전에 함. 속도는 params_json 의 speed
+(없으면 구동부 speed). 예:
+  ros2 action send_goal /cook_arm_a/arm_job frybot_interfaces/action/ArmJob \\
+    "{arm_id: cook_arm_a, job: MOTION_HOME, params_json: '{\\"speed\\": 20}'}" --feedback
+PC 에서 짧게: python3 -m frybot_arm.arms.aa85.aa85_motions home --speed 20
+
+[수정 2026-12-18] 실행기를 aa85_live(부드러운 이동)로 바꿈(TRACKS). 위 검사는 같고, 이동은 한 자세씩
+멈추는 대신 최소저크 궤적을 흘려보냄. moveJ 옵션: via=True(멈추지 않고 지나감), speed=배수(1.0 기본,
+요청 speed 40 = 최고 20 도/초), near=True(0.5 배). robot.hold(초). 자세한 것은 aa85_live.py 머리말.
+"""
+POSE_1 = [0.43, 0.17, -0.26, -0.43, -0.26, -0.08]  # 원래 POSE_5
+POSE_2 = [16.61, 30.23, -65.65, -48.86, -3.16, 19.24]  # 원래 POSE_8
+# [수정 2026-12-17] 로봇·접시 홈을 함께 옮긴 뒤 다시 맞춘 놓기 자세(place_plate 전용).
+# POSE_3: 접시를 든 채 화면 기준으로 위치를 맞추고 그리퍼를 눈으로 직각으로 세운 자세.
+# POSE_4: 파란 테이프 기준으로 맞춘 뒤 손 축을 따라 25 mm 내려 실제로 놓아 본 자세.
+POSE_3 = [84.81, -0.96, -116.45, 30.49, -0.08, 89.73]  # 원래 POSE_9_D17
+POSE_4 = [84.59, -10.66, -124.25, 47.89, 0.26, 89.33]  # 원래 POSE_25_D17
+POSE_5 = [167.34, 45.17, -64.86, -59.15, -24.16, 79.71]  # 원래 POSE_35. [수정 2026-12-18] 주걱 잡으러 가는 자세(사용자 실물 맞춤: 화면 왼쪽 10 cm·오른쪽 2 cm·아래 2 cm 뒤 손으로 옮김). 원래 [88.85, 21.44, -53.08, -35.5, 3.42, 7.11]
+POSE_6 = [131.83, 25.83, -92.19, -15.29, -5.62, 45.43]  # 원래 POSE_36. [수정 2026-12-18] 주걱 잡기 직전(사용자 실물 맞춤, 태그 23 기준 위치에서). 실행 때는 POSE_5 에서 본 태그 23 이 옮겨진 만큼 옮겨서 감. 원래 [131.22, 40.16, -112.14, -1.93, -10.63, 43.59]
+POSE_7 = [129.02, 27.15, -113.02, 4.3, -5.44, 43.06]  # 원래 POSE_38. [수정 2026-12-18·19] 주걱 잡기(아래 자리, 사용자 실물 맞춤: POSE_6 에서 바닥 쪽 2.9 cm·화면 위 0.5 cm·0.1 cm 낮춤, 12-19 화면 오른쪽 0.3 cm, 닫으면 11). 실행 때는 태그 23 이동량만큼 옮겨서 감. 원래 [131.22, 29.88, -112.14, -0.52, -6.85, 50.88]
+POSE_8 = [131.83, 6.76, -35.85, -52.82, -5.53, 44.56]  # 원래 POSE_39. [수정 2026-12-19] 주걱 빼기(사용자 실물 맞춤: POSE_7 에서 잡고 위로 9 cm 직선, 화면 아래쪽 약 1.1 cm, J6 오른쪽 2 도, 화면 오른쪽 0.6 cm). 원래 [132.09, 22.32, -56.16, -42.71, -6.76, 51.06]
+POSE_9 = [59.41, 67.06, -88.59, -18.01, 2.81, 29.61]  # 원래 POSE_34. [수정 2026-12-19] 쓸기 시작(주걱 든 채, 사용자 손 맞춤). 원래 [28.3, 89.38, -84.99, -36.47, 10.45, 13.27]
+POSE_10 = [28.47, -4.74, -68.73, 1.58, 38.4, 13.53]  # 원래 POSE_16
+POSE_11 = [31.37, 8.78, -91.14, -3.25, 37.96, 5.88]  # 원래 POSE_17. [수정 2026-12-19] 쓸기(사용자 실물 맞춤: 원래 자세에서 카메라 방향 1.5 cm 전진·화면 아래 1.8 cm). 원래 [28.65, -3.69, -69.43, -15.73, 37.61, 2.9]
+POSE_12 = [28.74, 8.7, -68.37, -5.09, 24.08, 24.96]  # 원래 POSE_18
+POSE_13 = [41.22, 10.37, -85.78, -3.33, 30.84, 34.8]  # 원래 POSE_64. [수정 2026-12-19] 쓸기 끝(주걱 든 채, 사용자 손 맞춤). 원래 [28.56, 0.43, -85.34, -4.57, 42.97, 30.67]
+POSE_14 = [131.83, 45.7, -55.45, -56.33, -12.91, 51.15]  # 원래 POSE_44
+POSE_15 = [140.62, 38.49, -101.86, -14.58, -10.63, 52.73]  # 원래 POSE_66. [수정 2026-12-19] 주걱 꽂으러 내려가는 자세(사용자 실물 맞춤: POSE_7->POSE_8 의 30% 지점에서 카메라 5 도 낮춤·화면 아래 약 0.8 cm, 잡기 자리보다 약 3.4 cm 위). 원래 [131.92, 22.85, -69.25, -35.41, -5.0, 48.86]
+POSE_16 = [91.14, 9.84, -40.6, -41.83, 2.98, 9.66]  # 원래 POSE_51
+POSE_17 = [0.35, -0.52, 0.87, 0.61, -0.7, 0.52]  # 원래 POSE_31 (cell_return 초기자세). [수정 2026-12-19] 옛 POSE_17(원래 29, 중간 경유)은 사용자 결정으로 뺌
+
+# 치킨튀기기 · 자세 번호 = cook_fried_chicken 순서(12-18 사용자), 줄 끝 주석 = 원래 이름 · J1~J6 (도)
+FRY_1 = [0.0, 0.79, 0.35, 0.52, 0.08, -0.61]  # 원래 FRY_18
+# [수정 2026-12-18] FRY_2 = 바구니 관측 자세(사용자 확인): 태그 24 + 바구니 전체 + 튀김기 칸 테두리가 한 화면,
+# 태그 수평(J6 맞춤). 받침대를 앞으로 옮긴 뒤 다시 정함. 원래 값 [-12.0, -35.06, 3.25, -9.75, 11.25, -1.0]
+FRY_2 = [-14.41, 3.25, -38.32, 2.98, 12.83, -7.2]  # 원래 FRY_1
+# [수정 2026-12-18] FRY_3·FRY_4 = 기준 바구니 위치(튀김기 오른쪽)에서 사용자가 맞춘 잡기 전·잡기 자세.
+# 실행 때는 관측 자세에서 태그 24 를 보고 바구니가 옮겨진 만큼 옮겨서 감(aa85_basket.py).
+# 원래 값 FRY_3 [-12.39, -73.0, -60.0, 138.6, 13.88, 7.2], FRY_4 [-8.17, -94.0, 2.98, 90.26, 6.76, 2.0]
+FRY_3 = [-7.73, -65.03, -75.32, 142.55, 8.7, 2.19]  # 원래 FRY_21
+# [작업 중 2026-12-17] J6 화면 수평 보정 값. 받침대를 옮긴 뒤에는 손잡이와 부딪혀서 다시 맞춰야 함.
+# FRY_3 = [-12.39, -73.3, -59.76, 138.33, 14.15, 0.43]
+FRY_4 = [-6.94, -73.21, -56.95, 131.57, 7.82, 2.1]  # 원래 FRY_3. FRY_3 에서 수평 20 mm 앞(잡기)
+FRY_5 = [-11.68, -86.3, 59.0, 17.75, 13.27, -6.76]  # 원래 FRY_4
+FRY_6 = [-11.16, -100.0, 57.0, 34.71, 10.89, -3.25]  # 원래 FRY_5
+FRY_7 = [-10.19, -101.0, 56.16, 40.6, 9.14, -1.31]  # 원래 FRY_7
+FRY_8 = [-3.42, -31.72, -42.62, 64.59, -2.9, 4.74]  # 원래 FRY_17
+FRY_9 = [-40.07, 2.46, -91.49, 77.43, 11.25, 13.53]  # 원래 FRY_19
+FRY_10 = [-78.83, -56.68, 56.42, -63.19, 28.47, 14.41]  # 원래 FRY_9
+FRY_11 = [-105.73, -79.1, 72.68, -66.44, 45.17, 64.68]  # 원래 FRY_20
+FRY_12 = [-98.78, -52.82, 72.59, -31.72, 74.17, 26.98]  # 원래 FRY_12
+FRY_13 = [-31.64, -72.77, -1.4, 77.6, 31.37, 0.96]  # 원래 FRY_13
+FRY_14 = [-26.89, -77.51, 4.57, 61.78, 20.56, -6.85]  # 원래 FRY_22
+FRY_15 = [56.38, -5.98, -17.48, -66.28, 0.61, 58.05]  # 원래 FRY_25. [수정 2026-12-18] 접시 든 채 그리퍼 수직(접시 수평), TCP 높이 = FRY_16 과 같음, 사용자 실물 맞춤. 원래 [46.49, -9.66, -20.12, -50.27, 6.41, 47.19]
+FRY_16 = [40.12, -21.41, -22.75, -33.1, -9.9, 44.0]  # 원래 FRY_26. [수정 2026-12-18] 사용자 실물 맞춤(화면 오른쪽 약 3.4 mm). 원래 [41.3, -23.2, -19.77, -34.98, -10.45, 44.64]
+FRY_17 = [40.76, -15.03, -22.58, -44.13, -2.0, 47.16]  # 원래 FRY_27. [수정 2026-12-18] 사용자 실물 맞춤(화면 왼쪽 2 mm). 원래 [40.25, -14.32, -23.64, -43.76, -1.93, 46.66]
+FRY_18 = [41.29, -20.67, -31.23, -19.15, -20.7, 44.46]  # 원래 FRY_28. [수정 2026-12-18] FRY_17 과 같이 화면 왼쪽 2 mm(FRY_17 -> FRY_18 직선 밀기). 원래 [40.86, -19.86, -32.6, -18.45, -20.56, 44.03]
+
+# [수정 2026-12-18] 들어 올리고 터는 자세: 원래 잡기 자세(FRY_4 의 원래 값)에서 움직인 양만큼 '실제로 잡은 자리'에서
+# 움직임(그리퍼를 닫은 뒤 moveJ 가 이 자세면 aa85_basket 이 계산). FRY_5 = 74 mm 위, FRY_6 = 37 mm 위(털기), FRY_7 = 45 mm 위,
+# FRY_8 = 100 mm 위(튀김기 밖). FRY_9 부터는 고정값
+FROM_GRASP = (FRY_5, FRY_6, FRY_7, FRY_8)
+
+
+# ros2 action send_goal /cook_arm_a/arm_job frybot_interfaces/action/ArmJob "{arm_id: cook_arm_a, job: MOTION_OPEN_START}" --feedback
+def open_start(robot):
+    """초기자세 · 원본 01~01번"""
+    robot.gripper_open()  # 01 그리퍼 열기 2
+
+
+# [수정 2026-12-14] 어느 자세에서든 홈(POSE_1)으로. 전에는 홈 3° 근처에서만 됐음.
+# 1) J1·J6 은 그대로 두고 J2~J5 만 홈 값으로(팔을 먼저 세움) 2) 전체를 홈으로.
+# J6 가 180° 넘게 돌아야 하면 움직이지 않고 거부함. 두 팔·작업대 간섭은 현장 확인 필요
+# ros2 action send_goal /cook_arm_a/arm_job frybot_interfaces/action/ArmJob "{arm_id: cook_arm_a, job: MOTION_HOME}" --feedback
+def home(robot):
+    """초기자세 · 원본 03~03번"""
+    robot.moveJ(POSE_1, only=(2, 3, 4, 5))  # 팔 세우기(J1·J6 유지)
+    robot.moveJ(POSE_1)  # 03
+
+
+# ros2 action send_goal /cook_arm_a/arm_job frybot_interfaces/action/ArmJob "{arm_id: cook_arm_a, job: MOTION_PICK_PLATE}" --feedback
+def pick_plate(robot):
+    """접시 잡기 · 원본 04~08번"""
+    # [수정 2026-12-18] 하드코딩 04~08(교시 자세 6 -> 11 -> 닫기·열기·닫기)을 카메라 접시 잡기로
+    # (관측 -> 접시 있는 홈 숫자 순서 -> 테두리 맞춰 잡고 30 mm 들기).
+    robot.pick_plate_camera(home=POSE_1)
+
+
+# ros2 action send_goal /cook_arm_a/arm_job frybot_interfaces/action/ArmJob "{arm_id: cook_arm_a, job: MOTION_PLACE_PLATE}" --feedback
+def place_plate(robot):
+    """접시 놓기 · 원본 09~14번"""
+    # [수정 2026-12-17] 10·11 을 다시 맞춘 자세로. 13·14(닫기·열기)는 빼고 놓은 뒤 POSE_3 로 올라옴.
+    # [수정 2026-12-18] PC 실물 확인(12-17): POSE_2 은 멈추지 않고 지나감, POSE_3 위에서 0.5 초 멈췄다가 내려놓기
+    robot.moveJ(POSE_2, via=True)  # 09 접시 운반(경유점)
+    robot.moveJ(POSE_3)  # 10 배치 위치 접근
+    robot.hold(0.5)  # 홈 위에서 잠깐 멈춤
+    robot.moveJ(POSE_4)  # 11 접시 놓기 직전
+    robot.gripper_open()  # 12 접시 해제
+    robot.moveJ(POSE_3)  # 놓은 뒤 위로
+
+
+# ros2 action send_goal /cook_arm_a/arm_job frybot_interfaces/action/ArmJob "{arm_id: cook_arm_a, job: MOTION_PICK_TURNER}" --feedback
+def pick_turner(robot):
+    """뒤집개 잡기 · 원본 15~19번"""
+    robot.moveJ(POSE_5)  # 15 뒤집개 쪽으로 전환(태그 23 전체가 보이는 자세)
+    # [수정 2026-12-18] 사용자: 주걱 받침의 태그 23 을 보고, 받침이 옮겨진 만큼 잡기 직전·잡기 자세를 옮겨서 감(바구니와 같은 방식)
+    robot.see_turner()
+    robot.moveJ(POSE_6)  # 16 잡기 직전
+    robot.moveJ(POSE_7)  # 17 잡기
+    robot.gripper_close()  # 18 뒤집개 잡기
+    robot.moveJ(POSE_8)  # 19 도구 이탈
+
+
+# ros2 action send_goal /cook_arm_a/arm_job frybot_interfaces/action/ArmJob "{arm_id: cook_arm_a, job: MOTION_SERVE_RICE}" --feedback
+def serve_rice(robot):
+    """볶음밥 담아주기 · 원본 23~27번"""
+    robot.moveJ(POSE_9)  # 23
+    robot.moveJ(POSE_10)  # 24
+    robot.moveJ(POSE_11)  # 25
+    robot.moveJ(POSE_12)  # 26
+    robot.moveJ(POSE_13)  # 27
+
+
+# ros2 action send_goal /cook_arm_a/arm_job frybot_interfaces/action/ArmJob "{arm_id: cook_arm_a, job: MOTION_PLACE_TURNER}" --feedback
+def place_turner(robot):
+    """뒤집개 놓기 · 원본 32~35번"""
+    robot.moveJ(POSE_14)  # 32
+    robot.moveJ(POSE_8)  # 33
+    robot.moveJ(POSE_15)  # 34
+    robot.gripper_open()  # 35 뒤집개 해제
+
+
+# ros2 action send_goal /cook_arm_a/arm_job frybot_interfaces/action/ArmJob "{arm_id: cook_arm_a, job: MOTION_MOVE_FOOD_PLATE}" --feedback
+def move_food_plate(robot):
+    """음식담긴 접시 잡고 놓기 · 원본 38~47번"""
+    robot.moveJ(POSE_16)  # 38
+    # [수정 2026-12-19] 사용자: 39·40(원래 자세 9·45, 12-17 옮기기 전 값)을 접시 놓기에서 다시 맞춘 자세로(같은 접시 자리)
+    robot.moveJ(POSE_3)  # 39 접시 위
+    robot.moveJ(POSE_4)  # 40 접시 잡기 높이
+    robot.gripper_close()  # 41 음식이 담긴 접시 잡기
+    robot.moveJ(POSE_3)  # [수정 2026-12-19] 잡은 뒤 홈에서 똑바로 위로(사용자 승인, 옆으로 끌림 방지)
+    # [수정 2026-12-19] 사용자: 42~47(원래 자세 46·47·52·50)을 튀김 접시 놓기(cook_fried_chicken 26~31)와 같은 자세로(같은 자리에 놓음)
+    robot.moveJ(FRY_15)  # 42 접시 수평(그리퍼 수직)
+    robot.moveJ(FRY_16, line=True)  # 43 직선으로
+    robot.gripper_open()  # 44 접시 해제
+    robot.moveJ(FRY_17)  # 45
+    robot.gripper_close()  # 46 그리퍼 닫기 6
+    robot.moveJ(FRY_18, line=True)  # 47 직선으로 밀기
+
+
+# ros2 action send_goal /cook_arm_a/arm_job frybot_interfaces/action/ArmJob "{arm_id: cook_arm_a, job: MOTION_CELL_RETURN}" --feedback
+def cell_return(robot):
+    """제자리로 돌아가기 · 원본 48~50번"""
+    robot.moveJ(POSE_17)  # 49 [수정 2026-12-19] 접시 민 자리에서 바로 초기자세(48 중간 경유는 뺌, 사용자 실물 확인)
+    robot.gripper_open()  # 50 그리퍼 열기 6
+
+
+def cook_fried_chicken(robot):
+    """치킨튀기기1215_02 · jetcobot_aa85 · 원본 31단계(+ 19 뒤 빠지기). robot = aa85_basket.Basket(카메라 단계 포함)."""
+    robot.moveJ(FRY_1)  # 홈
+    robot.gripper_open()
+    robot.moveJ(FRY_2)  # 관측 자세
+    # [수정 2026-12-18] 태그 24 로 바구니 위치를 보고 따라감: see_basket 뒤 그리퍼를 닫을 때까지의
+    # moveJ 는 바구니가 옮겨진 만큼 옮겨서 감. FRY_3 은 위 -> 수직으로 내려감(|) -> 수평 전진(_)
+    robot.wait_cooked()  # [수정 2026-12-18] 바구니 안에 생(연어색) 조각이 있으면 익을 때까지 기다림
+    robot.see_basket(q_cmd=FRY_2)  # 관측 자세에서 바구니가 옮겨진 만큼 재기. [수정 2026-12-21] 지령값 기준
+    robot.moveJ(FRY_3, back=30, up=50)  # FRY_3 의 30 mm 뒤, 50 mm 위
+    robot.moveJ(FRY_3, back=30)  # 수직으로 50 mm 내려감
+    robot.moveJ(FRY_3, near=True)  # 잡기 전 - 수평으로 30 mm 전진
+    robot.moveJ(FRY_4, near=True)  # 06 잡기(수평으로 20 mm 더 전진)
+    robot.gripper_close()  # 07 그리퍼 닫기 - 이 뒤 FROM_GRASP 자세(FRY_5·FRY_6·FRY_7·FRY_8)는 잡은 자리 기준
+    robot.moveJ(FRY_5)  # 08 들어 올리기
+    robot.moveJ(FRY_6, speed=2.0)  # 09 털기(두 배 빠르게, 12-18 사용자 확인)
+    robot.moveJ(FRY_5, speed=2.0)  # 10 털기
+    robot.moveJ(FRY_7)  # 11 털기 끝(손 수평)
+    robot.moveJ(FRY_8)  # 12 튀김기 밖으로
+    robot.moveJ(FRY_9)  # 13
+    robot.moveJ(FRY_10)  # 14
+    robot.moveJ(FRY_11, speed=0.7)  # 15(0.7 배, 12-18 사용자 확인)
+    robot.moveJ(FRY_12)  # 16
+    robot.moveJ(FRY_13)  # 17
+    robot.moveJ(FRY_14)  # 18 오른쪽 튀김기 칸 위
+    robot.gripper_open()  # 19 그리퍼 열기(바구니 놓기)
+    # [수정 2026-12-18] 손잡이에서 빠지기(12-18 실물 확인): 손 방향 그대로 수평 40 mm 뒤 -> 30 mm 위
+    robot.moveJ(FRY_14, back=40, near=True)  # 손잡이에서 수평으로 빠짐
+    robot.moveJ(FRY_14, back=40, up=30)  # 위로
+    # [수정 2026-12-18] 20~25(고정값 접시 잡기)를 카메라 접시 잡기로 바꿈(사용자 요청, PC 실물 확인).
+    # 원래(고정값): 교시 자세 23 -> 24 -> 닫기·열기·닫기 -> 23
+    robot.pick_plate_camera(home=POSE_1)  # 20~25 접시 관측 -> 테두리 보고 홈 찾기 -> 맞추며 내려가 잡기 -> 30 mm 들기
+    robot.moveJ(FRY_15)  # 26 접시 수평(그리퍼 수직)
+    robot.moveJ(FRY_16, line=True)  # 27 직선으로
+    robot.gripper_open()  # 28 그리퍼 열기 4
+    robot.moveJ(FRY_17)  # 29
+    robot.gripper_close()  # 30 그리퍼 닫기 4
+    robot.moveJ(FRY_18, line=True)  # 31 직선으로 밀기
+
+
+# ros2 action send_goal /cook_arm_a/arm_job frybot_interfaces/action/ArmJob "{arm_id: cook_arm_a, job: MOTION_FRIED_PLATE_HANDOFF}" --feedback
+def fried_plate_handoff(robot):
+    """튀김 접시 인계 · cook_fried_chicken 20~31번만(접시 잡기 → 인계 자리 밀기)
+
+    [추가 2026-12-21] 사용자 요청: 튀김이 바구니를 놓은 뒤 멈췄을 때 뒷부분만 이어 감
+    (12-18 PC 시험 experiments/aa85_fry/chicken_plate.py 와 같은 순서·자세).
+    시작: 초기자세나 접시 관측 자세 근처(공중, 빈손). 바구니 손잡이 옆에서는 보내지 말 것
+    (손잡이에서 빠지기 2줄은 FRY_14 기준이라 넣지 않음).
+    """
+    robot.pick_plate_camera(home=POSE_1)  # 20~25 접시 관측 -> 테두리 보고 홈 찾기 -> 맞추며 내려가 잡기 -> 30 mm 들기
+    robot.moveJ(FRY_15)  # 26 접시 수평(그리퍼 수직)
+    robot.moveJ(FRY_16, line=True)  # 27 직선으로
+    robot.gripper_open()  # 28 그리퍼 열기 4
+    robot.moveJ(FRY_17)  # 29
+    robot.gripper_close()  # 30 그리퍼 닫기 4
+    robot.moveJ(FRY_18, line=True)  # 31 직선으로 밀기
+
+
+# 동작 이름 → 실행 함수. ros2 의 job 이름은 MOTION_ + 대문자(예: MOTION_PICK_PLATE)
+# [수정 2026-12-18] place_plate·cook_fried_chicken 은 아래 TRACKS(aa85_live: 부드러운 이동)로 실행
+# [수정 2026-12-14] '허용하는 시작 자세' 칸 삭제(3° 시작 검사 폐지). 순서 참고:
+# open_start·home → pick_plate → place_plate → pick_turner → serve_rice →
+# place_turner → move_food_plate → cell_return → home
+# [수정 2026-12-19] 사용자: serve_rice_2(원래 POSE_57~60, 볶음밥 담아주기2) 폐기, 쓸기는 serve_rice 만
+JOBS = {
+    'open_start': open_start,
+    'home': home,
+    'serve_rice': serve_rice,
+    'place_turner': place_turner,
+    'cell_return': cell_return,
+}
+
+
+# [수정 2026-12-18] 실행(joint_motion.tracks_for): 구동부가 MOTION_<이름> 으로 받아 (runner, canceled,
+# feedback, speed) 로 부름. 모든 동작이 aa85_live.Live(부드러운 이동·경유점·속도 배수)로 한 줄씩 실행되고,
+# cook_fried_chicken 은 aa85_basket.Basket(카메라로 바구니 보기·따라가기·잡은 자리 기준 들기)으로 실행됨
+def _live(fn):
+    def track(runner, canceled, feedback, speed=None):
+        from frybot_arm.arms.aa85 import aa85_live
+        return aa85_live.run(runner, canceled, feedback, speed, fn, name=fn.__name__)
+    return track
+
+
+def _cook_fried_chicken_track(runner, canceled, feedback, speed=None):
+    from frybot_arm.arms.aa85 import aa85_basket
+    return aa85_basket.run(runner, canceled, feedback, speed, cook_fried_chicken, FROM_GRASP)
+
+
+# [수정 2026-12-18] 부드러운 실행기는 카메라를 쓰거나 PC 에서 실물 확인한 동작만 씀: 카메라 접시 잡기, 태그 주걱 잡기, 접시 놓기,
+# 치킨. 나머지는 joint_motion.execute(한 자세씩 보내고 멈춤 확인) 그대로(팀 구동부 시험 기준)
+def _pick_plate_track(runner, canceled, feedback, speed=None):
+    from frybot_arm.arms.aa85 import aa85_basket
+    return aa85_basket.run(runner, canceled, feedback, speed, pick_plate, name='pick_plate')
+
+
+def _pick_turner_track(runner, canceled, feedback, speed=None):
+    from frybot_arm.arms.aa85 import aa85_basket
+    return aa85_basket.run(runner, canceled, feedback, speed, pick_turner, name='pick_turner')
+
+
+# [추가 2026-12-21] 튀김 접시 인계(카메라 접시 잡기를 쓰므로 Basket 실행기)
+def _fried_plate_handoff_track(runner, canceled, feedback, speed=None):
+    from frybot_arm.arms.aa85 import aa85_basket
+    return aa85_basket.run(runner, canceled, feedback, speed, fried_plate_handoff, name='fried_plate_handoff')
+
+
+# [수정 2026-12-19] move_food_plate: 직선 이동(FRY_16·FRY_18 line=True)을 쓰므로 aa85_live 로
+TRACKS = {'pick_plate': _pick_plate_track, 'pick_turner': _pick_turner_track, 'place_plate': _live(place_plate),
+          'move_food_plate': _live(move_food_plate), 'cook_fried_chicken': _cook_fried_chicken_track,
+          'fried_plate_handoff': _fried_plate_handoff_track}   # [추가 2026-12-21]
+
+
+def wok_stir(times, angles, elapsed, offset=0.):
+    """9번 시각에 맞춘 동작 이름과 관절 목표. 양팔 모두 팀 도구의 0.12초 선행값 사용."""
+    from frybot_arm.team_motion import angle_at
+    t = elapsed - offset
+    label = 'wok_stir' if 21.8 <= t < 24.4 else 'turner'
+    return (label if 0 <= t <= 30.8 else 'sim_join',
+            angle_at(times, angles, elapsed + .12))
+
+
+if __name__ == '__main__':
+    if __package__:
+        from frybot_arm.core.joint_motion import run
+    else:   # [수정 2026-12-19] 파일로 직접 실행: 패키지 루트를 경로에 넣고 패키지 모듈을 씀
+        import sys
+        from pathlib import Path
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+        from frybot_arm.core.joint_motion import run
+    run('aa85', {**JOBS, **TRACKS})

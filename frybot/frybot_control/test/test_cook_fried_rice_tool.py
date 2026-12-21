@@ -73,7 +73,8 @@ def test_order_runs_tool_motion_and_ready():
 
 
 def test_fried_chicken_unchanged():
-    """치킨(FRIED) 공정은 그대로(도구 동작으로 바뀌지 않음)."""
+    """[수정 2026-12-21] 치킨(FRIED)은 셀 작업 하나(COOK_FRIED_CHICKEN), 볶음밥 작업은 아님."""
     core, _ = _core()
-    jobs = [o[2] for o in core._recipe('FRIED') if o[0] == 'arm']
-    assert 'COOK_FRIED_RICE' not in jobs and 'LOAD_BASKET' in jobs
+    arm_ops = [o for o in core._recipe('FRIED') if o[0] == 'arm']
+    assert [(o[1], o[2]) for o in arm_ops] == [('CELL', 'COOK_FRIED_CHICKEN')]
+    assert 'LOAD_BASKET' not in [o[2] for o in arm_ops]

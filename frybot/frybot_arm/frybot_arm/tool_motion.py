@@ -25,6 +25,17 @@ play = "steps" 이고, 실물 구동부는 키프레임 하나를 send_angles 1�
 보내 닿을 때까지 기다립니다. 키프레임 label 이 'gripper:<값>' 이면 그리퍼
 단계, 'pose:first' 이면 그 팔의 첫 자세(느린 속도). 젯코봇 도구의
 「▶ 로봇으로 실행」(자세 하나씩)과 같은 방식입니다.
+
+[수정 2026-12-19] 이름 동작 순서(mode named, 설정에 phases): 동작 파일 없이
+구간마다 팔별 이름 동작 목록과 {wait: 초}를 적습니다(load_named). 마스터가 팔별
+목록을 동시에 실행하고 구간 끝에서 합류합니다. 자세·speed 는 보내지 않습니다.
+
+[수정 2026-12-18] 이름 동작 단계: pose_steps 의 한 단계에 "motion" 이 있으면
+(예: {"motion": "MOTION_WOK_TOSS_SOLO_TWICE", "robot": "jetcobot_aab4"}) 그
+단계는 각도 대신 팔 구동부의 이름 동작(동작 모듈의 MOTION_*)을 부릅니다.
+하위 작업 이름이 그 동작 이름이고, 실물 구동부는 이름 동작으로 실행합니다
+(예: aab4_motions 의 웍질 궤적 재생). 부를 수 있는 동작은 STEP_MOTIONS 의
+팔·이름만입니다.
 """
 # [수정 2026-12-02] 새 파일: 볶음밥 셀 작업 = 젯코봇 도구 동작 5(협동)
 
@@ -50,6 +61,16 @@ FIRST_LABEL = 'pose:first'
 APPROACH_SEC = 3.0
 # 동작 파일의 자리 이름(젯코봇 도구: robot1 = 로봇1, robot2 = 로봇2)
 MOUNTS = ('robot1', 'robot2')
+# [수정 2026-12-18] 동작 파일에서 부를 수 있는 이름 동작: 팔 id → {이름: 계획 시간(초)}.
+# 계획 시간은 대역 재생과 진행률에만 씀(실물은 끝날 때까지 기다림).
+# aab4 웍질(aab4_motions.TRACKS): 1회(2배속) 약 2.5초, 연속(3배속 6번) 약 9.9초
+STEP_MOTIONS = {'cook_arm_b': {'MOTION_WOK_TOSS_SOLO': 2.5,
+                               'MOTION_WOK_TOSS_SOLO_TWICE': 9.9}}
+MOTION_LABEL = 'motion:'
+# [수정 2026-12-19] 이름 동작 순서(설정의 phases): 구간마다 팔별 할 일 목록.
+# 마스터가 팔별 목록을 동시에 실행하고 구간 끝에서 합류한다. 자세·속도는 다루지 않음
+PLAY_NAMED = 'named'
+MOTION_PREFIX = 'MOTION_'
 
 
 def _sec(t) -> float:
@@ -74,7 +95,7 @@ def _points(raw) -> list:
 
 
 def _steps(m: dict, path: str) -> list:
-    """동작 파일의 pose_steps → [(자리, 'pose'|'gripper', 값)].
+    """동작 파일의 pose_steps → [(자리, 'pose'|'gripper'|'motion', 값)].
 
     [수정 2026-12-09] 신규. 자세의 robot(젯코봇 이름)을 동작 파일의
     robot·mount, partner.robot·partner.mount 로 자리에 맞춘다. 자세 값은
@@ -95,6 +116,11 @@ def _steps(m: dict, path: str) -> list:
                              f'{s.get("robot")} 자리를 모릅니다')
         if 'gripper' in s:
             out.append((mt, 'gripper', int(s['gripper'])))
+        elif 'motion' in s:              # [수정 2026-12-18] 이름 동작 단계
+            name = s['motion']
+            if not isinstance(name, str) or not name:
+                raise ValueError(f'{path}: 자세 {i + 1} motion 이름이 잘못됐습니다')
+            out.append((mt, 'motion', name))
         else:
             q = [float(v) for v in s['angles']]
             if len(q) != 6:
@@ -103,7 +129,7 @@ def _steps(m: dict, path: str) -> list:
     return out
 
 
-def load_motion(path: str) -> dict:
+def load_motion(path: str, *, expected_robot=None) -> dict:
     """동작 파일을 읽는다.
 
     Args:
@@ -122,6 +148,11 @@ def load_motion(path: str) -> dict:
     """
     with open(path, encoding='utf-8') as f:
         m = json.load(f)
+    # aa85와 aa1f 모두 팀 도구에서 robot1이다. 단일 팔 파일은 장비 이름까지 대조한다.
+    if expected_robot and (m.get('robot') != expected_robot or m.get('partner')
+                           or any(s.get('robot') != expected_robot
+                                  for s in m.get('pose_steps') or [])):
+        raise ValueError(f'{path}: expected robot {expected_robot}')
     pa = m.get('partner') or {}
     mount, pmount = m.get('mount'), pa.get('mount')
     steps = _steps(m, path)
@@ -157,6 +188,85 @@ def _pick_groups(job: str, m: dict, want) -> list:
     return [st for st, g in zip(m['steps'], m['groups']) if g in want]
 
 
+def load_named(job: str, spec: dict, motion_sec: dict) -> dict:
+    """[수정 2026-12-19] 이름 동작 순서(phases) 하나를 읽고 검사한다.
+
+    Args:
+        job: 셀 작업 이름.
+        spec: 설정의 작업 항목({'phases': [{'name', 팔 id: [할 일, ...]}, ...]}).
+            할 일은 이름 동작(MOTION_ + 대문자) 또는 {'wait': 초}.
+            [수정 2026-12-21] {'wait': 초, 'param': 이름} 이면 셀 작업 params_json
+            의 그 값(양수 초)을 쓰고, 없거나 잘못되면 '초'를 씀(예: fry_time).
+        motion_sec: 동작 이름 → 예상 시간(초). 진행률·대역 재생 시간에만 씀.
+
+    Returns:
+        {'name', 'mode': PLAY_NAMED, 'speed': None, 'arms': {}, 'steps': [],
+         'phases': [(구간 이름, {팔 id: [('motion', 이름, 초) | ('wait', 초)
+         | ('wait', params 이름, 기본 초)]})]}. 마지막 값은 늘 예상 시간(초).
+
+    Raises:
+        ValueError: 구간·팔·동작 이름·대기 시간·예상 시간이 잘못됐을 때.
+    """
+    raw = spec.get('phases')
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(f'{job}: phases 는 구간 목록이어야 합니다')
+    phases, names = [], set()
+    for i, ph in enumerate(raw, 1):
+        if not isinstance(ph, dict):
+            raise ValueError(f'{job}: 구간 {i} 형식이 잘못됐습니다')
+        name = ph.get('name')
+        if not isinstance(name, str) or not name or name in names:
+            raise ValueError(f'{job}: 구간 {i} 이름이 없거나 겹칩니다: {name!r}')
+        names.add(name)
+        lanes = {}
+        for arm, items in ph.items():
+            if arm == 'name':
+                continue
+            if not isinstance(items, list) or not items:
+                raise ValueError(f'{job}/{name}: {arm} 할 일 목록이 비었습니다')
+            lane = []
+            for item in items:
+                if isinstance(item, dict):
+                    sec = item.get('wait')
+                    # [수정 2026-12-21] param(셀 작업 params 의 값 이름) 허용
+                    param = item.get('param')
+                    if (set(item) - {'param'} != {'wait'} or isinstance(sec, bool)
+                            or not isinstance(sec, (int, float))
+                            or not math.isfinite(sec) or sec <= 0
+                            or ('param' in item
+                                and (not isinstance(param, str) or not param))):
+                        raise ValueError(f'{job}/{name}: {arm} 대기는 {{wait: 양수 초}}: {item}')
+                    lane.append(('wait', param, float(sec)) if param
+                                else ('wait', float(sec)))
+                    continue
+                if (not isinstance(item, str) or not item.startswith(MOTION_PREFIX)
+                        or item != item.upper() or len(item) <= len(MOTION_PREFIX)):
+                    raise ValueError(f'{job}/{name}: {arm} 동작 이름이 잘못됐습니다: {item!r}')
+                sec = motion_sec.get(item)
+                if (isinstance(sec, bool) or not isinstance(sec, (int, float))
+                        or not math.isfinite(sec) or sec <= 0):
+                    raise ValueError(f'{job}/{name}: motion_sec 에 {item} 예상 시간이 없습니다')
+                lane.append(('motion', item, float(sec)))
+            if lane[-1][0] == 'wait' or not any(k == 'motion' for k, *_ in lane):
+                raise ValueError(f'{job}/{name}: {arm} 목록은 동작으로 끝나야 합니다')
+            lanes[arm] = lane
+        if not lanes:
+            raise ValueError(f'{job}/{name}: 팔이 없습니다')
+        phases.append((name, lanes))
+    return {'file': '', 'name': job, 'speed': None, 'mode': PLAY_NAMED,
+            'arms': {}, 'steps': [], 'phases': phases}
+
+
+def named_arms(motion: dict) -> list:
+    """[수정 2026-12-19] 이름 동작 순서가 쓰는 팔(정렬)."""
+    return sorted({arm for _, lanes in motion.get('phases') or () for arm in lanes})
+
+
+def lane_sec(lane: list) -> float:
+    """[수정 2026-12-19] 팔 하나의 할 일 목록 예상 시간(동작 + 대기, 초)."""
+    return sum(item[-1] for item in lane)
+
+
 def load_config(path: str) -> dict:
     """셀 동작 설정을 읽고 동작 파일까지 읽어 둔다.
 
@@ -179,9 +289,16 @@ def load_config(path: str) -> dict:
         data = yaml.safe_load(f) or {}
     base = os.path.dirname(os.path.abspath(path))
     out = {}
+    motion_sec = data.get('motion_sec') or {}
     for job, spec in (data.get('jobs') or {}).items():
+        # [수정 2026-12-19] 이름 동작 순서(phases): 동작 파일 없이 팔별 이름 동작 목록
+        if 'phases' in spec:
+            if set(spec) != {'phases'}:
+                raise ValueError(f'{job}: phases 는 다른 키(file, arms, speed 등)와 함께 쓰지 않습니다')
+            out[job] = load_named(job, spec, motion_sec)
+            continue
         file = os.path.join(base, spec['file'])
-        m = load_motion(file)
+        m = load_motion(file, expected_robot=spec.get('robot'))
         arms = spec.get('arms') or {}
         if spec.get('group'):                       # [수정 2026-12-10] 조각: 그 그룹 자세만, 자세 단위로
             if spec.get('mode', PLAY_STEPS) != PLAY_STEPS:
@@ -189,6 +306,8 @@ def load_config(path: str) -> dict:
             m = dict(m, steps=_pick_groups(job, m, spec['group']))
         mode = spec.get('mode') or (PLAY_STEPS if m['steps']
                                     else PLAY_TRAJECTORY)
+        if mode != PLAY_STEPS and any(k == 'motion' for _, k, _ in m['steps']):
+            raise ValueError(f'{job}: 이름 동작 단계는 mode steps 에서만 씁니다')
         if mode == PLAY_STEPS:
             if not m['steps']:
                 raise ValueError(f'{job}: mode steps 인데 동작 파일에 '
@@ -197,15 +316,21 @@ def load_config(path: str) -> dict:
             if not need <= set(arms):
                 raise ValueError(f'{job}: arms 에 {sorted(need)} 가 '
                                  f'필요합니다: {arms}')
+            for mt, kind, val in m['steps']:     # [수정 2026-12-18] 허용된 이름 동작만
+                if kind == 'motion' and val not in STEP_MOTIONS.get(arms[mt], {}):
+                    raise ValueError(f'{job}: {arms[mt]} 에서 부를 수 없는 동작 {val}')
         elif mode == PLAY_TRAJECTORY:
             if set(arms) != set(MOUNTS) or not m['tracks']:
                 raise ValueError(f'{job}: arms 에 robot1, robot2 가 모두 '
                                  f'필요하고 협동 동작이어야 합니다: {arms}')
         else:
             raise ValueError(f'{job}: mode 는 steps 또는 trajectory: {mode}')
+        speed = spec.get('speed', data.get('speed', m['speed']))
+        if type(speed) is not int or not 1 <= speed <= 100:
+            raise ValueError(f'{job}: speed 범위 1~100')
         out[job] = {'file': file, 'name': m['name'],
                     # [수정 2026-12-10] 작업에 speed 가 없으면 설정 맨 위 speed, 그것도 없으면 동작 파일 값
-                    'speed': int(spec.get('speed', data.get('speed', m['speed']))),
+                    'speed': speed,
                     'mode': mode,
                     'arms': ({arms[k]: m['tracks'][k] for k in MOUNTS}
                              if mode == PLAY_TRAJECTORY else {}),
@@ -246,6 +371,8 @@ def plan_steps(job: str, motion: dict) -> list:
 
     구간에는 그 자세의 팔 하나만 있고 키프레임도 하나다. 그리퍼 단계는
     그 팔의 지금 자세를 그대로 두는 키프레임(label 'gripper:<값>')이다.
+    [수정 2026-12-18] 이름 동작 단계는 하위 작업 이름이 그 동작 이름이고,
+    키프레임은 지금 자세 그대로(label 'motion:<이름>', 시간은 STEP_MOTIONS).
     팔마다 첫 자세의 label 은 'pose:first'(실물은 느린 속도로 감).
 
     Args:
@@ -273,6 +400,13 @@ def plan_steps(job: str, motion: dict) -> list:
         if arm not in last:
             raise ValueError(f'{job}: {arm} 은 자세 없이 그리퍼만 있습니다')
         q0 = last[arm]
+        if kind == 'motion':             # [수정 2026-12-18] 이름 동작(끝나면 같은 자세로 돌아옴)
+            sec = STEP_MOTIONS.get(arm, {}).get(val)
+            if sec is None:
+                raise ValueError(f'{job}: {arm} 에서 부를 수 없는 동작 {val}')
+            phases.append(Phase(f's{i + 1}', {arm: SubJob(
+                arm, val, q0, None, [Keyframe(sec, q0, f'{MOTION_LABEL}{val}')])}))
+            continue
         if kind == 'gripper':
             kf = Keyframe(GRIP_SEC, q0, f'{GRIP_LABEL}{int(val)}')
         else:
