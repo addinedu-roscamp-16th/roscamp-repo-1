@@ -1,0 +1,253 @@
+"""서빙 팔 겸용(aa1f) 시험: AMR 이 보낸 LOAD·UNLOAD·REST·HOME 을 구동부가 받는다.
+
+[수정 2026-12-21] 신규. 관제 → AMR 제어기 → /<robot>/serving_arm/arm_job(I/F 24·28)
+경로의 끝을 cook_arm_driver 가 받는지 본다. 실물·카메라 없이 가짜 백엔드로 돌고,
+이름 동작 실행(_named)은 기록용 대역으로 바꿔 순서·잠금·결과만 확인한다.
+"""
+import json
+import os
+import sys
+import threading
+import time
+
+import pytest
+import rclpy
+from rclpy.action import GoalResponse
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+from frybot_arm.cook_arm_driver import CookArmDriver  # noqa: E402
+from frybot_arm.cook_arm_driver import load_arm_config  # noqa: E402
+
+POSES = os.path.join(os.path.dirname(__file__), '..', 'config',
+                     'cook_arm_poses.yaml')
+LOAD = ['MOTION_TRAY_OBS', 'MOTION_TRANSFER_PLATE', 'MOTION_REST']
+
+
+class _GH:
+    """서빙 목표 핸들 대역(AMR 제어기가 넘긴 목표)."""
+
+    def __init__(self, job: str, arm_id: str = 'pinky1') -> None:
+        self.request = type('Goal', (), {
+            'job': job, 'task_id': 'S1', 'duration': 3.0, 'arm_id': arm_id,
+            'params_json': json.dumps({'table': 2})})()
+        self.is_cancel_requested = False
+        self.ended = ''
+        self.feedback = []
+
+    def publish_feedback(self, fb) -> None:
+        self.feedback.append(fb)
+
+    def succeed(self) -> None:
+        self.ended = 'succeed'
+
+    def canceled(self) -> None:
+        self.ended = 'canceled'
+
+    def abort(self) -> None:
+        self.ended = 'abort'
+
+
+def _start(extra=()):
+    rclpy.init(args=['--ros-args', '-p', 'backend:=fake', '-p',
+                     'arm_id:=jetcobot_aa1f', '-p', f'poses_file:={POSES}',
+                     '-p', 'fake_move_sec:=0.05', *extra])
+    return CookArmDriver()
+
+
+@pytest.fixture
+def node():
+    """이름 동작을 켠 가짜 aa1f 노드. _named 는 호출만 기록하고 결과는 results 에서 꺼냄."""
+    n = _start(['-p', 'named_motions:=true'])
+    n.calls, n.results, n.during = [], {}, None
+
+    def named(job, stop, feedback, params):
+        n.calls.append(job)
+        if n.during:
+            n.during(job)
+        if stop():
+            return 'CANCELED'
+        return n.results.get(job, 'OK')
+
+    n._named = named
+    yield n
+    n.destroy_node()
+    rclpy.shutdown()
+
+
+def _serve(n, job, arm_id='pinky1'):
+    gh = _GH(job, arm_id)
+    if n._serving_goal(gh.request) != GoalResponse.ACCEPT:
+        return None, gh
+    return n._serving_job(gh), gh
+
+
+def test_config_serving_section():
+    """자세 파일의 aa1f 구역: 짝 AMR pinky1, LOAD = 대기 자세 → 이송 → 0 자세."""
+    cfg = load_arm_config(POSES, 'jetcobot_aa1f')['serving']
+    assert cfg['robot'] == 'pinky1'
+    assert cfg['jobs'] == {'LOAD': LOAD, 'UNLOAD': [], 'REST': ['MOTION_REST'],
+                           'HOME': ['MOTION_REST']}
+    assert load_arm_config(POSES, 'cook_arm_a')['serving'] is None
+
+
+@pytest.mark.parametrize('bad', [
+    {'robot': '', 'jobs': {'LOAD': []}},
+    {'robot': 'pinky1/x', 'jobs': {'LOAD': []}},
+    {'robot': 'pinky1', 'jobs': {}},
+    {'robot': 'pinky1', 'jobs': {'LOAD': 'MOTION_REST'}},
+    {'robot': 'pinky1', 'jobs': {'LOAD': ['TOOL_STEP']}},
+    ['pinky1'],
+])
+def test_config_serving_rejects_bad(tmp_path, bad):
+    """잘못된 serving 값은 기동 전에 막는다."""
+    import yaml
+    p = tmp_path / 'poses.yaml'
+    p.write_text(yaml.safe_dump({'arms': {'jetcobot_aa1f': {
+        'gripper': True, 'jobs': {}, 'serving': bad}}}), encoding='utf-8')
+    with pytest.raises(ValueError):
+        load_arm_config(str(p), 'jetcobot_aa1f')
+
+
+def test_serving_needs_named_motions():
+    """이름 동작이 꺼져 있으면 LOAD 의 동작을 모르므로 기동하지 않는다."""
+    try:
+        with pytest.raises(ValueError, match='serving'):
+            _start()
+    finally:
+        rclpy.shutdown()
+
+
+def test_serving_topic_names(node):
+    """예전 serving_arm_driver 와 같은 이름(AMR 제어기 수정 없음)."""
+    assert node.pub_serving_status.topic_name == '/pinky1/serving_arm/status'
+    assert node.pub_serving_js.topic_name == '/pinky1/serving_arm/joint_states'
+    names = [n for n, _ in node.get_topic_names_and_types()]
+    assert '/pinky1/serving_arm/arm_job/_action/status' in names
+
+
+def test_load_runs_transfer_in_order(node):
+    """LOAD: 대기 자세 → 접시 이송 → 0 자세를 차례로 하고 성공, 잠금을 놓는다."""
+    res, gh = _serve(node, 'LOAD')
+    assert res.success and res.reason == 'OK' and gh.ended == 'succeed'
+    assert node.calls == LOAD
+    assert not node.busy.locked() and node.serving_cur is None
+    assert node.job == 'IDLE'
+
+
+def test_load_stops_at_failed_step(node):
+    """이송이 실패하면 0 자세로 가지 않고 그 동작과 사유로 실패한다."""
+    node.results['MOTION_TRANSFER_PLATE'] = 'GROOVE_WAIT_TIMEOUT'
+    res, gh = _serve(node, 'LOAD')
+    assert not res.success and gh.ended == 'abort'
+    assert res.reason == 'MOTION_TRANSFER_PLATE: GROOVE_WAIT_TIMEOUT'
+    assert node.calls == LOAD[:2]
+    assert not node.busy.locked()
+
+
+def test_unload_does_not_move(node):
+    """UNLOAD: aa1f 는 테이블에 가지 않으므로 움직이지 않고 성공."""
+    res, gh = _serve(node, 'UNLOAD')
+    assert res.success and gh.ended == 'succeed'
+    assert node.calls == [] and not node.busy.locked()
+
+
+@pytest.mark.parametrize('job', ['REST', 'HOME'])
+def test_rest_home_go_to_zero_pose(node, job):
+    """AMR 의 접기(REST)·펴기(HOME)는 0 자세 동작 하나."""
+    res, _ = _serve(node, job)
+    assert res.success and node.calls == ['MOTION_REST']
+
+
+@pytest.mark.parametrize('job, arm_id', [
+    ('COLLECT_DISHES', 'pinky1'), ('RETURN_DISHES', 'pinky1'),
+    ('MOTION_TRANSFER_PLATE', 'pinky1'), ('LOAD', 'pinky2'),
+])
+def test_unknown_job_or_robot_rejected(node, job, arm_id):
+    """설정에 없는 작업·다른 AMR 의 목표는 수락 단계에서 거절, 잠금을 잡지 않는다."""
+    res, _ = _serve(node, job, arm_id)
+    assert res is None and not node.busy.locked() and node.calls == []
+
+
+def test_cancel_mid_load(node):
+    """이송 중 취소: 남은 동작을 하지 않고 CANCELED."""
+    gh_box = {}
+
+    def during(job):
+        if job == 'MOTION_TRANSFER_PLATE':
+            gh_box['gh'].is_cancel_requested = True
+
+    node.during = during
+    gh = _GH('LOAD')
+    gh_box['gh'] = gh
+    assert node._serving_goal(gh.request) == GoalResponse.ACCEPT
+    res = node._serving_job(gh)
+    assert res.reason == 'CANCELED' and gh.ended == 'canceled'
+    assert node.calls == LOAD[:2] and not node.busy.locked()
+
+
+def test_serving_and_cook_goals_exclusive(node):
+    """서빙 작업 중에는 조리 쪽 목표를, 조리 작업 중에는 서빙 목표를 받지 않는다."""
+    gate, go = threading.Event(), threading.Event()
+
+    def during(job):
+        gate.set()
+        go.wait(5)
+
+    node.during = during
+    gh = _GH('LOAD')
+    assert node._serving_goal(gh.request) == GoalResponse.ACCEPT
+    th = threading.Thread(target=node._serving_job, args=(gh,))
+    th.start()
+    assert gate.wait(5)
+    cook = _GH('MOTION_REST', 'jetcobot_aa1f').request
+    assert node._goal(cook) == GoalResponse.REJECT
+    assert node._serving_goal(_GH('REST').request) == GoalResponse.REJECT
+    go.set()
+    th.join(5)
+    assert gh.ended == 'succeed'
+    # 끝난 뒤에는 다시 받음
+    assert node._serving_goal(_GH('REST').request) == GoalResponse.ACCEPT
+
+
+def test_estop_rejects_serving(node):
+    """관제 정지 목록에 이 팔이 있으면 서빙 작업도 거절."""
+    node.fms.beat(['jetcobot_aa1f'])
+    assert node._serving_goal(_GH('LOAD').request) == GoalResponse.REJECT
+    assert not node.busy.locked()
+
+
+def test_status_states(node):
+    """상태: 관절값 없음 OFFLINE → 발행 뒤 IDLE → 서빙 중 ARM_OPERATING(job=LOAD)."""
+    got = []
+    node.pub_serving_status = type('P', (), {'publish': lambda self, m: got.append(m)})()
+    node._serving_status()
+    assert got[-1].state == 'OFFLINE' and got[-1].error == 'COMMUNICATION_ERROR'
+    assert got[-1].arm_id == 'pinky1'
+    node._publish()
+    node._serving_status()
+    assert got[-1].state == 'IDLE'
+
+    def during(job):
+        node._serving_status()
+
+    node.during = during
+    _serve(node, 'LOAD')
+    ops = [m for m in got if m.state == 'ARM_OPERATING']
+    assert ops and all(m.job == 'LOAD' and m.task_id == 'S1' for m in ops)
+    node._js_last = time.monotonic() - 3.0
+    node._serving_status()
+    assert got[-1].state == 'OFFLINE'
+
+
+def test_success_then_failure_logs_both(node):
+    """같은 노드에서 성공 뒤 실패해도 기록 줄에서 예외가 나지 않는다.
+
+    12-21 가상 시험: 한 호출 자리에서 info·warning 을 번갈아 써 rclpy 가
+    'Logger severity cannot be changed between calls' 로 실행 콜백을 끊었음.
+    """
+    res, _ = _serve(node, 'REST')
+    assert res.success
+    node.results['MOTION_REST'] = 'ARM_TIMEOUT'
+    res, gh = _serve(node, 'REST')
+    assert res.reason == 'MOTION_REST: ARM_TIMEOUT' and gh.ended == 'abort'

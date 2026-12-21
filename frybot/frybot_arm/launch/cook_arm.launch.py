@@ -67,8 +67,28 @@ def venv_site(python: str) -> list:
     return sorted(glob.glob(os.path.join(venv, 'lib', 'python3*', 'site-packages')))
 
 
+def has_cv2(site: str) -> bool:
+    """[수정 2026-12-21] site-packages 에 cv2 가 있는지(폴더 cv2 또는 cv2*.so).
+
+    Args:
+        site: site-packages 경로.
+
+    Returns:
+        bool: 있으면 True.
+    """
+    import glob
+    return (os.path.isdir(os.path.join(site, 'cv2'))
+            or bool(glob.glob(os.path.join(site, 'cv2*.so'))))
+
+
 def driver_pythonpath(path: str, python: str) -> str:
-    """[수정 2026-12-21] 구동부 PYTHONPATH: 기존 경로 → 가상 환경 site-packages → DIST.
+    """[수정 2026-12-21] 구동부 PYTHONPATH: 기존 경로 → (cv2 가 있는) 가상 환경 site-packages → DIST.
+
+    [수정 2026-12-21 2차] aa1f PR #36 배포 확인(11:57, aa1f 탭 Pi 재현): aa1f 가상 환경에는
+    cv2 가 없고 numpy 2.5.5 만 있음. 가상 환경을 DIST 앞에 두면 numpy 2 가 먼저 잡혀 시스템 cv2
+    4.6(numpy 1.x 빌드) import 가 'numpy.core.multiarray failed to import' 로 실패
+    → AA1F_VISION_UNAVAILABLE. 그래서 cv2 가 있는 가상 환경만 앞에 둠(aa85·aab4: venv cv2 5.0
+    그대로, aa1f: 예전 순서 = DIST 의 numpy 1.26 + cv2 4.6).
 
     Args:
         path: 지금 PYTHONPATH(ROS 경로들).
@@ -77,7 +97,8 @@ def driver_pythonpath(path: str, python: str) -> str:
     Returns:
         str: ':' 로 이은 경로.
     """
-    parts = [p for p in path.split(':') if p] + venv_site(python) + [DIST]
+    parts = ([p for p in path.split(':') if p]
+             + [s for s in venv_site(python) if has_cv2(s)] + [DIST])
     return ':'.join(parts)
 
 

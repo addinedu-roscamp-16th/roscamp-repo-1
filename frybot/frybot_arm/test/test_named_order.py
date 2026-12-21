@@ -106,8 +106,8 @@ def test_config_is_confirmed_order():
     got = [(name, {arm: [i[:2] if i[0] == 'motion' else i for i in lane]
                    for arm, lane in lanes.items()}) for name, lanes in m['phases']]
     assert got == [
-        # [수정 2026-12-21] aa1f 는 시작·끝에 0 자세(MOTION_REST, 사용자 지시)
-        ('prep', {B: [('motion', 'MOTION_WOK_STANDBY')], F: [('motion', 'MOTION_REST')]}),
+        # [수정 2026-12-21] aa1f 는 조리 순서에서 뺌(서빙 LOAD 로 이송, test_serving_arm)
+        ('prep', {B: [('motion', 'MOTION_WOK_STANDBY')]}),
         ('plate_toss', {
             A: [('motion', 'MOTION_PICK_PLATE'), ('motion', 'MOTION_PLACE_PLATE'),
                 ('motion', 'MOTION_PICK_TURNER')],
@@ -115,11 +115,10 @@ def test_config_is_confirmed_order():
         ('pour', {B: [('motion', 'MOTION_WOK_TO_PLATE')]}),
         ('serve', {A: [('motion', 'MOTION_SERVE_RICE')]}),
         ('tools', {A: [('motion', 'MOTION_PLACE_TURNER')], B: [('motion', 'MOTION_WOK_RETURN')]}),
-        ('push', {A: [('motion', 'MOTION_MOVE_FOOD_PLATE')], F: [('motion', 'MOTION_TRAY_OBS')]}),
-        ('handoff', {A: [('motion', 'MOTION_CELL_RETURN')],
-                     F: [('motion', 'MOTION_TRANSFER_PLATE'), ('motion', 'MOTION_REST')]})]
+        ('push', {A: [('motion', 'MOTION_MOVE_FOOD_PLATE')]}),
+        ('handoff', {A: [('motion', 'MOTION_CELL_RETURN')]})]
     assert dict(m['phases'][1][1])[B][0] == toss
-    assert tool_motion.named_arms(m) == [A, B, F]
+    assert tool_motion.named_arms(m) == [A, B]
 
 
 def test_full_order_runs_in_confirmed_order():
@@ -128,14 +127,13 @@ def test_full_order_runs_in_confirmed_order():
                                       '"play": "steps", "keyframes": []}')
     result = m._execute_cell(gh)
     assert result.success and result.reason == 'OK' and done == ['succeed']
-    # 시작 전 세 팔 READY, 그 뒤에만 동작
-    assert arms.log[0][1:] == ('ready', [A, B, F])
+    # 시작 전 두 팔 READY, 그 뒤에만 동작([수정 2026-12-21] aa1f 는 조리 순서에서 뺌)
+    assert arms.log[0][1:] == ('ready', [A, B])
     assert sorted(arms.jobs()) == sorted(
         ['MOTION_WOK_STANDBY', 'MOTION_PICK_PLATE', 'MOTION_PLACE_PLATE', 'MOTION_PICK_TURNER']
         + ['MOTION_WOK_TOSS_SOLO_TWICE'] * 3
         + ['MOTION_WOK_TO_PLATE', 'MOTION_SERVE_RICE', 'MOTION_PLACE_TURNER', 'MOTION_WOK_RETURN',
-           'MOTION_MOVE_FOOD_PLATE', 'MOTION_TRAY_OBS', 'MOTION_CELL_RETURN',
-           'MOTION_TRANSFER_PLATE', 'MOTION_REST', 'MOTION_REST'])
+           'MOTION_MOVE_FOOD_PLATE', 'MOTION_CELL_RETURN'])
     # 웍 대기 자세가 끝난 뒤 1구간
     assert arms.first('start', 'MOTION_PICK_PLATE') > arms.first('end', 'MOTION_WOK_STANDBY')
     assert arms.first('start', 'MOTION_WOK_TOSS_SOLO_TWICE') > arms.first('end', 'MOTION_WOK_STANDBY')
@@ -149,18 +147,13 @@ def test_full_order_runs_in_confirmed_order():
     assert pour > arms.first('end', 'MOTION_PICK_TURNER')
     assert pour > arms.first('end', 'MOTION_WOK_TOSS_SOLO_TWICE', 3)
     assert arms.first('start', 'MOTION_SERVE_RICE') > arms.first('end', 'MOTION_WOK_TO_PLATE')
-    # 주걱 놓기와 웍 복귀, aa85 복귀와 aa1f 이송은 같이 출발(상대가 끝나기 전에)
-    # aa1f 대기 자세는 밀기와 함께(이송 직전까지 서 있는 시간을 줄임)
-    for x, y in [('MOTION_PLACE_TURNER', 'MOTION_WOK_RETURN'),
-                 ('MOTION_MOVE_FOOD_PLATE', 'MOTION_TRAY_OBS'),
-                 ('MOTION_CELL_RETURN', 'MOTION_TRANSFER_PLATE')]:
+    # 주걱 놓기와 웍 복귀는 같이 출발(상대가 끝나기 전에)
+    for x, y in [('MOTION_PLACE_TURNER', 'MOTION_WOK_RETURN')]:
         assert arms.first('start', x) < arms.first('end', y)
         assert arms.first('start', y) < arms.first('end', x)
     assert arms.first('start', 'MOTION_MOVE_FOOD_PLATE') > max(
         arms.first('end', 'MOTION_PLACE_TURNER'), arms.first('end', 'MOTION_WOK_RETURN'))
     assert arms.first('start', 'MOTION_CELL_RETURN') > arms.first('end', 'MOTION_MOVE_FOOD_PLATE')
-    assert arms.first('start', 'MOTION_TRANSFER_PLATE') > arms.first('end', 'MOTION_TRAY_OBS')
-    assert arms.first('start', 'MOTION_TRAY_OBS') > arms.first('end', 'MOTION_SERVE_RICE')
     # 하위 작업: 팔·이름·예상 시간, speed·play·keyframes 는 넘기지 않음
     import json
     for _, _, arm, job, goal in arms.events('start'):
@@ -170,7 +163,7 @@ def test_full_order_runs_in_confirmed_order():
                           'cell_job': 'COOK_FRIED_RICE', 'phase': params['phase']}
         assert goal.duration > 0
     starts = {e[3]: e[4] for e in arms.events('start')}
-    assert starts['MOTION_TRANSFER_PLATE'].arm_id == F
+    assert F not in {e[2] for e in arms.events('start')}
     assert starts['MOTION_WOK_TOSS_SOLO_TWICE'].duration == 10.4
 
 
@@ -223,15 +216,19 @@ def test_cancel_during_wait():
 
 
 def test_ready_must_be_explicit_for_all_three_arms():
-    arms = Arms(ready={F: 'OK'})
+    # [수정 2026-12-21] aa1f 가 순서에서 빠져 웍 팔로 확인
+    arms = Arms(ready={B: 'OK'})
     m, gh, _ = master(arms)
-    assert m._execute_cell(gh).reason == f'STATE_UNCONFIRMED arm={F}'
+    assert m._execute_cell(gh).reason == f'STATE_UNCONFIRMED arm={B}'
     assert not arms.events('start')
 
 
 def test_transfer_not_ok_fails_order():
-    """aa1f 놓기 불합격은 주문 실패(마스터는 결과 문자열을 해석하지 않음)."""
-    arms = Arms(results={(F, 'MOTION_TRANSFER_PLATE'): 'PLACE_CHECK_FAIL dist=9.1 ang=2.0'})
+    """마지막 동작의 불합격은 주문 실패(마스터는 결과 문자열을 해석하지 않음).
+
+    [수정 2026-12-21] aa1f 이송이 조리 순서에서 빠져 마지막 동작(aa85 초기자세)으로 확인
+    """
+    arms = Arms(results={(A, 'MOTION_CELL_RETURN'): 'PLACE_CHECK_FAIL dist=9.1 ang=2.0'})
     m, gh, done = master(arms)
     result = m._execute_cell(gh)
     assert result.reason == 'PLACE_CHECK_FAIL dist=9.1 ang=2.0' and done == ['abort']
@@ -240,7 +237,7 @@ def test_transfer_not_ok_fails_order():
 def test_goal_arms_and_missing_arm():
     m, _, _ = master(Arms())
     goal = SimpleNamespace(arm_id='cook_cell', job='COOK_FRIED_RICE')
-    assert m._goal_arms(goal) == [A, B, F]
+    assert m._goal_arms(goal) == [A, B]   # [수정 2026-12-21] aa1f 뺌
 
 
 @pytest.mark.parametrize('lane,match', [
@@ -281,11 +278,12 @@ def test_named_config_rejects_bad_phases(tmp_path):
 def test_master_drops_named_order_with_unknown_arm(tmp_path):
     """arm_ids 에 없는 팔(예: transfer_arm 을 끈 경우)이 있으면 그 작업을 등록하지 않음."""
     m = ArmMasterController.__new__(ArmMasterController)
-    m._arms = dict.fromkeys([A, B])
+    # [수정 2026-12-21] aa1f 가 조리 순서에서 빠져, 웍 팔(B)을 끈 경우로 확인
+    m._arms = dict.fromkeys([A])
     errors = []
     m.get_logger = lambda: SimpleNamespace(error=errors.append, info=lambda _: None)
     motions = m._load_motions(str(CONFIG / 'cell_motions.yaml'))
-    # [수정 2026-12-21] 튀김도 aa1f 이송을 쓰므로 함께 빠짐. aa85 만 쓰는 작업은 남음
-    assert 'COOK_FRIED_RICE' not in motions and 'COOK_FRIED_CHICKEN' not in motions
+    # 볶음밥(웍 팔 씀)만 빠지고 aa85 만 쓰는 튀김은 남음
+    assert 'COOK_FRIED_RICE' not in motions and 'COOK_FRIED_CHICKEN' in motions
     assert 'FRIED_CHICKEN_1215_02_STEPS' in motions
-    assert any(F in e for e in errors)
+    assert any(B in e for e in errors)

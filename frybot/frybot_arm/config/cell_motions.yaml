@@ -65,9 +65,8 @@ jobs:
     phases:
       - name: prep                  # 웍질은 WOK_STANDBY ±3° 에서만 됨
         cook_arm_b: [MOTION_WOK_STANDBY]
-        # [수정 2026-12-21] 사용자 지시: aa1f 는 관측(대기) 자세에 서 있지 않고 0 자세에서 대기.
-        # 주문 시작과 끝에 0 자세(MOTION_REST). 대기 자세는 push 에서 이송 직전에만
-        jetcobot_aa1f: [MOTION_REST]
+        # [수정 2026-12-21] aa1f 는 조리 순서에서 뺌(서빙 LOAD 로 이송, cook_arm_poses.yaml serving).
+        # 원래: jetcobot_aa1f: [MOTION_REST]  (주문 시작에 0 자세)
       - name: plate_toss            # 웍질 3묶음 사이 2초(앞 웍질 성공 뒤부터)
         cook_arm_a: [MOTION_PICK_PLATE, MOTION_PLACE_PLATE, MOTION_PICK_TURNER]
         cook_arm_b: [MOTION_WOK_TOSS_SOLO_TWICE, {wait: 2.0},
@@ -82,13 +81,12 @@ jobs:
         cook_arm_b: [MOTION_WOK_RETURN]
       - name: push
         cook_arm_a: [MOTION_MOVE_FOOD_PLATE]
-        # [수정 2026-12-19] 사용자 결정: aa1f 는 밀기와 함께 대기 자세(POSE_TRAY_OBS)로.
-        # 대기 자세에서 J4 가 분당 약 2.5°C 오름(오후 72°C 에서 처짐) → 이송 직전까지
-        # 서 있는 시간을 줄임. TRANSFER_PLATE 는 대기 자세 8° 안에서만 시작
-        jetcobot_aa1f: [MOTION_TRAY_OBS]
-      - name: handoff               # aa1f 는 'OK'(놓기 합격)일 때만 성공
+        # [수정 2026-12-21] aa1f 는 조리 순서에서 뺌: AMR 이 픽업에 도착하면 관제가 보내는 서빙
+        # LOAD 로 대기 자세 → 접시 이송 → 0 자세(cook_arm_poses.yaml jetcobot_aa1f.serving).
+        # 원래: jetcobot_aa1f: [MOTION_TRAY_OBS]  (밀기와 함께 대기 자세로)
+      - name: handoff
         cook_arm_a: [MOTION_CELL_RETURN]
-        jetcobot_aa1f: [MOTION_TRANSFER_PLATE, MOTION_REST]   # [수정 2026-12-21] 끝에 0 자세
+        # 원래: jetcobot_aa1f: [MOTION_TRANSFER_PLATE, MOTION_REST]
 
   # 치킨튀기기1215_02의 aa85 교시 31단계. 구버전 fried_chicken.json은 비교용으로 보존.
   # [수정 2026-12-21] 사용자 지시: 관제가 메시지 1개(셀 작업 COOK_FRIED_CHICKEN)를 보내면
@@ -96,8 +94,7 @@ jobs:
   #   fry: 튀김 대기 = 관제 params 의 fry_time(초). 없으면 배율 적용 전 600 s
   #        → aa85 MOTION_COOK_FRIED_CHICKEN(익힘 카메라 확인 → 바구니 들어 털기 → 오른쪽 칸
   #        → 카메라 접시 잡기 → 인계 자리 FRY_18 밀기)
-  #   handoff: aa85 초기자세(MOTION_CELL_RETURN) + aa1f 대기 자세 → 접시 이송(볶음밥과 같음.
-  #        aa1f 는 튀김 대기·동작 동안 서 있지 않게 이 구간에서 대기 자세로 감, J4 열)
+  #   handoff: aa85 초기자세(MOTION_CELL_RETURN). aa1f 이송은 서빙 LOAD 에서 실행.
   # 시작 조건(사람): 바구니가 왼쪽 튀김기 칸, 익은 색 모형 조각, 접시 받침에 접시, 인계 자리 빔,
   # AMR 쟁반 빈 파란 칸(쟁반 하나에 홈 하나: 볶음밥 뒤라면 쟁반을 비움).
   # 대기 동안에도 aa85 를 잡음(볶음밥과 동시 진행은 아직 안 됨, 마스터 C-5 규칙 그대로)
@@ -108,11 +105,11 @@ jobs:
     phases:
       - name: fry
         cook_arm_a: [{wait: 600.0, param: fry_time}, MOTION_COOK_FRIED_CHICKEN]
-        jetcobot_aa1f: [MOTION_REST]   # [수정 2026-12-21] 시작에 0 자세(사용자 지시)
+        # [수정 2026-12-21] aa1f 는 조리 순서에서 뺌(서빙 LOAD 로 이송, 볶음밥과 같음)
+        # 원래: jetcobot_aa1f: [MOTION_REST]
       - name: handoff
         cook_arm_a: [MOTION_CELL_RETURN]
-        # [수정 2026-12-21] 끝에 0 자세(사용자 지시: 관측 자세에 계속 서 있지 않음)
-        jetcobot_aa1f: [MOTION_TRAY_OBS, MOTION_TRANSFER_PLATE, MOTION_REST]
+        # 원래: jetcobot_aa1f: [MOTION_TRAY_OBS, MOTION_TRANSFER_PLATE, MOTION_REST]
 
   # [수정 2026-12-21] 예전 COOK_FRIED_CHICKEN(자세 파일 재생). 교시 대조 시험
   # (test_motion_audit, test_tool_motion)용으로 이름만 바꿔 남김. 관제는 보내지 않음

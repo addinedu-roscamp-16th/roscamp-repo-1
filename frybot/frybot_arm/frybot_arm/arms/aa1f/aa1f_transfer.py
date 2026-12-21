@@ -222,31 +222,65 @@ class Transfer:
             raise Stop(why)
 
     def settle(self, goal, timeout=12.0):
-        """멈출 때까지 기다림: 목표 3도 안에서 2번 연속 정지, 멀면 12번(움직임 시작 전·막힘)."""
+        """멈출 때까지 기다림: 목표 3도 안에서 2번 연속 정지, 멀면 12번(움직임 시작 전·막힘).
+
+        [수정 2026-12-21] 공통 구동부(cook_arm_driver._settle·_wait)와 같은 규칙: 목표에서 먼 채 멈췄고
+        - 출발 자세에서 NO_START_DEG 도 안 움직였으면(보드가 명령을 놓침, runner.resend_no_start) 또는
+        - 조금 움직이다 목표 앞에 섰으면(runner.stall_resend)
+        오류 0 을 확인하고 마지막으로 보낸 명령을 같은 값으로 1번만 다시 보낸 뒤 처음부터 다시 지켜봄.
+        목표 너머로 밀지 않음. 두 번째도 못 가면 지금처럼 멈춘 자리를 돌려줌(부르는 쪽이 판정).
+        """
         t0 = time.monotonic()
-        last, still = None, 0
+        last, still, start, resent = None, 0, None, False
         while time.monotonic() - t0 < timeout:
             self.check()
             time.sleep(0.1)
             q = self.r.read_angles()
             if q is None:
                 continue
+            start = q if start is None else start
             if last is not None and max(abs(a - b) for a, b in zip(q, last)) < 0.12:
                 still += 1
                 near = max(abs(a - b) for a, b in zip(q, goal)) < 3.0
                 dt = time.monotonic() - t0
-                if (still >= 2 and dt > 0.3 and near) or (still >= 12 and dt > 2.0):
+                if still >= 2 and dt > 0.3 and near:
+                    return np.array(q, float)
+                if still >= 12 and dt > 2.0:
+                    if not resent and self._resend_once(q, start, goal):
+                        resent = True
+                        t0, last, still, start = time.monotonic(), None, 0, None
+                        continue
                     return np.array(q, float)
             else:
                 still = 0
             last = q
         return None
 
+    def _resend_once(self, q, start, goal):
+        """[수정 2026-12-21] settle 에서 목표에서 먼 채 멈췄을 때 마지막 명령을 1번 다시 보냄. 보냈으면 True."""
+        moved = max(abs(a - b) for a, b in zip(q, start))
+        kind = 'no_start' if moved < joint_motion.NO_START_DEG else 'stall'
+        if not getattr(self.r, 'resend_no_start' if kind == 'no_start' else 'stall_resend', False):
+            return False
+        cmd = getattr(self, '_last_cmd', None)
+        if cmd is None or max(abs(a - b) for a, b in zip(cmd[0], goal)) > 0.006:   # 보낸 값은 0.01 반올림
+            return False   # 마지막 명령이 이 목표가 아니면(재생 중간 등) 다시 보내지 않음
+        with self.r.lock:
+            code = self.r.b.get_error_information()
+            if not (type(code) is int and code == 0) or self.canceled():
+                self.log(step='resend_skip', kind=kind, error=code)
+                return False
+            self.r.b.stream_angles(cmd[0], cmd[1])
+        self.log(step='resend', kind=kind, q=q, goal=goal, moved=round(float(moved), 2))
+        return True
+
     def _send(self, q, speed):
         self._ready_to_send(q)
         self.check()
+        cmd = [round(float(v), 2) for v in q]
         with self.r.lock:
-            self.r.b.stream_angles([round(float(v), 2) for v in q], int(speed))
+            self.r.b.stream_angles(cmd, int(speed))
+        self._last_cmd = (cmd, int(speed))   # [수정 2026-12-21] settle 의 1번 재전송용
 
     def play(self, pts, T, speed, hz=10.0, lead=None, min_step=None, vmin=4):
         """최소저크 부드러운 재생(experiments/aa1f/tools/aa1fd.py 'play').
@@ -301,8 +335,10 @@ class Transfer:
                 tgt = goal if u >= 1.0 else at_s(s)
                 if u >= 1.0 or np.max(np.abs(tgt - last)) >= min_step:
                     v = max(vmin, int(round(speed * vel)))
+                    cmd = [round(float(a), 2) for a in tgt]
                     with self.r.lock:
-                        self.r.b.stream_angles([round(float(a), 2) for a in tgt], v)
+                        self.r.b.stream_angles(cmd, v)
+                    self._last_cmd = (cmd, v)   # [수정 2026-12-21] settle 의 1번 재전송용
                     last = tgt
                 if u >= 1.0:
                     break
@@ -407,8 +443,14 @@ class Transfer:
         goal = np.asarray(q, float) + BIAS
         js = [j - 1 for j in (joints or GR['push_joints'])]
         cmd = goal.copy()
+        uj, ud = self.uni_joint(js)
         for i in range(int(GR['push_tries'])):
             short = goal - self.read()
+            # [수정 2026-12-21] 사용자 OK(유격 시험): 한 방향 관절(grasp.uni)이 목표를 넘어 섰으면 너머로 더 밀지 않고
+            # 목표 앞(uni.pre 도)까지 물렀다가 정한 방향으로 다시 들어감
+            if uj is not None and -short[uj] * ud > GR['push_tol']:
+                cmd = self.reenter(name, goal, cmd, uj, ud, i)
+                continue
             if np.all(np.abs(short[js]) <= GR['push_tol']):
                 break
             nxt = cmd.copy()
@@ -422,9 +464,35 @@ class Transfer:
             self._send(cmd, M.SPEED_SLOW)
             self.settle(cmd)
             self.log(step='push', name=name, i=i, short=short[js], cmd=cmd[js])
+        if uj is not None and -(goal - self.read())[uj] * ud > GR['push_tol']:
+            self.reenter(name, goal, cmd, uj, ud, 'end')   # 마지막에도 넘어 섰으면 한 번 더(더 밀지 않음)
         short = (goal - self.read())[js]
         self.log(step='push_end', name=name, short=short)
         return short
+
+    def uni_joint(self, js=None):
+        """[수정 2026-12-21] 한 방향으로만 들어갈 관절(calib grasp.uni)의 (0부터 번호, 방향 ±1). 없으면 (None, 0)."""
+        uni = GR.get('uni') or {}
+        if not uni:
+            return None, 0
+        j = int(uni['joint']) - 1
+        if js is not None and j not in js:
+            return None, 0
+        return j, (1 if float(uni['dir']) > 0 else -1)
+
+    def reenter(self, name, goal, cmd, uj, ud, i):
+        """[수정 2026-12-21] 사용자 OK(유격 시험 aa1f_backlash.md): J1 은 0.5° 명령을 무시하고 들어오는 방향에 따라
+        목표 ±0.6° 에 섬(차이 1.2°). 목표 앞 uni.pre 도로 물렀다가 uni.dir 방향으로 목표에 다시 들어감. 새 명령값을 돌려줌."""
+        pre = cmd.copy()
+        pre[uj] = goal[uj] - ud * float(GR['uni']['pre'])
+        self._send(pre, M.SPEED_SLOW)
+        self.settle(pre)
+        cmd = cmd.copy()
+        cmd[uj] = goal[uj]
+        self._send(cmd, M.SPEED_SLOW)
+        self.settle(cmd)
+        self.log(step='push_reenter', name=name, i=i, joint=uj + 1, read=self.read()[uj], goal=goal[uj])
+        return cmd
 
     def actual_base(self, q):
         """[수정 2026-12-21] q 에서 push 관절(grasp.push_joints, J1·J6)만 지금 읽은 값으로 바꾼 모델 자세.
@@ -661,21 +729,42 @@ class Transfer:
         self.log(step='cam_reg', cc=round(rg[0], 3), rot=round(self.cam_rot(), 2), shift=self.camw[:, 2])
 
     # ---- 트레이 ----
-    def groove_look(self, tag, n=3):
-        """좋은 사진 n 장의 중앙값. 화면 끝에 걸렸으면 한 장을 partial 로(다시 맞추기용)."""
-        good = []
+    def groove_look(self, tag, n=3, near=None):
+        """좋은 사진 n 장의 중앙값. 화면 끝에 걸렸으면 한 장을 partial 로(다시 맞추기용).
+
+        [수정 2026-12-21] 사용자: 쟁반에 홈 테두리가 둘이라 near(px)에 가장 가까운 테두리를 고름.
+        같은 사진의 다른 테두리는 others 로 돌려줌(고른 홈이 한계 밖일 때 다른 홈으로 바꾸기용).
+        """
+        good, others = [], []
+
+        def rest(img, g):
+            # 고른 것과 60 px 넘게 떨어진 다른 테두리(같은 홈을 두 번 세지 않게)
+            fn = getattr(self.v, 'grooves', None)
+            out = []
+            for o in (fn(img) if fn else []):
+                if np.hypot(o['c'][0] - g['c'][0], o['c'][1] - g['c'][1]) > 60 and (o['ok'] or o['area'] > 3000):
+                    out.append(dict(c=o['c'], ang=o['ang'], side=float(np.mean(o['wh'])), n=1,
+                                    **({} if o['ok'] else {'partial': True})))
+            return out
+
         for i in range(n):
-            g = self.v.groove(self.snap(f'{tag}_{i}'))
+            img = self.snap(f'{tag}_{i}')
+            g = self.v.groove(img, near=near)
             if g and g['ok']:
                 good.append(g)
+                others = rest(img, g)
         if good:
             g = dict(c=np.median([x['c'] for x in good], 0).round(2).tolist(),
                      ang=round(float(np.median([x['ang'] for x in good])), 2),
                      side=round(float(np.median([np.mean(x['wh']) for x in good])), 1), n=len(good))
         else:
-            r = self.v.groove(self.snap(f'{tag}_partial'))
+            img = self.snap(f'{tag}_partial')
+            r = self.v.groove(img, near=near)
             g = (dict(c=r['c'], ang=r['ang'], side=float(np.mean(r['wh'])), n=0, partial=True)
                  if r and r['area'] > 3000 else None)
+            others = rest(img, r) if g else []
+        if g is not None:
+            g['others'] = others
         self.log(step='groove', tag=tag, g=g)
         return g
 
@@ -691,7 +780,8 @@ class Transfer:
             if now - t0 > TR['wait_max_s']:
                 self.log(step='groove_wait', tag=tag, ok=False, sec=round(now - t0, 1), snaps=n)
                 raise Stop(f"GROOVE_WAIT_TIMEOUT {TR['wait_max_s']:.0f}s")
-            g = self.v.groove(self.snap(f'{tag}_wait'))
+            # [수정 2026-12-21] 홈 테두리가 둘이라 앞 사진과 같은 테두리를 따라감(크기로 고르면 둘 사이를 오갈 수 있음)
+            g = self.v.groove(self.snap(f'{tag}_wait'), near=hist[-1][1] if hist else None)
             n += 1
             now = time.monotonic()
             if not g or not (g['ok'] or g['area'] > 3000):
@@ -720,6 +810,21 @@ class Transfer:
         p1, p0 = FK(q), FK(np.asarray(qo, float))
         return ((p1[:3, 3] + p1[:3, 2] * d) - (p0[:3, 3] + p0[:3, 2] * d))[:2]
 
+    def other_groove(self, g0, acc, qo):
+        """[신규 2026-12-21] 고른 홈이 한계(max_mm) 밖일 때: 같은 사진의 다른 홈 중 한계 안이고 가장 가까운 것.
+
+        Returns:
+            tuple | None: (홈, 깊이 mm, 이번 이동 dxy) 또는 없으면 None.
+        """
+        best = None
+        for g in g0.get('others', []):
+            d_g = 150.0 if g.get('partial') else TR['fx'] * TR['groove_mm'] / g['side']
+            dxy = self.groove_dxy(g, d_g)[0] + self.seen_shift(qo, d_g)
+            size = float(np.linalg.norm(acc + dxy))
+            if size <= TR['max_mm'] and (best is None or size < best[0]):
+                best = (size, dict(g, others=[]), d_g, dxy)
+        return None if best is None else best[1:]
+
     def goto_po(self, qo, it):
         self.via(f'po{it}_pre', qo + np.full(6, -4.0))   # [수정 2026-12-19] 앞 자세에서 멈추지 않고 같은 방향으로 들어감
         self.moves(f'po{it}', qo, one=True)
@@ -735,12 +840,20 @@ class Transfer:
             tc = place_T(acc)
             qo = _ikT(tc @ TREL, TR['po_seed'] if qo is None else qo, 'PLACE_OBS')
             self.goto_po(qo, it)
-            g0 = self.groove_look(f'po{it}')
+            # [수정 2026-12-21] 사용자: 쟁반의 두 홈 중 하나만 골라 놓음. 화면의 놓기 기준 px(C_P)에 가까운 홈
+            g0 = self.groove_look(f'po{it}', near=C_P)
             if not g0:
                 raise Stop('NO_GROOVE_AT_PLACE_OBS')
             d_g = 150.0 if g0.get('partial') else TR['fx'] * TR['groove_mm'] / g0['side']
             seen = self.seen_shift(qo, d_g)
             dxy = self.groove_dxy(g0, d_g)[0] + seen
+            if np.linalg.norm(acc + dxy) > TR['max_mm']:
+                alt = self.other_groove(g0, acc, qo)
+                if alt is not None:
+                    self.log(step='groove_switch', it=it, was=g0['c'], was_dxy=acc + dxy, to=alt[0]['c'],
+                             to_dxy=acc + alt[2])
+                    g0, d_g, dxy = alt
+                    seen = self.seen_shift(qo, d_g)
             if not g0.get('partial') and (np.linalg.norm(dxy) < TR['recentre_mm'] or it == TR['iters'] - 1):
                 break
             if it == TR['iters'] - 1:
@@ -935,16 +1048,22 @@ class Transfer:
         swing_h 위로 올라갔다 다시 들어감(calib grasp.approach_retries 번). 그래도 덜 가면 24 mm 위로 빠지고
         APPROACH_BLOCKED.
         """
-        self.moves('05_approach', self.at(qi, [0, 0, GR['swing_h']]), self.at(qi, [0, 0, 24]), qi, one=True)
-        short = self.push('05_approach', qi)   # [수정 2026-12-19] 사용자 OK: J1 이 2.5° 덜 가 근접 확인이 빗나감(run13) → 채운 뒤 봄
+        # [수정 2026-12-21] 사용자 OK(유격 시험): 첫 도착은 한 방향 관절을 목표 앞 uni.first_back 도(접시 테두리가 화면 안에
+        # 남는 쪽)에 세움. 마지막 자리는 근접 사진(rearrive)이 정하고, 다가갈 때는 늘 uni.dir 방향
+        qf = np.array(qi, float).copy()
+        uj, ud = self.uni_joint()
+        if uj is not None:
+            qf[uj] -= ud * float(GR['uni'].get('first_back', 0.0))
+        self.moves('05_approach', self.at(qi, [0, 0, GR['swing_h']]), self.at(qi, [0, 0, 24]), qf, one=True)
+        short = self.push('05_approach', qf)   # [수정 2026-12-19] 사용자 OK: J1 이 2.5° 덜 가 근접 확인이 빗나감(run13) → 채운 뒤 봄
         # [수정 2026-12-21] 사용자 OK(C0004): 밀고도 push_max 넘게 덜 갔으면(걸림, 12-18 17:14·12-19 14:04·14:21·C0004
         # 모두 J1 33~34·J6 -9.5~-11 에서 4 s 멈춤) 그 자리에서 다시 맞추지 않고 swing_h 위로 올라갔다 다시 들어감
         for n in range(int(GR.get('approach_retries', 1))):
             if np.max(np.abs(short)) <= GR['push_max']:
                 break
             self.log(step='approach_blocked', n=n, short=short)
-            self.moves(f'05_retry{n}', self.at(qi, [0, 0, GR['swing_h']]), self.at(qi, [0, 0, 24]), qi, one=True)
-            short = self.push(f'05_retry{n}', qi)
+            self.moves(f'05_retry{n}', self.at(qi, [0, 0, GR['swing_h']]), self.at(qi, [0, 0, 24]), qf, one=True)
+            short = self.push(f'05_retry{n}', qf)
         if np.max(np.abs(short)) > GR['push_max']:
             self.moves('abort_up', self.at(qi, [0, 0, 24]))
             raise Stop(f'APPROACH_BLOCKED short={np.round(short, 1).tolist()}')

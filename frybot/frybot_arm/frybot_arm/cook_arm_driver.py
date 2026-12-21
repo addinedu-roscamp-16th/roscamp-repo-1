@@ -4,6 +4,11 @@ arm_controller(대역)와 같은 인터페이스로 떠서 대신 씁니다.
   액션  /<arm_id>/arm_job (ArmJob, Master Controller 가 보냄)
   토픽  /fleet/arm_status (ArmStatus, 2 Hz), /<arm_id>/joint_states (5 Hz)
 
+  [수정 2026-12-21] 자세 파일의 팔 구역에 serving 이 있으면(aa1f) 서빙 팔도 겸함:
+  액션  /<robot>/serving_arm/arm_job (AMR 제어기가 보냄, I/F 28)
+  토픽  /<robot>/serving_arm/status (2 Hz), /<robot>/serving_arm/joint_states
+  서빙 작업(LOAD 등)은 serving.jobs 의 이름 동작을 차례로 실행(_serving_job)
+
   ros2 launch frybot_arm cook_arm.launch.py arm_id:=cook_arm_b
   ros2 run frybot_arm cook_arm_driver --ros-args -p arm_id:=cook_arm_a \
       -p backend:=fake
@@ -132,7 +137,7 @@ PLAY_FIRST_READ_DELAY_ARMS = ('cook_arm_a',)
 # 접촉 없음, 온도 32°C). 멈춤 STALL_SEC 지나면 같은 끝 자세를 1번 보냄(목표 너머로 밀지 않음)
 STALL_RESEND_ARMS = ('cook_arm_a',)
 STALL_SEC = 1.0
-NO_START_DEG = 0.5   # 모든 관절이 출발 자세에서 이만큼도 안 움직였으면 '출발 안 함'
+NO_START_DEG = joint_motion.NO_START_DEG   # [수정 2026-12-21] aa1f 이송과 같은 값(core.joint_motion)
 # [수정 2026-12-14] 이 프로세스가 마지막으로 보낸 서보 명령(CookArmDriver.servo_cmd)
 SERVO_UNKNOWN = 'UNKNOWN'
 SERVO_RELEASE_SENT = 'RELEASE_SENT'
@@ -281,6 +286,15 @@ def load_arm_config(path: str, arm_id: str) -> dict:
             step(name, {'gripper': v})
         return seg
 
+    serving = _serving_config(arm_id, a.get('serving'))
+    # 이송 팔의 재전송 설정만 읽는다. 조리 팔은 기존 정책을 유지한다.
+    flags = {}
+    if arm_id == joint_motion.TRANSFER_ARM:
+        for key in ('resend_no_start', 'stall_resend'):
+            value = a.get(key, True)
+            if type(value) is not bool:
+                raise ValueError(f'{arm_id}.{key}: true/false 필요')
+            flags[key] = value
     jobs = {}
     for job, val in (a.get('jobs') or {}).items():
         spec = val if isinstance(val, dict) else {'steps': val}
@@ -298,7 +312,76 @@ def load_arm_config(path: str, arm_id: str) -> dict:
             'base': pose(f'{arm_id}.base', a.get('base', [0] * 6)),
             'jobs': jobs, 'speed': int(data.get('speed', 40)),
             'tolerance_deg': float(data.get('tolerance_deg', 3.0)),
-            'move_timeout': float(data.get('move_timeout', 15.0))}
+            'move_timeout': float(data.get('move_timeout', 15.0)),
+            'serving': serving,   # [수정 2026-12-21] 서빙 팔 겸용(None = 안 씀)
+            **flags}
+
+
+# [수정 2026-12-21] 신규: 서빙 팔 겸용(aa1f). 예전 serving_arm_driver 의 액션 이름 그대로
+SERVING_NS = '/{robot}/serving_arm'
+# 쉬는 중 관절값 발행이 이 시간(s) 넘게 끊기면 서빙 상태 OFFLINE(serving_arm_driver 와 같은 2 s)
+SERVING_JS_STALE_SEC = 2.0
+
+
+class _ServingStep:
+    """서빙 작업 안의 동작 하나를 _job 에 넘기는 목표 핸들 대역.
+
+    취소 요청·피드백은 서빙 목표(parent)의 것을 쓰고, 끝내는 호출(succeed 등)은
+    서빙 작업이 모든 동작을 마친 뒤 한 번만 하므로 여기서는 무시한다.
+    """
+
+    def __init__(self, parent, request) -> None:
+        self.parent, self.request = parent, request
+
+    @property
+    def is_cancel_requested(self) -> bool:
+        return self.parent.is_cancel_requested
+
+    def publish_feedback(self, fb) -> None:
+        self.parent.publish_feedback(fb)
+
+    def succeed(self) -> None:
+        pass
+
+    def canceled(self) -> None:
+        pass
+
+    def abort(self) -> None:
+        pass
+
+
+def _serving_config(arm_id: str, spec) -> dict | None:
+    """팔 구역의 serving(서빙 팔 겸용) 값을 읽고 검사한다.
+
+    Args:
+        arm_id: 팔 이름(오류 문구용).
+        spec: 팔 구역의 serving 값. 없으면 None.
+
+    Returns:
+        {'robot': 짝 AMR 이름, 'jobs': 서빙 작업 → 이름 동작 목록}. 없으면 None.
+
+    Raises:
+        ValueError: robot 이 비었거나 작업 목록이 이름 동작(MOTION_*) 목록이 아닐 때.
+    """
+    if spec is None:
+        return None
+    if not isinstance(spec, dict):
+        raise ValueError(f'{arm_id}.serving: robot·jobs 가 있는 표가 필요합니다')
+    robot = spec.get('robot')
+    if (type(robot) is not str or not robot
+            or not all(c.isalnum() or c == '_' for c in robot)):
+        raise ValueError(f'{arm_id}.serving.robot: 영문·숫자·_ 이름이 필요합니다: {robot!r}')
+    jobs = spec.get('jobs')
+    if not isinstance(jobs, dict) or not jobs:
+        raise ValueError(f'{arm_id}.serving.jobs: 작업이 하나 이상 필요합니다')
+    out = {}
+    for job, steps in jobs.items():
+        if (type(job) is not str or not isinstance(steps, list)
+                or any(type(s) is not str or not s.startswith(joint_motion.PREFIX)
+                       for s in steps)):
+            raise ValueError(f'{arm_id}.serving.jobs.{job}: 이름 동작(MOTION_*) 목록이 필요합니다')
+        out[job] = list(steps)
+    return {'robot': robot, 'jobs': out}
 
 
 class FakeBackend:
@@ -1542,6 +1625,9 @@ class CookArmDriver(Node):
             # [수정 2026-12-21] 모든 _settle 이동(JOBS·TOOL_STEP·RECOVER)에도 같은 첫 조회 지연
             self.runner.settle_first_read_delay = joint_motion.FIRST_READ_DELAY_SEC
         self.runner.stall_resend = self.arm_id in STALL_RESEND_ARMS
+        if self.arm_id == joint_motion.TRANSFER_ARM:
+            self.runner.resend_no_start = self.cfg['resend_no_start']
+            self.runner.stall_resend = self.cfg['stall_resend']
         # 공정 경계가 확인되기 전까지 가상 오른팔의 관제 주문에만 적용한다.
         self._chicken_sim = None
         if (chicken_order_sim is not None and type(self.backend) is FakeBackend
@@ -1606,6 +1692,160 @@ class CookArmDriver(Node):
         if self.motion_jobs:
             self.get_logger().info(
                 'named motions: ' + ', '.join(sorted(self.motion_jobs)))
+        # [수정 2026-12-21] 서빙 팔 겸용(설정 serving, aa1f): AMR 이 보내는 서빙 작업도 받음
+        self.serving = self.cfg['serving']
+        self.serving_cur = None   # 수행 중인 (서빙 작업 이름, 임무 id), 없으면 None
+        if self.serving:
+            self._serving_start(cb, cb_timer)
+
+    # [수정 2026-12-21] 신규: 서빙 팔 겸용
+    def _serving_start(self, cb, cb_timer) -> None:
+        """서빙 팔 액션·상태·관절 토픽을 연다(예전 serving_arm_driver 와 같은 이름).
+
+        I/F 24·28 그대로: 관제 → /<robot>/arm_job(AMR 제어기) →
+        /<robot>/serving_arm/arm_job(여기). 상태는 0.5 s 마다
+        /<robot>/serving_arm/status 로 낸다(AMR 제어기가 받지 못하면 팔 OFFLINE).
+
+        Args:
+            cb: 액션 서버 콜백 그룹.
+            cb_timer: 타이머 콜백 그룹.
+
+        Raises:
+            ValueError: 이름 동작이 꺼졌거나 이 팔이 모르는 동작이 목록에 있을 때.
+        """
+        unknown = sorted({s for steps in self.serving['jobs'].values()
+                          for s in steps} - set(self.motion_jobs))
+        if unknown:
+            raise ValueError(f'serving: 이 팔이 모르는 동작 {unknown}'
+                             ' (named_motions:=true 필요)')
+        name = SERVING_NS.format(robot=self.serving['robot'])
+        self.pub_serving_js = self.create_publisher(
+            JointState, f'{name}/joint_states', 10)
+        self.pub_serving_status = self.create_publisher(
+            ArmStatus, f'{name}/status', 10)
+        ActionServer(self, ArmJob, f'{name}/arm_job',
+                     execute_callback=self._serving_job,
+                     goal_callback=self._serving_goal,
+                     cancel_callback=lambda _: CancelResponse.ACCEPT,
+                     callback_group=cb)
+        self.create_timer(0.5, self._serving_status, callback_group=cb_timer)
+        self.get_logger().info(
+            f'serving arm for {self.serving["robot"]}: {name}/arm_job, jobs: '
+            + ', '.join(f'{k}={"+".join(v) or "움직이지 않음"}'
+                        for k, v in self.serving['jobs'].items()))
+
+    def _serving_goal(self, goal: ArmJob.Goal) -> GoalResponse:
+        """서빙 작업을 받을지 정한다(_goal 과 같은 잠금·관제 정지 규칙).
+
+        Args:
+            goal: AMR 제어기가 넘긴 목표(arm_id = 짝 AMR 이름).
+
+        Returns:
+            ACCEPT 면 작업 잠금(busy)을 잡은 상태.
+        """
+        job = goal.job
+        if self.stopping.is_set():
+            self.get_logger().warning(f'서빙 {job} 거절: 구동부 종료 중')
+            return GoalResponse.REJECT
+        if (goal.arm_id != self.serving['robot']
+                or not math.isfinite(goal.duration) or goal.duration < 0):
+            self.get_logger().warning(f'서빙 {job} 거절: arm_id {goal.arm_id!r}·duration 확인')
+            return GoalResponse.REJECT
+        if job not in self.serving['jobs']:
+            self.get_logger().warning(f'서빙 {job} 거절: 설정 serving.jobs 에 없는 작업')
+            return GoalResponse.REJECT
+        why = self.fms.reason()
+        if why:
+            self.get_logger().warning(f'서빙 {job} 거절: {why}')
+            return GoalResponse.REJECT
+        if not self.busy.acquire(blocking=False):
+            self.get_logger().warning(f'서빙 {job} 거절: 다른 작업 수행 중({self.job})')
+            return GoalResponse.REJECT
+        with self._claim:
+            self._accepted_goal = goal
+            self._accepted_at = time.monotonic()
+        return GoalResponse.ACCEPT
+
+    def _serving_job(self, gh: ServerGoalHandle) -> ArmJob.Result:
+        """서빙 작업 하나를 이름 동작 목록대로 차례로 실행한다.
+
+        동작마다 _job 을 그대로 부른다(안전 검사·정지·기록이 조리 작업과 같음).
+        동작 사이에 잠금을 놓지 않으려고 다음 동작의 수락 표시를 미리 넘긴다.
+        한 동작이 실패하면 남은 동작을 하지 않고 그 사유로 끝낸다.
+
+        Args:
+            gh: 서빙 목표 핸들.
+
+        Returns:
+            결과(성공 여부, 사유: 마지막 동작의 사유, 실패면 '동작: 사유').
+        """
+        g = gh.request
+        steps = self.serving['jobs'][g.job]
+        # 수락한 본인만 잠금을 가져감(만료된 수락은 실행하지 않음, _job 과 같음)
+        if not self._take_lock(g):
+            gh.abort()
+            return ArmJob.Result(success=False, reason='REJECTED')
+        if not steps:
+            # 움직이지 않는 작업(UNLOAD): 바로 성공
+            self.busy.release()
+            gh.succeed()
+            self.get_logger().info(f'서빙 {g.job} ({g.task_id}): OK (움직이지 않음)')
+            return ArmJob.Result(success=True, reason='OK')
+        self.serving_cur = (g.job, g.task_id)
+        reason, ok = 'OK', True
+        try:
+            for i, motion in enumerate(steps):
+                sub = _ServingStep(gh, ArmJob.Goal(
+                    task_id=g.task_id, arm_id=self.arm_id, job=motion,
+                    duration=0.0, params_json='{}'))
+                # 첫 동작은 위 _take_lock 이 잡은 잠금을 씀. 그 뒤는 앞 동작의
+                # _job 이 놓은 잠금을 바로 다시 잡음(그사이 다른 작업이 잡았으면 멈춤)
+                if i and not self.busy.acquire(blocking=False):
+                    reason, ok = f'{motion}: REJECTED', False
+                    break
+                with self._claim:
+                    self._accepted_goal = sub.request
+                    self._accepted_at = time.monotonic()
+                res = self._job(sub)
+                reason, ok = res.reason, res.success
+                if not ok:
+                    reason = f'{motion}: {res.reason}'
+                    break
+        finally:
+            self.serving_cur = None
+        if ok:
+            gh.succeed()
+        elif gh.is_cancel_requested and reason.endswith('CANCELED'):
+            reason = 'CANCELED'
+            gh.canceled()
+        else:
+            gh.abort()
+        # rclpy 로거는 같은 호출 자리에서 등급을 바꾸지 못해 둘로 나눔
+        # (한 자리에서 info·warning 을 번갈아 부르면 ValueError, 12-21 가상 시험)
+        if ok:
+            self.get_logger().info(f'서빙 {g.job} ({g.task_id}): {reason}')
+        else:
+            self.get_logger().warning(f'서빙 {g.job} ({g.task_id}): {reason}')
+        return ArmJob.Result(success=ok, reason=reason)
+
+    def _serving_status(self) -> None:
+        """/<robot>/serving_arm/status: 예전 serving_arm_driver 와 같은 상태 이름."""
+        cur, now = self.serving_cur, time.monotonic()
+        st = ArmStatus(stamp=self.get_clock().now().to_msg(),
+                       arm_id=self.serving['robot'], state='IDLE', job='',
+                       task_id='', error='')
+        if cur is not None:
+            st.state, st.job, st.task_id = 'ARM_OPERATING', cur[0], cur[1]
+        elif self.job != 'IDLE':
+            # 서빙이 아닌 작업(도구·점검 등) 중: 서빙 작업은 거절됨
+            st.state, st.job = 'ARM_OPERATING', self.job
+        elif (self.error == 'ARM_OFFLINE'
+              or now - getattr(self, '_js_last', -1e9) > SERVING_JS_STALE_SEC):
+            # 쉬는 중인데 관절값을 읽지 못함(전원·USB): 팔을 쓸 수 없음
+            st.state, st.error = 'OFFLINE', 'COMMUNICATION_ERROR'
+        else:
+            st.error = self.error
+        self.pub_serving_status.publish(st)
 
     @staticmethod
     def _default_poses() -> str:
@@ -2172,6 +2412,9 @@ class CookArmDriver(Node):
         js.name = JOINTS
         js.position = [math.radians(v) for v in a]
         self.pub_js.publish(js)
+        # [수정 2026-12-21] 서빙 팔 겸용: 예전 serving_arm_driver 의 관절 토픽에도 냄
+        if getattr(self, 'serving', None):
+            self.pub_serving_js.publish(js)
         now = time.monotonic()
         if stats is not None:
             stats['published'] += 1

@@ -19,20 +19,20 @@ def _chicken():
 
 
 def test_chicken_named_order():
-    """튀김: fry(aa85 fry_time 대기 → 튀김 전체) → handoff(aa85 초기자세 + aa1f 이송)."""
+    """튀김: fry(aa85 fry_time 대기 → 튀김 전체) → handoff(aa85 초기자세).
+
+    [수정 2026-12-21] aa1f 이송은 조리 순서에서 빠짐(서빙 LOAD 로 이송)
+    """
     m = _chicken()
     assert m['mode'] == tool_motion.PLAY_NAMED
     assert [name for name, _ in m['phases']] == ['fry', 'handoff']
-    # [수정 2026-12-21] 튀김 동안 aa1f 는 대기 자세가 아니라 0 자세(MOTION_REST)
-    assert set(m['phases'][0][1]) == {'cook_arm_a', 'jetcobot_aa1f'}
-    assert [i[1] for i in m['phases'][0][1]['jetcobot_aa1f']] == ['MOTION_REST']
+    assert set(m['phases'][0][1]) == {'cook_arm_a'}
     fry = m['phases'][0][1]['cook_arm_a']
     assert fry[0] == ('wait', 'fry_time', 600.0)
     assert fry[1][:2] == ('motion', 'MOTION_COOK_FRIED_CHICKEN')
     hand = m['phases'][1][1]
     assert [i[1] for i in hand['cook_arm_a']] == ['MOTION_CELL_RETURN']
-    assert [i[1] for i in hand['jetcobot_aa1f']] == ['MOTION_TRAY_OBS', 'MOTION_TRANSFER_PLATE',
-                                                     'MOTION_REST']
+    assert set(hand) == {'cook_arm_a'}
 
 
 def test_planned_time_counts_default_wait():
