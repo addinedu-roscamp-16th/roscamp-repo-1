@@ -1,0 +1,8 @@
+robot1_gripper         위치 차 0.000mm  회전 차 4.44e-16
+robot2_joint6_flange   위치 차 0.000mm  회전 차 6.66e-16
+wok                    위치 차 0.000mm  회전 차 7.77e-16
+robot3_gripper         위치 차 0.000mm  회전 차 3.16e-16
+burner                 위치 차 0.000mm  회전 차 0.00e+00
+spatula                위치 차 0.000mm  회전 차 0.00e+00
+slide1                 위치 차 0.000mm  회전 차 0.00e+00
+최대 1.2719202621569003e-13 mm

@@ -1,0 +1,2002 @@
+<sdf version="1.9">
+  <world name="frybot">
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics" />
+    <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands" />
+    <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster" />
+    <scene>
+      <ambient>0.40 0.40 0.40 1</ambient>
+      <background>0.17 0.19 0.23 1</background>
+      <grid>false</grid>
+    </scene>
+    <light type="directional" name="sun">
+      <pose>0 0 6 0 0 0</pose>
+      <diffuse>0.40 0.40 0.40 1</diffuse>
+      <direction>0.5 0.25 -1</direction>
+    </light>
+    <model name="FryBot">
+      <static>true</static>
+      <link name="layout">
+        <visual name="part_000000">
+          <geometry>
+            <mesh>
+              <uri>meshes/000000.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.0 0.0 0.0 1</ambient>
+            <diffuse>0.0 0.0 0.0 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_007DFF">
+          <geometry>
+            <mesh>
+              <uri>meshes/007DFF.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.0 0.49019607843137253 1.0 1</ambient>
+            <diffuse>0.0 0.49019607843137253 1.0 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_00AD42">
+          <geometry>
+            <mesh>
+              <uri>meshes/00AD42.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.0 0.6784313725490196 0.25882352941176473 1</ambient>
+            <diffuse>0.0 0.6784313725490196 0.25882352941176473 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_00FF00">
+          <geometry>
+            <mesh>
+              <uri>meshes/00FF00.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.0 1.0 0.0 1</ambient>
+            <diffuse>0.0 1.0 0.0 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_020203">
+          <geometry>
+            <mesh>
+              <uri>meshes/020203.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.00784313725490196 0.00784313725490196 0.011764705882352941 1</ambient>
+            <diffuse>0.00784313725490196 0.00784313725490196 0.011764705882352941 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_171717">
+          <geometry>
+            <mesh>
+              <uri>meshes/171717.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.09019607843137255 0.09019607843137255 0.09019607843137255 1</ambient>
+            <diffuse>0.09019607843137255 0.09019607843137255 0.09019607843137255 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_195923">
+          <geometry>
+            <mesh>
+              <uri>meshes/195923.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.09803921568627451 0.34901960784313724 0.13725490196078433 1</ambient>
+            <diffuse>0.09803921568627451 0.34901960784313724 0.13725490196078433 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_1F1C1B">
+          <geometry>
+            <mesh>
+              <uri>meshes/1F1C1B.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.12156862745098039 0.10980392156862745 0.10588235294117647 1</ambient>
+            <diffuse>0.12156862745098039 0.10980392156862745 0.10588235294117647 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_303B45">
+          <geometry>
+            <mesh>
+              <uri>meshes/303B45.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.18823529411764706 0.23137254901960785 0.27058823529411763 1</ambient>
+            <diffuse>0.18823529411764706 0.23137254901960785 0.27058823529411763 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_333333">
+          <geometry>
+            <mesh>
+              <uri>meshes/333333.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.2 0.2 0.2 1</ambient>
+            <diffuse>0.2 0.2 0.2 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_338CF2">
+          <geometry>
+            <mesh>
+              <uri>meshes/338CF2.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.2 0.5490196078431373 0.9490196078431372 1</ambient>
+            <diffuse>0.2 0.5490196078431373 0.9490196078431372 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_342929">
+          <geometry>
+            <mesh>
+              <uri>meshes/342929.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.20392156862745098 0.1607843137254902 0.1607843137254902 1</ambient>
+            <diffuse>0.20392156862745098 0.1607843137254902 0.1607843137254902 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_39393C">
+          <geometry>
+            <mesh>
+              <uri>meshes/39393C.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.2235294117647059 0.2235294117647059 0.23529411764705882 1</ambient>
+            <diffuse>0.2235294117647059 0.2235294117647059 0.23529411764705882 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_3B3B3C">
+          <geometry>
+            <mesh>
+              <uri>meshes/3B3B3C.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.23137254901960785 0.23137254901960785 0.23529411764705882 1</ambient>
+            <diffuse>0.23137254901960785 0.23137254901960785 0.23529411764705882 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_3E3020">
+          <geometry>
+            <mesh>
+              <uri>meshes/3E3020.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.24313725490196078 0.18823529411764706 0.12549019607843137 1</ambient>
+            <diffuse>0.24313725490196078 0.18823529411764706 0.12549019607843137 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_402917">
+          <geometry>
+            <mesh>
+              <uri>meshes/402917.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.25098039215686274 0.1607843137254902 0.09019607843137255 1</ambient>
+            <diffuse>0.25098039215686274 0.1607843137254902 0.09019607843137255 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_404045">
+          <geometry>
+            <mesh>
+              <uri>meshes/404045.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.25098039215686274 0.25098039215686274 0.27058823529411763 1</ambient>
+            <diffuse>0.25098039215686274 0.25098039215686274 0.27058823529411763 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_412E1C">
+          <geometry>
+            <mesh>
+              <uri>meshes/412E1C.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.2549019607843137 0.1803921568627451 0.10980392156862745 1</ambient>
+            <diffuse>0.2549019607843137 0.1803921568627451 0.10980392156862745 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_42474D">
+          <geometry>
+            <mesh>
+              <uri>meshes/42474D.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.25882352941176473 0.2784313725490196 0.30196078431372547 1</ambient>
+            <diffuse>0.25882352941176473 0.2784313725490196 0.30196078431372547 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_433B34">
+          <geometry>
+            <mesh>
+              <uri>meshes/433B34.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.2627450980392157 0.23137254901960785 0.20392156862745098 1</ambient>
+            <diffuse>0.2627450980392157 0.23137254901960785 0.20392156862745098 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_441D0C">
+          <geometry>
+            <mesh>
+              <uri>meshes/441D0C.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.26666666666666666 0.11372549019607843 0.047058823529411764 1</ambient>
+            <diffuse>0.26666666666666666 0.11372549019607843 0.047058823529411764 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_463C3B">
+          <geometry>
+            <mesh>
+              <uri>meshes/463C3B.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.27450980392156865 0.23529411764705882 0.23137254901960785 1</ambient>
+            <diffuse>0.27450980392156865 0.23529411764705882 0.23137254901960785 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_478B28">
+          <geometry>
+            <mesh>
+              <uri>meshes/478B28.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.2784313725490196 0.5450980392156862 0.1568627450980392 1</ambient>
+            <diffuse>0.2784313725490196 0.5450980392156862 0.1568627450980392 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_4C4C4C">
+          <geometry>
+            <mesh>
+              <uri>meshes/4C4C4C.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.2980392156862745 0.2980392156862745 0.2980392156862745 1</ambient>
+            <diffuse>0.2980392156862745 0.2980392156862745 0.2980392156862745 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_4C73A6">
+          <geometry>
+            <mesh>
+              <uri>meshes/4C73A6.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.2980392156862745 0.45098039215686275 0.6509803921568628 1</ambient>
+            <diffuse>0.2980392156862745 0.45098039215686275 0.6509803921568628 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_4D4D4D">
+          <geometry>
+            <mesh>
+              <uri>meshes/4D4D4D.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.30196078431372547 0.30196078431372547 0.30196078431372547 1</ambient>
+            <diffuse>0.30196078431372547 0.30196078431372547 0.30196078431372547 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_4F3217">
+          <geometry>
+            <mesh>
+              <uri>meshes/4F3217.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.30980392156862746 0.19607843137254902 0.09019607843137255 1</ambient>
+            <diffuse>0.30980392156862746 0.19607843137254902 0.09019607843137255 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_501407">
+          <geometry>
+            <mesh>
+              <uri>meshes/501407.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3137254901960784 0.0784313725490196 0.027450980392156862 1</ambient>
+            <diffuse>0.3137254901960784 0.0784313725490196 0.027450980392156862 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_515258">
+          <geometry>
+            <mesh>
+              <uri>meshes/515258.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3176470588235294 0.3215686274509804 0.34509803921568627 1</ambient>
+            <diffuse>0.3176470588235294 0.3215686274509804 0.34509803921568627 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_524A3B">
+          <geometry>
+            <mesh>
+              <uri>meshes/524A3B.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3215686274509804 0.2901960784313726 0.23137254901960785 1</ambient>
+            <diffuse>0.3215686274509804 0.2901960784313726 0.23137254901960785 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_535147">
+          <geometry>
+            <mesh>
+              <uri>meshes/535147.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3254901960784314 0.3176470588235294 0.2784313725490196 1</ambient>
+            <diffuse>0.3254901960784314 0.3176470588235294 0.2784313725490196 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_5386BF">
+          <geometry>
+            <mesh>
+              <uri>meshes/5386BF.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3254901960784314 0.5254901960784314 0.7490196078431373 1</ambient>
+            <diffuse>0.3254901960784314 0.5254901960784314 0.7490196078431373 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_54534E">
+          <geometry>
+            <mesh>
+              <uri>meshes/54534E.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.32941176470588235 0.3254901960784314 0.3058823529411765 1</ambient>
+            <diffuse>0.32941176470588235 0.3254901960784314 0.3058823529411765 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_54584F">
+          <geometry>
+            <mesh>
+              <uri>meshes/54584F.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.32941176470588235 0.34509803921568627 0.30980392156862746 1</ambient>
+            <diffuse>0.32941176470588235 0.34509803921568627 0.30980392156862746 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_555758">
+          <geometry>
+            <mesh>
+              <uri>meshes/555758.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3333333333333333 0.3411764705882353 0.34509803921568627 1</ambient>
+            <diffuse>0.3333333333333333 0.3411764705882353 0.34509803921568627 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_564B44">
+          <geometry>
+            <mesh>
+              <uri>meshes/564B44.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.33725490196078434 0.29411764705882354 0.26666666666666666 1</ambient>
+            <diffuse>0.33725490196078434 0.29411764705882354 0.26666666666666666 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_565758">
+          <geometry>
+            <mesh>
+              <uri>meshes/565758.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.33725490196078434 0.3411764705882353 0.34509803921568627 1</ambient>
+            <diffuse>0.33725490196078434 0.3411764705882353 0.34509803921568627 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_573417">
+          <geometry>
+            <mesh>
+              <uri>meshes/573417.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3411764705882353 0.20392156862745098 0.09019607843137255 1</ambient>
+            <diffuse>0.3411764705882353 0.20392156862745098 0.09019607843137255 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_58422F">
+          <geometry>
+            <mesh>
+              <uri>meshes/58422F.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.34509803921568627 0.25882352941176473 0.1843137254901961 1</ambient>
+            <diffuse>0.34509803921568627 0.25882352941176473 0.1843137254901961 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_585652">
+          <geometry>
+            <mesh>
+              <uri>meshes/585652.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.34509803921568627 0.33725490196078434 0.3215686274509804 1</ambient>
+            <diffuse>0.34509803921568627 0.33725490196078434 0.3215686274509804 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_59402E">
+          <geometry>
+            <mesh>
+              <uri>meshes/59402E.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.34901960784313724 0.25098039215686274 0.1803921568627451 1</ambient>
+            <diffuse>0.34901960784313724 0.25098039215686274 0.1803921568627451 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_5B1204">
+          <geometry>
+            <mesh>
+              <uri>meshes/5B1204.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3568627450980392 0.07058823529411765 0.01568627450980392 1</ambient>
+            <diffuse>0.3568627450980392 0.07058823529411765 0.01568627450980392 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_5B3D23">
+          <geometry>
+            <mesh>
+              <uri>meshes/5B3D23.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3568627450980392 0.23921568627450981 0.13725490196078433 1</ambient>
+            <diffuse>0.3568627450980392 0.23921568627450981 0.13725490196078433 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_5B493E">
+          <geometry>
+            <mesh>
+              <uri>meshes/5B493E.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3568627450980392 0.28627450980392155 0.24313725490196078 1</ambient>
+            <diffuse>0.3568627450980392 0.28627450980392155 0.24313725490196078 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_5B553B">
+          <geometry>
+            <mesh>
+              <uri>meshes/5B553B.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3568627450980392 0.3333333333333333 0.23137254901960785 1</ambient>
+            <diffuse>0.3568627450980392 0.3333333333333333 0.23137254901960785 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_5C5E63">
+          <geometry>
+            <mesh>
+              <uri>meshes/5C5E63.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3607843137254902 0.3686274509803922 0.38823529411764707 1</ambient>
+            <diffuse>0.3607843137254902 0.3686274509803922 0.38823529411764707 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_5D1107">
+          <geometry>
+            <mesh>
+              <uri>meshes/5D1107.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.36470588235294116 0.06666666666666667 0.027450980392156862 1</ambient>
+            <diffuse>0.36470588235294116 0.06666666666666667 0.027450980392156862 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_5D3D29">
+          <geometry>
+            <mesh>
+              <uri>meshes/5D3D29.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.36470588235294116 0.23921568627450981 0.1607843137254902 1</ambient>
+            <diffuse>0.36470588235294116 0.23921568627450981 0.1607843137254902 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_5D5138">
+          <geometry>
+            <mesh>
+              <uri>meshes/5D5138.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.36470588235294116 0.3176470588235294 0.2196078431372549 1</ambient>
+            <diffuse>0.36470588235294116 0.3176470588235294 0.2196078431372549 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_5E3620">
+          <geometry>
+            <mesh>
+              <uri>meshes/5E3620.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3686274509803922 0.21176470588235294 0.12549019607843137 1</ambient>
+            <diffuse>0.3686274509803922 0.21176470588235294 0.12549019607843137 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_605740">
+          <geometry>
+            <mesh>
+              <uri>meshes/605740.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3764705882352941 0.3411764705882353 0.25098039215686274 1</ambient>
+            <diffuse>0.3764705882352941 0.3411764705882353 0.25098039215686274 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_61341A">
+          <geometry>
+            <mesh>
+              <uri>meshes/61341A.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3803921568627451 0.20392156862745098 0.10196078431372549 1</ambient>
+            <diffuse>0.3803921568627451 0.20392156862745098 0.10196078431372549 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_614D39">
+          <geometry>
+            <mesh>
+              <uri>meshes/614D39.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3803921568627451 0.30196078431372547 0.2235294117647059 1</ambient>
+            <diffuse>0.3803921568627451 0.30196078431372547 0.2235294117647059 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_624C30">
+          <geometry>
+            <mesh>
+              <uri>meshes/624C30.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3843137254901961 0.2980392156862745 0.18823529411764706 1</ambient>
+            <diffuse>0.3843137254901961 0.2980392156862745 0.18823529411764706 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_624E3C">
+          <geometry>
+            <mesh>
+              <uri>meshes/624E3C.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3843137254901961 0.3058823529411765 0.23529411764705882 1</ambient>
+            <diffuse>0.3843137254901961 0.3058823529411765 0.23529411764705882 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_625442">
+          <geometry>
+            <mesh>
+              <uri>meshes/625442.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3843137254901961 0.32941176470588235 0.25882352941176473 1</ambient>
+            <diffuse>0.3843137254901961 0.32941176470588235 0.25882352941176473 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_625449">
+          <geometry>
+            <mesh>
+              <uri>meshes/625449.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3843137254901961 0.32941176470588235 0.28627450980392155 1</ambient>
+            <diffuse>0.3843137254901961 0.32941176470588235 0.28627450980392155 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_62553D">
+          <geometry>
+            <mesh>
+              <uri>meshes/62553D.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3843137254901961 0.3333333333333333 0.23921568627450981 1</ambient>
+            <diffuse>0.3843137254901961 0.3333333333333333 0.23921568627450981 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_625A4E">
+          <geometry>
+            <mesh>
+              <uri>meshes/625A4E.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.3843137254901961 0.35294117647058826 0.3058823529411765 1</ambient>
+            <diffuse>0.3843137254901961 0.35294117647058826 0.3058823529411765 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_637A8F">
+          <geometry>
+            <mesh>
+              <uri>meshes/637A8F.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.38823529411764707 0.47843137254901963 0.5607843137254902 1</ambient>
+            <diffuse>0.38823529411764707 0.47843137254901963 0.5607843137254902 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_64402E">
+          <geometry>
+            <mesh>
+              <uri>meshes/64402E.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.39215686274509803 0.25098039215686274 0.1803921568627451 1</ambient>
+            <diffuse>0.39215686274509803 0.25098039215686274 0.1803921568627451 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_64422B">
+          <geometry>
+            <mesh>
+              <uri>meshes/64422B.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.39215686274509803 0.25882352941176473 0.16862745098039217 1</ambient>
+            <diffuse>0.39215686274509803 0.25882352941176473 0.16862745098039217 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_644938">
+          <geometry>
+            <mesh>
+              <uri>meshes/644938.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.39215686274509803 0.28627450980392155 0.2196078431372549 1</ambient>
+            <diffuse>0.39215686274509803 0.28627450980392155 0.2196078431372549 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_645740">
+          <geometry>
+            <mesh>
+              <uri>meshes/645740.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.39215686274509803 0.3411764705882353 0.25098039215686274 1</ambient>
+            <diffuse>0.39215686274509803 0.3411764705882353 0.25098039215686274 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_65483E">
+          <geometry>
+            <mesh>
+              <uri>meshes/65483E.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.396078431372549 0.2823529411764706 0.24313725490196078 1</ambient>
+            <diffuse>0.396078431372549 0.2823529411764706 0.24313725490196078 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_655038">
+          <geometry>
+            <mesh>
+              <uri>meshes/655038.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.396078431372549 0.3137254901960784 0.2196078431372549 1</ambient>
+            <diffuse>0.396078431372549 0.3137254901960784 0.2196078431372549 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_65523A">
+          <geometry>
+            <mesh>
+              <uri>meshes/65523A.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.396078431372549 0.3215686274509804 0.22745098039215686 1</ambient>
+            <diffuse>0.396078431372549 0.3215686274509804 0.22745098039215686 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_656062">
+          <geometry>
+            <mesh>
+              <uri>meshes/656062.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.396078431372549 0.3764705882352941 0.3843137254901961 1</ambient>
+            <diffuse>0.396078431372549 0.3764705882352941 0.3843137254901961 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_666666">
+          <geometry>
+            <mesh>
+              <uri>meshes/666666.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4 0.4 0.4 1</ambient>
+            <diffuse>0.4 0.4 0.4 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_673B1C">
+          <geometry>
+            <mesh>
+              <uri>meshes/673B1C.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.403921568627451 0.23137254901960785 0.10980392156862745 1</ambient>
+            <diffuse>0.403921568627451 0.23137254901960785 0.10980392156862745 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_67563E">
+          <geometry>
+            <mesh>
+              <uri>meshes/67563E.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.403921568627451 0.33725490196078434 0.24313725490196078 1</ambient>
+            <diffuse>0.403921568627451 0.33725490196078434 0.24313725490196078 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_675A4B">
+          <geometry>
+            <mesh>
+              <uri>meshes/675A4B.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.403921568627451 0.35294117647058826 0.29411764705882354 1</ambient>
+            <diffuse>0.403921568627451 0.35294117647058826 0.29411764705882354 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_68482E">
+          <geometry>
+            <mesh>
+              <uri>meshes/68482E.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.40784313725490196 0.2823529411764706 0.1803921568627451 1</ambient>
+            <diffuse>0.40784313725490196 0.2823529411764706 0.1803921568627451 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_684A25">
+          <geometry>
+            <mesh>
+              <uri>meshes/684A25.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.40784313725490196 0.2901960784313726 0.1450980392156863 1</ambient>
+            <diffuse>0.40784313725490196 0.2901960784313726 0.1450980392156863 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_68543E">
+          <geometry>
+            <mesh>
+              <uri>meshes/68543E.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.40784313725490196 0.32941176470588235 0.24313725490196078 1</ambient>
+            <diffuse>0.40784313725490196 0.32941176470588235 0.24313725490196078 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_685441">
+          <geometry>
+            <mesh>
+              <uri>meshes/685441.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.40784313725490196 0.32941176470588235 0.2549019607843137 1</ambient>
+            <diffuse>0.40784313725490196 0.32941176470588235 0.2549019607843137 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_68676C">
+          <geometry>
+            <mesh>
+              <uri>meshes/68676C.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.40784313725490196 0.403921568627451 0.4235294117647059 1</ambient>
+            <diffuse>0.40784313725490196 0.403921568627451 0.4235294117647059 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_69372D">
+          <geometry>
+            <mesh>
+              <uri>meshes/69372D.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4117647058823529 0.21568627450980393 0.17647058823529413 1</ambient>
+            <diffuse>0.4117647058823529 0.21568627450980393 0.17647058823529413 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_69573C">
+          <geometry>
+            <mesh>
+              <uri>meshes/69573C.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4117647058823529 0.3411764705882353 0.23529411764705882 1</ambient>
+            <diffuse>0.4117647058823529 0.3411764705882353 0.23529411764705882 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_695743">
+          <geometry>
+            <mesh>
+              <uri>meshes/695743.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4117647058823529 0.3411764705882353 0.2627450980392157 1</ambient>
+            <diffuse>0.4117647058823529 0.3411764705882353 0.2627450980392157 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_695B44">
+          <geometry>
+            <mesh>
+              <uri>meshes/695B44.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4117647058823529 0.3568627450980392 0.26666666666666666 1</ambient>
+            <diffuse>0.4117647058823529 0.3568627450980392 0.26666666666666666 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_69643D">
+          <geometry>
+            <mesh>
+              <uri>meshes/69643D.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4117647058823529 0.39215686274509803 0.23921568627450981 1</ambient>
+            <diffuse>0.4117647058823529 0.39215686274509803 0.23921568627450981 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_6A482B">
+          <geometry>
+            <mesh>
+              <uri>meshes/6A482B.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.41568627450980394 0.2823529411764706 0.16862745098039217 1</ambient>
+            <diffuse>0.41568627450980394 0.2823529411764706 0.16862745098039217 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_6A6A6A">
+          <geometry>
+            <mesh>
+              <uri>meshes/6A6A6A.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.41568627450980394 0.41568627450980394 0.41568627450980394 1</ambient>
+            <diffuse>0.41568627450980394 0.41568627450980394 0.41568627450980394 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_6B5B44">
+          <geometry>
+            <mesh>
+              <uri>meshes/6B5B44.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4196078431372549 0.3568627450980392 0.26666666666666666 1</ambient>
+            <diffuse>0.4196078431372549 0.3568627450980392 0.26666666666666666 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_6B5D50">
+          <geometry>
+            <mesh>
+              <uri>meshes/6B5D50.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4196078431372549 0.36470588235294116 0.3137254901960784 1</ambient>
+            <diffuse>0.4196078431372549 0.36470588235294116 0.3137254901960784 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_6B707A">
+          <geometry>
+            <mesh>
+              <uri>meshes/6B707A.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4196078431372549 0.4392156862745098 0.47843137254901963 1</ambient>
+            <diffuse>0.4196078431372549 0.4392156862745098 0.47843137254901963 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_6C4E35">
+          <geometry>
+            <mesh>
+              <uri>meshes/6C4E35.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4235294117647059 0.3058823529411765 0.20784313725490197 1</ambient>
+            <diffuse>0.4235294117647059 0.3058823529411765 0.20784313725490197 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_6C5744">
+          <geometry>
+            <mesh>
+              <uri>meshes/6C5744.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4235294117647059 0.3411764705882353 0.26666666666666666 1</ambient>
+            <diffuse>0.4235294117647059 0.3411764705882353 0.26666666666666666 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_6D5C4B">
+          <geometry>
+            <mesh>
+              <uri>meshes/6D5C4B.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.42745098039215684 0.3607843137254902 0.29411764705882354 1</ambient>
+            <diffuse>0.42745098039215684 0.3607843137254902 0.29411764705882354 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_6D6F79">
+          <geometry>
+            <mesh>
+              <uri>meshes/6D6F79.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.42745098039215684 0.43529411764705883 0.4745098039215686 1</ambient>
+            <diffuse>0.42745098039215684 0.43529411764705883 0.4745098039215686 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_6E7578">
+          <geometry>
+            <mesh>
+              <uri>meshes/6E7578.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.43137254901960786 0.4588235294117647 0.47058823529411764 1</ambient>
+            <diffuse>0.43137254901960786 0.4588235294117647 0.47058823529411764 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_6F5251">
+          <geometry>
+            <mesh>
+              <uri>meshes/6F5251.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.43529411764705883 0.3215686274509804 0.3176470588235294 1</ambient>
+            <diffuse>0.43529411764705883 0.3215686274509804 0.3176470588235294 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_6F5549">
+          <geometry>
+            <mesh>
+              <uri>meshes/6F5549.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.43529411764705883 0.3333333333333333 0.28627450980392155 1</ambient>
+            <diffuse>0.43529411764705883 0.3333333333333333 0.28627450980392155 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_6F5C43">
+          <geometry>
+            <mesh>
+              <uri>meshes/6F5C43.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.43529411764705883 0.3607843137254902 0.2627450980392157 1</ambient>
+            <diffuse>0.43529411764705883 0.3607843137254902 0.2627450980392157 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_6F6C5C">
+          <geometry>
+            <mesh>
+              <uri>meshes/6F6C5C.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.43529411764705883 0.4235294117647059 0.3607843137254902 1</ambient>
+            <diffuse>0.43529411764705883 0.4235294117647059 0.3607843137254902 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_706450">
+          <geometry>
+            <mesh>
+              <uri>meshes/706450.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4392156862745098 0.39215686274509803 0.3137254901960784 1</ambient>
+            <diffuse>0.4392156862745098 0.39215686274509803 0.3137254901960784 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_71625C">
+          <geometry>
+            <mesh>
+              <uri>meshes/71625C.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.44313725490196076 0.3843137254901961 0.3607843137254902 1</ambient>
+            <diffuse>0.44313725490196076 0.3843137254901961 0.3607843137254902 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_71634F">
+          <geometry>
+            <mesh>
+              <uri>meshes/71634F.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.44313725490196076 0.38823529411764707 0.30980392156862746 1</ambient>
+            <diffuse>0.44313725490196076 0.38823529411764707 0.30980392156862746 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_716F74">
+          <geometry>
+            <mesh>
+              <uri>meshes/716F74.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.44313725490196076 0.43529411764705883 0.4549019607843137 1</ambient>
+            <diffuse>0.44313725490196076 0.43529411764705883 0.4549019607843137 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_725D5C">
+          <geometry>
+            <mesh>
+              <uri>meshes/725D5C.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4470588235294118 0.36470588235294116 0.3607843137254902 1</ambient>
+            <diffuse>0.4470588235294118 0.36470588235294116 0.3607843137254902 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_732212">
+          <geometry>
+            <mesh>
+              <uri>meshes/732212.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.45098039215686275 0.13333333333333333 0.07058823529411765 1</ambient>
+            <diffuse>0.45098039215686275 0.13333333333333333 0.07058823529411765 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_73574D">
+          <geometry>
+            <mesh>
+              <uri>meshes/73574D.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.45098039215686275 0.3411764705882353 0.30196078431372547 1</ambient>
+            <diffuse>0.45098039215686275 0.3411764705882353 0.30196078431372547 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_743E1D">
+          <geometry>
+            <mesh>
+              <uri>meshes/743E1D.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4549019607843137 0.24313725490196078 0.11372549019607843 1</ambient>
+            <diffuse>0.4549019607843137 0.24313725490196078 0.11372549019607843 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_745B50">
+          <geometry>
+            <mesh>
+              <uri>meshes/745B50.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4549019607843137 0.3568627450980392 0.3137254901960784 1</ambient>
+            <diffuse>0.4549019607843137 0.3568627450980392 0.3137254901960784 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_74747A">
+          <geometry>
+            <mesh>
+              <uri>meshes/74747A.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4549019607843137 0.4549019607843137 0.47843137254901963 1</ambient>
+            <diffuse>0.4549019607843137 0.4549019607843137 0.47843137254901963 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_753D1D">
+          <geometry>
+            <mesh>
+              <uri>meshes/753D1D.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4588235294117647 0.23921568627450981 0.11372549019607843 1</ambient>
+            <diffuse>0.4588235294117647 0.23921568627450981 0.11372549019607843 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_75695C">
+          <geometry>
+            <mesh>
+              <uri>meshes/75695C.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4588235294117647 0.4117647058823529 0.3607843137254902 1</ambient>
+            <diffuse>0.4588235294117647 0.4117647058823529 0.3607843137254902 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_766258">
+          <geometry>
+            <mesh>
+              <uri>meshes/766258.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4627450980392157 0.3843137254901961 0.34509803921568627 1</ambient>
+            <diffuse>0.4627450980392157 0.3843137254901961 0.34509803921568627 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_776B6F">
+          <geometry>
+            <mesh>
+              <uri>meshes/776B6F.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4666666666666667 0.4196078431372549 0.43529411764705883 1</ambient>
+            <diffuse>0.4666666666666667 0.4196078431372549 0.43529411764705883 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_777C80">
+          <geometry>
+            <mesh>
+              <uri>meshes/777C80.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4666666666666667 0.48627450980392156 0.5019607843137255 1</ambient>
+            <diffuse>0.4666666666666667 0.48627450980392156 0.5019607843137255 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_784221">
+          <geometry>
+            <mesh>
+              <uri>meshes/784221.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.47058823529411764 0.25882352941176473 0.12941176470588237 1</ambient>
+            <diffuse>0.47058823529411764 0.25882352941176473 0.12941176470588237 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_797985">
+          <geometry>
+            <mesh>
+              <uri>meshes/797985.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4745098039215686 0.4745098039215686 0.5215686274509804 1</ambient>
+            <diffuse>0.4745098039215686 0.4745098039215686 0.5215686274509804 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_7C6167">
+          <geometry>
+            <mesh>
+              <uri>meshes/7C6167.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48627450980392156 0.3803921568627451 0.403921568627451 1</ambient>
+            <diffuse>0.48627450980392156 0.3803921568627451 0.403921568627451 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_7D7A80">
+          <geometry>
+            <mesh>
+              <uri>meshes/7D7A80.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.49019607843137253 0.47843137254901963 0.5019607843137255 1</ambient>
+            <diffuse>0.49019607843137253 0.47843137254901963 0.5019607843137255 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_7F6A59">
+          <geometry>
+            <mesh>
+              <uri>meshes/7F6A59.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4980392156862745 0.41568627450980394 0.34901960784313724 1</ambient>
+            <diffuse>0.4980392156862745 0.41568627450980394 0.34901960784313724 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_7F7F7F">
+          <geometry>
+            <mesh>
+              <uri>meshes/7F7F7F.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.4980392156862745 0.4980392156862745 0.4980392156862745 1</ambient>
+            <diffuse>0.4980392156862745 0.4980392156862745 0.4980392156862745 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_806345">
+          <geometry>
+            <mesh>
+              <uri>meshes/806345.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.5019607843137255 0.38823529411764707 0.27058823529411763 1</ambient>
+            <diffuse>0.5019607843137255 0.38823529411764707 0.27058823529411763 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_806D62">
+          <geometry>
+            <mesh>
+              <uri>meshes/806D62.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.5019607843137255 0.42745098039215684 0.3843137254901961 1</ambient>
+            <diffuse>0.5019607843137255 0.42745098039215684 0.3843137254901961 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_808080">
+          <geometry>
+            <mesh>
+              <uri>meshes/808080.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.5019607843137255 0.5019607843137255 0.5019607843137255 1</ambient>
+            <diffuse>0.5019607843137255 0.5019607843137255 0.5019607843137255 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_823A1D">
+          <geometry>
+            <mesh>
+              <uri>meshes/823A1D.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.5098039215686274 0.22745098039215686 0.11372549019607843 1</ambient>
+            <diffuse>0.5098039215686274 0.22745098039215686 0.11372549019607843 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_875B62">
+          <geometry>
+            <mesh>
+              <uri>meshes/875B62.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.5294117647058824 0.3568627450980392 0.3843137254901961 1</ambient>
+            <diffuse>0.5294117647058824 0.3568627450980392 0.3843137254901961 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_882E0B">
+          <geometry>
+            <mesh>
+              <uri>meshes/882E0B.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.5333333333333333 0.1803921568627451 0.043137254901960784 1</ambient>
+            <diffuse>0.5333333333333333 0.1803921568627451 0.043137254901960784 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_89AED6">
+          <geometry>
+            <mesh>
+              <uri>meshes/89AED6.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.5372549019607843 0.6823529411764706 0.8392156862745098 1</ambient>
+            <diffuse>0.5372549019607843 0.6823529411764706 0.8392156862745098 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_92250B">
+          <geometry>
+            <mesh>
+              <uri>meshes/92250B.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.5725490196078431 0.1450980392156863 0.043137254901960784 1</ambient>
+            <diffuse>0.5725490196078431 0.1450980392156863 0.043137254901960784 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_955F58">
+          <geometry>
+            <mesh>
+              <uri>meshes/955F58.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.5843137254901961 0.37254901960784315 0.34509803921568627 1</ambient>
+            <diffuse>0.5843137254901961 0.37254901960784315 0.34509803921568627 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_95989A">
+          <geometry>
+            <mesh>
+              <uri>meshes/95989A.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.5843137254901961 0.596078431372549 0.6039215686274509 1</ambient>
+            <diffuse>0.5843137254901961 0.596078431372549 0.6039215686274509 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_99270F">
+          <geometry>
+            <mesh>
+              <uri>meshes/99270F.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6 0.15294117647058825 0.058823529411764705 1</ambient>
+            <diffuse>0.6 0.15294117647058825 0.058823529411764705 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_99301E">
+          <geometry>
+            <mesh>
+              <uri>meshes/99301E.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6 0.18823529411764706 0.11764705882352941 1</ambient>
+            <diffuse>0.6 0.18823529411764706 0.11764705882352941 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_995A0D">
+          <geometry>
+            <mesh>
+              <uri>meshes/995A0D.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6 0.35294117647058826 0.050980392156862744 1</ambient>
+            <diffuse>0.6 0.35294117647058826 0.050980392156862744 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_9AA5AF">
+          <geometry>
+            <mesh>
+              <uri>meshes/9AA5AF.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6039215686274509 0.6470588235294118 0.6862745098039216 1</ambient>
+            <diffuse>0.6039215686274509 0.6470588235294118 0.6862745098039216 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_9DCFEC">
+          <geometry>
+            <mesh>
+              <uri>meshes/9DCFEC.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.615686274509804 0.8117647058823529 0.9254901960784314 1</ambient>
+            <diffuse>0.615686274509804 0.8117647058823529 0.9254901960784314 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_9E734C">
+          <geometry>
+            <mesh>
+              <uri>meshes/9E734C.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6196078431372549 0.45098039215686275 0.2980392156862745 1</ambient>
+            <diffuse>0.6196078431372549 0.45098039215686275 0.2980392156862745 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_9F2008">
+          <geometry>
+            <mesh>
+              <uri>meshes/9F2008.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6235294117647059 0.12549019607843137 0.03137254901960784 1</ambient>
+            <diffuse>0.6235294117647059 0.12549019607843137 0.03137254901960784 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_9F513B">
+          <geometry>
+            <mesh>
+              <uri>meshes/9F513B.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6235294117647059 0.3176470588235294 0.23137254901960785 1</ambient>
+            <diffuse>0.6235294117647059 0.3176470588235294 0.23137254901960785 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_9F8980">
+          <geometry>
+            <mesh>
+              <uri>meshes/9F8980.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6235294117647059 0.5372549019607843 0.5019607843137255 1</ambient>
+            <diffuse>0.6235294117647059 0.5372549019607843 0.5019607843137255 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_A13E25">
+          <geometry>
+            <mesh>
+              <uri>meshes/A13E25.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6313725490196078 0.24313725490196078 0.1450980392156863 1</ambient>
+            <diffuse>0.6313725490196078 0.24313725490196078 0.1450980392156863 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_A42507">
+          <geometry>
+            <mesh>
+              <uri>meshes/A42507.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6431372549019608 0.1450980392156863 0.027450980392156862 1</ambient>
+            <diffuse>0.6431372549019608 0.1450980392156863 0.027450980392156862 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_A5A5A5">
+          <geometry>
+            <mesh>
+              <uri>meshes/A5A5A5.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6470588235294118 0.6470588235294118 0.6470588235294118 1</ambient>
+            <diffuse>0.6470588235294118 0.6470588235294118 0.6470588235294118 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_A6A3C3">
+          <geometry>
+            <mesh>
+              <uri>meshes/A6A3C3.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6509803921568628 0.6392156862745098 0.7647058823529411 1</ambient>
+            <diffuse>0.6509803921568628 0.6392156862745098 0.7647058823529411 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_A7D292">
+          <geometry>
+            <mesh>
+              <uri>meshes/A7D292.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6549019607843137 0.8235294117647058 0.5725490196078431 1</ambient>
+            <diffuse>0.6549019607843137 0.8235294117647058 0.5725490196078431 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_AA2D0F">
+          <geometry>
+            <mesh>
+              <uri>meshes/AA2D0F.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6666666666666666 0.17647058823529413 0.058823529411764705 1</ambient>
+            <diffuse>0.6666666666666666 0.17647058823529413 0.058823529411764705 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_AAAAAA">
+          <geometry>
+            <mesh>
+              <uri>meshes/AAAAAA.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6666666666666666 0.6666666666666666 0.6666666666666666 1</ambient>
+            <diffuse>0.6666666666666666 0.6666666666666666 0.6666666666666666 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_AB4D35">
+          <geometry>
+            <mesh>
+              <uri>meshes/AB4D35.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6705882352941176 0.30196078431372547 0.20784313725490197 1</ambient>
+            <diffuse>0.6705882352941176 0.30196078431372547 0.20784313725490197 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_AD2C0B">
+          <geometry>
+            <mesh>
+              <uri>meshes/AD2C0B.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6784313725490196 0.17254901960784313 0.043137254901960784 1</ambient>
+            <diffuse>0.6784313725490196 0.17254901960784313 0.043137254901960784 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_B0240A">
+          <geometry>
+            <mesh>
+              <uri>meshes/B0240A.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6901960784313725 0.1411764705882353 0.0392156862745098 1</ambient>
+            <diffuse>0.6901960784313725 0.1411764705882353 0.0392156862745098 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_B2B2B2">
+          <geometry>
+            <mesh>
+              <uri>meshes/B2B2B2.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.6980392156862745 0.6980392156862745 0.6980392156862745 1</ambient>
+            <diffuse>0.6980392156862745 0.6980392156862745 0.6980392156862745 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_B3421D">
+          <geometry>
+            <mesh>
+              <uri>meshes/B3421D.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.7019607843137254 0.25882352941176473 0.11372549019607843 1</ambient>
+            <diffuse>0.7019607843137254 0.25882352941176473 0.11372549019607843 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_B52005">
+          <geometry>
+            <mesh>
+              <uri>meshes/B52005.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.7098039215686275 0.12549019607843137 0.0196078431372549 1</ambient>
+            <diffuse>0.7098039215686275 0.12549019607843137 0.0196078431372549 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_B73415">
+          <geometry>
+            <mesh>
+              <uri>meshes/B73415.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.7176470588235294 0.20392156862745098 0.08235294117647059 1</ambient>
+            <diffuse>0.7176470588235294 0.20392156862745098 0.08235294117647059 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_BFBFBF">
+          <geometry>
+            <mesh>
+              <uri>meshes/BFBFBF.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.7490196078431373 0.7490196078431373 0.7490196078431373 1</ambient>
+            <diffuse>0.7490196078431373 0.7490196078431373 0.7490196078431373 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_C03716">
+          <geometry>
+            <mesh>
+              <uri>meshes/C03716.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.7529411764705882 0.21568627450980393 0.08627450980392157 1</ambient>
+            <diffuse>0.7529411764705882 0.21568627450980393 0.08627450980392157 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_C3E2F2">
+          <geometry>
+            <mesh>
+              <uri>meshes/C3E2F2.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.7647058823529411 0.8862745098039215 0.9490196078431372 1</ambient>
+            <diffuse>0.7647058823529411 0.8862745098039215 0.9490196078431372 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_CA3A15">
+          <geometry>
+            <mesh>
+              <uri>meshes/CA3A15.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.792156862745098 0.22745098039215686 0.08235294117647059 1</ambient>
+            <diffuse>0.792156862745098 0.22745098039215686 0.08235294117647059 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_CBD2EE">
+          <geometry>
+            <mesh>
+              <uri>meshes/CBD2EE.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.796078431372549 0.8235294117647058 0.9333333333333333 1</ambient>
+            <diffuse>0.796078431372549 0.8235294117647058 0.9333333333333333 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_CC2B0B">
+          <geometry>
+            <mesh>
+              <uri>meshes/CC2B0B.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.8 0.16862745098039217 0.043137254901960784 1</ambient>
+            <diffuse>0.8 0.16862745098039217 0.043137254901960784 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_CCCCD1">
+          <geometry>
+            <mesh>
+              <uri>meshes/CCCCD1.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.8 0.8 0.8196078431372549 1</ambient>
+            <diffuse>0.8 0.8 0.8196078431372549 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_D2320D">
+          <geometry>
+            <mesh>
+              <uri>meshes/D2320D.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.8235294117647058 0.19607843137254902 0.050980392156862744 1</ambient>
+            <diffuse>0.8235294117647058 0.19607843137254902 0.050980392156862744 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_D29897">
+          <geometry>
+            <mesh>
+              <uri>meshes/D29897.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.8235294117647058 0.596078431372549 0.592156862745098 1</ambient>
+            <diffuse>0.8235294117647058 0.596078431372549 0.592156862745098 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_D29F09">
+          <geometry>
+            <mesh>
+              <uri>meshes/D29F09.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.8235294117647058 0.6235294117647059 0.03529411764705882 1</ambient>
+            <diffuse>0.8235294117647058 0.6235294117647059 0.03529411764705882 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_D4300D">
+          <geometry>
+            <mesh>
+              <uri>meshes/D4300D.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.8313725490196079 0.18823529411764706 0.050980392156862744 1</ambient>
+            <diffuse>0.8313725490196079 0.18823529411764706 0.050980392156862744 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_D9D9CC">
+          <geometry>
+            <mesh>
+              <uri>meshes/D9D9CC.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.8509803921568627 0.8509803921568627 0.8 1</ambient>
+            <diffuse>0.8509803921568627 0.8509803921568627 0.8 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_DA5C1A">
+          <geometry>
+            <mesh>
+              <uri>meshes/DA5C1A.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.8549019607843137 0.3607843137254902 0.10196078431372549 1</ambient>
+            <diffuse>0.8549019607843137 0.3607843137254902 0.10196078431372549 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_DBCCB2">
+          <geometry>
+            <mesh>
+              <uri>meshes/DBCCB2.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.8588235294117647 0.8 0.6980392156862745 1</ambient>
+            <diffuse>0.8588235294117647 0.8 0.6980392156862745 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_E6E6E6">
+          <geometry>
+            <mesh>
+              <uri>meshes/E6E6E6.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.9019607843137255 0.9019607843137255 0.9019607843137255 1</ambient>
+            <diffuse>0.9019607843137255 0.9019607843137255 0.9019607843137255 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_E9E9E9">
+          <geometry>
+            <mesh>
+              <uri>meshes/E9E9E9.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.9137254901960784 0.9137254901960784 0.9137254901960784 1</ambient>
+            <diffuse>0.9137254901960784 0.9137254901960784 0.9137254901960784 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_EB8376">
+          <geometry>
+            <mesh>
+              <uri>meshes/EB8376.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.9215686274509803 0.5137254901960784 0.4627450980392157 1</ambient>
+            <diffuse>0.9215686274509803 0.5137254901960784 0.4627450980392157 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_EB8E54">
+          <geometry>
+            <mesh>
+              <uri>meshes/EB8E54.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.9215686274509803 0.5568627450980392 0.32941176470588235 1</ambient>
+            <diffuse>0.9215686274509803 0.5568627450980392 0.32941176470588235 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_EBEBE6">
+          <geometry>
+            <mesh>
+              <uri>meshes/EBEBE6.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.9215686274509803 0.9215686274509803 0.9019607843137255 1</ambient>
+            <diffuse>0.9215686274509803 0.9215686274509803 0.9019607843137255 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_EDEDED">
+          <geometry>
+            <mesh>
+              <uri>meshes/EDEDED.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.9294117647058824 0.9294117647058824 0.9294117647058824 1</ambient>
+            <diffuse>0.9294117647058824 0.9294117647058824 0.9294117647058824 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_EEEEA6">
+          <geometry>
+            <mesh>
+              <uri>meshes/EEEEA6.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.9333333333333333 0.9333333333333333 0.6509803921568628 1</ambient>
+            <diffuse>0.9333333333333333 0.9333333333333333 0.6509803921568628 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_F2F2ED">
+          <geometry>
+            <mesh>
+              <uri>meshes/F2F2ED.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.9490196078431372 0.9490196078431372 0.9294117647058824 1</ambient>
+            <diffuse>0.9490196078431372 0.9490196078431372 0.9294117647058824 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_F2F2F2">
+          <geometry>
+            <mesh>
+              <uri>meshes/F2F2F2.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.9490196078431372 0.9490196078431372 0.9490196078431372 1</ambient>
+            <diffuse>0.9490196078431372 0.9490196078431372 0.9490196078431372 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_F7F7F2">
+          <geometry>
+            <mesh>
+              <uri>meshes/F7F7F2.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.9686274509803922 0.9686274509803922 0.9490196078431372 1</ambient>
+            <diffuse>0.9686274509803922 0.9686274509803922 0.9490196078431372 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_F9B501">
+          <geometry>
+            <mesh>
+              <uri>meshes/F9B501.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.9764705882352941 0.7098039215686275 0.00392156862745098 1</ambient>
+            <diffuse>0.9764705882352941 0.7098039215686275 0.00392156862745098 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_FCFFD7">
+          <geometry>
+            <mesh>
+              <uri>meshes/FCFFD7.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.9882352941176471 1.0 0.8431372549019608 1</ambient>
+            <diffuse>0.9882352941176471 1.0 0.8431372549019608 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_FF991A">
+          <geometry>
+            <mesh>
+              <uri>meshes/FF991A.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>1.0 0.6 0.10196078431372549 1</ambient>
+            <diffuse>1.0 0.6 0.10196078431372549 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_FFFF7F">
+          <geometry>
+            <mesh>
+              <uri>meshes/FFFF7F.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>1.0 1.0 0.4980392156862745 1</ambient>
+            <diffuse>1.0 1.0 0.4980392156862745 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_FFFF86">
+          <geometry>
+            <mesh>
+              <uri>meshes/FFFF86.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>1.0 1.0 0.5254901960784314 1</ambient>
+            <diffuse>1.0 1.0 0.5254901960784314 1</diffuse>
+          </material>
+        </visual>
+        <visual name="part_FFFFFF">
+          <geometry>
+            <mesh>
+              <uri>meshes/FFFFFF.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>1.0 1.0 1.0 1</ambient>
+            <diffuse>1.0 1.0 1.0 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+  </world>
+</sdf>

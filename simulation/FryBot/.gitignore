@@ -1,0 +1,12 @@
+/FryBotDemo/Build/
+/FryBotDemo/Library/
+/FryBotDemo/Temp/
+/FryBotDemo/Logs/
+/FryBotDemo/obj/
+/FryBotDemo/UserSettings/
+/Recordings/
+/GripTest/
+/grip/
+/Cooking_new*/
+/Map_new*/
+!/Cooking/parts/

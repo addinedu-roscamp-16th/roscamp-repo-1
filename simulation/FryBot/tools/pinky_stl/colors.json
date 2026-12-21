@@ -1,0 +1,396 @@
+{
+ "base_link": [
+  {
+   "file": "base_link_0.stl",
+   "color": [
+    0.302,
+    0.302,
+    0.302
+   ]
+  },
+  {
+   "file": "base_link_1.stl",
+   "color": [
+    0.914,
+    0.914,
+    0.914
+   ]
+  },
+  {
+   "file": "base_link_2.stl",
+   "color": [
+    0.604,
+    0.647,
+    0.686
+   ]
+  },
+  {
+   "file": "base_link_3.stl",
+   "color": [
+    0.655,
+    0.824,
+    0.573
+   ]
+  },
+  {
+   "file": "base_link_4.stl",
+   "color": [
+    0.698,
+    0.698,
+    0.698
+   ]
+  },
+  {
+   "file": "base_link_5.stl",
+   "color": [
+    0.502,
+    0.502,
+    0.502
+   ]
+  },
+  {
+   "file": "base_link_6.stl",
+   "color": [
+    0.902,
+    0.902,
+    0.902
+   ]
+  },
+  {
+   "file": "base_link_7.stl",
+   "color": [
+    0.278,
+    0.545,
+    0.157
+   ]
+  },
+  {
+   "file": "base_link_8.stl",
+   "color": [
+    0.749,
+    0.749,
+    0.749
+   ]
+  },
+  {
+   "file": "base_link_9.stl",
+   "color": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "file": "base_link_10.stl",
+   "color": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "file": "base_link_11.stl",
+   "color": [
+    0.0,
+    0.49,
+    1.0
+   ]
+  },
+  {
+   "file": "base_link_12.stl",
+   "color": [
+    0.933,
+    0.933,
+    0.651
+   ]
+  },
+  {
+   "file": "base_link_13.stl",
+   "color": [
+    0.796,
+    0.824,
+    0.933
+   ]
+  },
+  {
+   "file": "base_link_14.stl",
+   "color": [
+    0.298,
+    0.298,
+    0.298
+   ]
+  },
+  {
+   "file": "base_link_15.stl",
+   "color": [
+    0.667,
+    0.667,
+    0.667
+   ]
+  }
+ ],
+ "camera_assy": [
+  {
+   "file": "camera_assy_0.stl",
+   "color": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "file": "camera_assy_1.stl",
+   "color": [
+    0.098,
+    0.349,
+    0.137
+   ]
+  },
+  {
+   "file": "camera_assy_2.stl",
+   "color": [
+    0.824,
+    0.624,
+    0.035
+   ]
+  },
+  {
+   "file": "camera_assy_3.stl",
+   "color": [
+    0.302,
+    0.302,
+    0.302
+   ]
+  },
+  {
+   "file": "camera_assy_4.stl",
+   "color": [
+    0.498,
+    0.498,
+    0.498
+   ]
+  },
+  {
+   "file": "camera_assy_5.stl",
+   "color": [
+    0.976,
+    0.71,
+    0.004
+   ]
+  },
+  {
+   "file": "camera_assy_6.stl",
+   "color": [
+    0.0,
+    1.0,
+    0.0
+   ]
+  },
+  {
+   "file": "camera_assy_7.stl",
+   "color": [
+    0.416,
+    0.416,
+    0.416
+   ]
+  },
+  {
+   "file": "camera_assy_8.stl",
+   "color": [
+    0.765,
+    0.886,
+    0.949
+   ]
+  },
+  {
+   "file": "camera_assy_9.stl",
+   "color": [
+    1.0,
+    1.0,
+    0.525
+   ]
+  },
+  {
+   "file": "camera_assy_10.stl",
+   "color": [
+    0.647,
+    0.647,
+    0.647
+   ]
+  },
+  {
+   "file": "camera_assy_11.stl",
+   "color": [
+    0.616,
+    0.812,
+    0.925
+   ]
+  },
+  {
+   "file": "camera_assy_12.stl",
+   "color": [
+    0.988,
+    1.0,
+    0.843
+   ]
+  }
+ ],
+ "caster_mount": [
+  {
+   "file": "caster_mount_0.stl",
+   "color": [
+    0.902,
+    0.902,
+    0.902
+   ]
+  }
+ ],
+ "caster_rotate": [
+  {
+   "file": "caster_rotate_0.stl",
+   "color": [
+    0.902,
+    0.902,
+    0.902
+   ]
+  }
+ ],
+ "caster_wheel": [
+  {
+   "file": "caster_wheel_0.stl",
+   "color": [
+    0.6,
+    0.353,
+    0.051
+   ]
+  }
+ ],
+ "main_wheel": [
+  {
+   "file": "main_wheel_0.stl",
+   "color": [
+    0.302,
+    0.302,
+    0.302
+   ]
+  },
+  {
+   "file": "main_wheel_1.stl",
+   "color": [
+    0.604,
+    0.647,
+    0.686
+   ]
+  },
+  {
+   "file": "main_wheel_2.stl",
+   "color": [
+    0.259,
+    0.278,
+    0.302
+   ]
+  },
+  {
+   "file": "main_wheel_3.stl",
+   "color": [
+    0.498,
+    0.498,
+    0.498
+   ]
+  },
+  {
+   "file": "main_wheel_4.stl",
+   "color": [
+    0.537,
+    0.682,
+    0.839
+   ]
+  }
+ ],
+ "robot_lamp": [
+  {
+   "file": "robot_lamp_0.stl",
+   "color": [
+    0.914,
+    0.914,
+    0.914
+   ]
+  }
+ ],
+ "rplidar_c1": [
+  {
+   "file": "rplidar_c1_0.stl",
+   "color": [
+    0.2,
+    0.2,
+    0.2
+   ]
+  },
+  {
+   "file": "rplidar_c1_1.stl",
+   "color": [
+    0.4,
+    0.4,
+    0.4
+   ]
+  },
+  {
+   "file": "rplidar_c1_2.stl",
+   "color": [
+    0.651,
+    0.639,
+    0.765
+   ]
+  }
+ ],
+ "screen_assy": [
+  {
+   "file": "screen_assy_0.stl",
+   "color": [
+    0.09,
+    0.09,
+    0.09
+   ]
+  },
+  {
+   "file": "screen_assy_1.stl",
+   "color": [
+    0.325,
+    0.525,
+    0.749
+   ]
+  },
+  {
+   "file": "screen_assy_2.stl",
+   "color": [
+    0.302,
+    0.302,
+    0.302
+   ]
+  },
+  {
+   "file": "screen_assy_3.stl",
+   "color": [
+    0.4,
+    0.4,
+    0.4
+   ]
+  },
+  {
+   "file": "screen_assy_4.stl",
+   "color": [
+    0.914,
+    0.914,
+    0.914
+   ]
+  },
+  {
+   "file": "screen_assy_5.stl",
+   "color": [
+    1.0,
+    1.0,
+    0.498
+   ]
+  }
+ ]
+}
