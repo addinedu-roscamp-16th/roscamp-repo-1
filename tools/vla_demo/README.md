@@ -69,3 +69,11 @@ python3 -B arm_check.py --observe 74
 - 관제 인터페이스는 /frybot_arm/arm_job, cook_cell입니다. PICK_PLATE와 PLACE_PLATE는 기존 조리 공정 일부로, 독립 실행의 시작·종료 자세를 확인해야 합니다.
 - /cook_arm_a/joint_states 6축은 라디안입니다. 대기 자세 설정은 도 단위입니다. off_base는 설정한 기준 자세와 다르다는 뜻입니다. 그리퍼 위치와 실제 파지 여부는 이 6개 값만으로 알 수 없습니다.
 - SmolVLA 데이터 수집 전 aa85 카메라의 실제 보정 상태와 그리퍼 피드백을 확인하세요. 같은 시각 기준으로 카메라 영상·관절 관측·별도 그리퍼 실측·제어 목표·지시·성공 여부를 기록해야 합니다. 현재 녹화 영상의 휴대폰 검출 결과는 로봇 시연 데이터로 쓰지 않습니다.
+
+## JetCobot 연구용 SmolVLA 단독 검증
+
+PC A의 인증된 Colab CLI에서 이 디렉터리의 `bash run_smolvla_l4.sh`를 직접 실행할 때만 L4를 요청합니다. 컴퓨팅 단위가 소모됩니다. 사용자가 지정한 모델 검증 장비는 NVIDIA L4입니다. 할당 실패 시 다른 GPU로 전환하지 않습니다. CLI가 실행을 마치면 `colab --public-api status`와 `colab usage`로 잔여 세션을 확인하세요.
+
+smolvla_l4.py는 임시 Colab 환경에서 LeRobot 0.7.1을 설치한 뒤 공개 smolvla_base 가중치로 합성 영상 3개, 6차원 가상 상태, 영어 지시를 처리합니다. 실제 카메라나 관절을 읽지 않습니다. 출력 크기와 유한성만 검사하며 수치 자체를 저장하거나 전송하지 않습니다. 새 세션에서는 다시 설치합니다.
+
+기존 recorded.py의 물체 표시·보류 판단은 별도 CPU 작업입니다. 새 모델은 FMS, ROS, Docker Compose 및 JetCobot 제어 루프에 연결되어 있지 않습니다. 6차원 출력이 aa85의 관절 6개와 같다고 가정하지 마세요. 카메라 배치, 관절 순서·단위·정규화, 그리퍼 실측과 행동 정의를 검증한 뒤 JetCobot 시연 데이터로 별도 평가해야 합니다.
