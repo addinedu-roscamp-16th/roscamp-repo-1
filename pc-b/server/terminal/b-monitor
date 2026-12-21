@@ -1,0 +1,70 @@
+#!/usr/bin/python3
+import curses,subprocess as sp,shutil,time,json,urllib.request,re
+def command(*cmd):
+    return sp.check_output(cmd,timeout=2,stderr=sp.DEVNULL,text=True).strip()
+def cpu():
+    a=list(map(int,open('/proc/stat').readline().split()[1:9]))
+    return sum(a),a[3]+a[4]
+def draw(s):
+    curses.curs_set(0)
+    s.keypad(True)
+    s.timeout(750)
+    if curses.has_colors():
+        curses.use_default_colors()
+        for i,c in enumerate([6,2,3,1],1): curses.init_pair(i,c,-1)
+    old=cpu()
+    log=False
+    refresh=0
+    while True:
+        if time.monotonic()>=refresh:
+            try: active=int(command('tmux','display-message','-p','-t','monitor','#{session_attached}'))
+            except Exception: active=1
+            if not active:
+                old=cpu()
+                time.sleep(1)
+                continue
+            rows=[]
+            def row(x,c=0):rows.append((x,c))
+            row('PC B  /  FRYBOT    '+time.strftime('%H:%M:%S'),1)
+            row('Ctrl-b s: sessions | l: API log',3)
+            if log:
+                try:
+                    raw=sp.run(['docker','logs','--tail','12','frybot-api'],stdout=sp.PIPE,stderr=sp.STDOUT,timeout=2,check=True).stdout.decode(errors='replace')
+                    for line in raw.splitlines():
+                        line=re.sub(r'\?\S+','?[hidden]',line)
+                        row(''.join(ch for ch in line if 32<=ord(ch)<127))
+                except Exception:row('Log unavailable',4)
+            else:
+                now=cpu()
+                pct=100*(1-(now[1]-old[1])/max(1,now[0]-old[0]))
+                old=now
+                m={k:int(v.split()[0]) for k,v in (line.split(':') for line in open('/proc/meminfo'))}
+                disk=shutil.disk_usage('/')
+                row('CPU %3.0f%%   RAM %.1f/%.1f GiB'%(pct,(m['MemTotal']-m['MemAvailable'])/2**20,m['MemTotal']/2**20))
+                row('Disk %3.0f%%   %.1f GiB free'%(100*disk.used/disk.total,disk.free/2**30))
+                try:
+                    u,t,x,y=command('nvidia-smi','--query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total','--format=csv,noheader,nounits').split(', ')
+                    row(f'GPU {u}%  {t}C  {x}/{y} MiB')
+                except Exception:row('GPU unavailable',3)
+                try:
+                    with urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=2) as r:
+                        ok=json.load(r).get('ok') is True
+                except Exception:ok=False
+                row('API /health  '+('OK' if ok else 'CHECK'),2 if ok else 4)
+                try:
+                    lines=command('docker','ps','-a','--format','{{.Names}} {{.State}} {{.Status}}').splitlines()
+                    row('DOCKER  '+str(len(lines)),1)
+                    for line in lines:
+                        name,state,desc=line.split(' ',2)
+                        status='unhealthy' if '(unhealthy)' in desc else 'starting' if 'starting' in desc else 'healthy' if '(healthy)' in desc else state
+                        row('%-18.18s %s'%(name.removeprefix('frybot-'),status),2 if status in ('healthy','running') else 4)
+                except Exception:row('Docker unavailable',4)
+            refresh=time.monotonic()+5
+        s.erase()
+        h,w=s.getmaxyx()
+        for i,(txt,c) in enumerate(rows[:h]):
+            if w>1:s.addnstr(i,0,txt,w-1,curses.color_pair(c) if curses.has_colors() else 0)
+        s.refresh()
+        k=s.getch()
+        if k==ord('l'):log=not log;refresh=0
+curses.wrapper(draw)

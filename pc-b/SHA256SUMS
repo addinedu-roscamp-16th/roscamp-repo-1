@@ -1,5 +1,5 @@
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  ./COLCON_IGNORE
-9c3a13dfe596657210144326cf306deff6258a96e872c8b73b534cdc90b378c8  ./README.md
+021e91dafb97cbec3057cfff1613b8043747d5079e76d6b602c557f49a41a6fe  ./README.md
 b91c55b33f3db3909ebc573886bffc0ce100806ac21ee7d422162482974ae47e  ./c920/frybot/frybot_ai/frybot_ai/occupancy_lab_sender.py
 f96a107bfd2efe993150075ace7741856193b482ffd56fd9b3297f50e523136c  ./c920/frybot/frybot_ai/test/test_occupancy_lab_sender.py
 2b51c496b8cc56f2616cdb5581aa0c06299f7bf8d1fa7acf171d60140041f0fa  ./c920/tools/occupancy_lab/README.md
@@ -99,6 +99,7 @@ e32e8d2c9b7116ce5e39ffebcaa825309af3574476cbc56d6ab528717c2e78dc  ./server/monit
 05c2c7275ed16ae87fc7cfe2a3dbd2f3fde1965769c4598ea490c7c1d5047bfc  ./server/monitor/check-ids.sh
 22dfebfd392c0a96dbf88b7ceb57136ecfe0786197b3d0e20b21a1ba2852e8ae  ./server/monitor/collect.py
 f07b4c043e8abe8aa4f0f64ed64238e702659e170d4a0b2a1047ecbcbfa81ee1  ./server/monitor/compose.yaml
+af398dfb96f2bd07d04833ed42ff4712051e1d5c59824a60248b02f639a8fcfa  ./server/monitor/frybot-id-watch.service
 7607a4bd1b72f322568663bea9f80b6f13b8ef17f02d5ba04160ecd70d054e5e  ./server/monitor/frybot-lenovo.service
 ed2224c07c040e06e8785a178523b7dc8d2b4bd7ba0d80926f184eee85a72520  ./server/monitor/frybot-main-audit.service
 27c7febdd086010df46aed95881e9ce8a7502d0c887775fa1c159f8beb0ff39b  ./server/monitor/frybot-monitor-metrics.service
@@ -106,12 +107,24 @@ eacc2cd6c319cba535769d2d4d77cd952048765c0f2567c2a208b84a64a7b3ef  ./server/monit
 b8e503dcb84a8b7b2b0c01bba0191a5277d1c46c869c13c790158bf9645a9209  ./server/monitor/web/index.html
 77317faf737ea3e2ab8afc46252e2890f69b8a58c9378870a0b7b65eee7c79b7  ./server/monitor/web/server.py
 5e293d350eec6a6459a3b1271092a555de570dc0a0e0424d1a81b87a109518f5  ./server/patch.py
+4cc39913c5288c493aeb2f2c242c08317858cce7df7ec9c59b4e0c7f6cd9f05f  ./server/practice-sim/.gitignore
+c7409e4586665cd6d5d7fb5f2119f32715936af74d179186ad85b81eef799b46  ./server/practice-sim/FryBot_Occupancy_IsaacSim_20261215.md
+0d889a4bc4f4ed849e1aad7d1b3543433f3147af94b197e3e29d5c9b3f0bfb3f  ./server/practice-sim/README.md
+d7a3c57ff8fd71574816cb65a37c63295728a1682ad99f14190af60a755342f1  ./server/practice-sim/render_isaac.py
+924a76184bb01f646a462cd3265578bbceccd9633a1f1d7a65271ec3d3ff9d7a  ./server/practice-sim/rois.json
+250531dd3090f00a0fb19ee2709c3281a41e4c09b37d585c43d6a7fedc5d55ef  ./server/practice-sim/simulate.py
+c0cc02647e4305787bcb6c41592f5f9d46229238dd07bd9761363b83b2d6353b  ./server/practice-sim/verify.py
 cb3053b3200a9b91b2edbdbd5f7c5a075ca7a38f340aabe78e4c383a0d641e71  ./server/precheck.py
 727905ed40d6fa749b4a2b5b8c80ced135c1156c9e492e2fdb82472a0ead2a12  ./server/prepare.py
 761990cf737b9ae3d5b73d89849698d3e4efe07568e84815ee34d2e340b346b3  ./server/preview.py
 f23eeb8f5c74cdc6117f49e92f9a5d3e438aa820d580abe03973e7b6c8aa10cf  ./server/releases/72d4697/build-ws.sh
 25c9964ae7fd875d00125a07dbf14272cd02078e53aba83f51c9ff8328e2ba9c  ./server/releases/72d4697/flow.py
 6d19450ad5cc35dac7bff49a998422d8356ec6c542ccaca4f31fc4d61dc2b900  ./server/releases/72d4697/frybot-main-player.service
+cd20621cdad728995506568257fc3a21d0995af54a8afede90f0157c2667a272  ./server/releases/72d4697/image/entry.sh
+19d36471c733b5e08d8b0a315858efaa96a968490c6eae0e5b0863b39da46fd6  ./server/releases/72d4697/image/hardware.py
+efcbb5eef89b02a3b68d3db7ead6ddfdfc094e7d8f192245b8148df7ea1458eb  ./server/releases/72d4697/image/health.py
+cfb2fa7ad07c4c04b0465806b445033d20f33fe80f152a94c51382f9dd68c27e  ./server/releases/72d4697/new-api.override.yml
+5af339fe9e80434d39fc55adb707af1c37fa94f453db5fcd0887be515f05b859  ./server/releases/72d4697/new-ros.yaml
 2e164a2874bee524a114cfb1f610b5f31e7032a8873665bfcd0272921e4e4133  ./server/releases/72d4697/package.sh
 a45dc3479ea618bdabda7ea9242d63b5f9ee87df32b6a58d4087d4561f71ee4d  ./server/releases/72d4697/player.py
 af21a859a517f5a7b8f7f6c2dad44a86156fb6ce54e6a8ef46a40e99dfe5dd70  ./server/releases/72d4697/stop-test.py
@@ -280,6 +293,8 @@ a61b14275bb4d15906c50b30aba2e480efffa30fc271e1b072e31834a83877bb  ./server/ros_w
 efe48da0b6e37d46d319543ce03cc0fa90ca4129885cd243d0a7d5ffadeb5066  ./server/ros_ws/src/frybot_web/static/table.html
 799887a668a2f06b1a13682ca18b0c0af7d90d2d0e4fea08c3a8e260c619a7ef  ./server/ros_ws/src/frybot_web/static/ui.js
 a89b2faea0138230bbafb99b0f70e60288a8c7d87af405edc3c452ea08071b46  ./server/run-seat-camera.sh
+b067794993d2313af2c800edd94a95114a9c5ced56174a8d216da3b8eef52833  ./server/runtime/compare.mjs
+c99a632d71f071bbc3070f971c8df9263a7d91bcbfff024d257d597247d3f51c  ./server/runtime/test-admin.mjs
 404ce8d34f135cfe4fd827de879a14e2f9c4cab33ea2beef81f498bc88aca3c8  ./server/sim-voice/SOURCE
 5610cfa0e90f9de1d4c273728df6ca01edad2f5a6382755dc61006491e1ef647  ./server/sim-voice/bridge.py
 3b167b3494fd122c73f46b9917f9ea8a4f1926a43c4922b19c6bffbfa851e696  ./server/sim-voice/frybot-sim-voice.service
@@ -288,6 +303,8 @@ c69d47873c4155b9923181684ba92ec954647abf0509320d40ca901d4e5348bc  ./server/sim-v
 f0fbb35b2e11da1f5c73a4dbec80c38f080b05b743c200a605751cd29e419bcf  ./server/start-frontend.sh
 babbc34ccdc5590088b919f0c0866a51e2dec69a0cc3b9b8054aaf5bc93ce853  ./server/status73/CMakeLists.txt
 6115b1342da506fcbd9685c5507257d1d765a12a875204f9d827bffbcf15595d  ./server/status73/main.cpp
+3aad9836c47311bb7f23dc64a60c21b6fa2324c111c9a354ac0c74e561199551  ./server/terminal/b-monitor
+716db2b388c033a301ac62e38c202d86ed2f406e5db12e1daea1afc920d73b46  ./server/terminal/b-session
 eae39c2d48436890f65676e9ff19aacff0fcf8dc0d948afad18131c68e015778  ./server/update_ui.py
 d5f5f2a6362cf9591e091d864ec510aecfb3d58861cdf05d4239dbbb5d0a797d  ./server/verify.py
 ea413e6a36bed9ef0d474558c005501007579f1f8aba959e1934d718a1c33dc3  ./server/verify_bridge.py

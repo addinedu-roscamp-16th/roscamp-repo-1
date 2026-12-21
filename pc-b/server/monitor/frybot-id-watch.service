@@ -1,0 +1,8 @@
+[Unit]
+Description=FryBot ROS 73 duplicate ID check
+[Service]
+ExecStart=/bin/bash %h/FryBot/monitor/check-ids.sh
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=default.target
