@@ -18,7 +18,8 @@ SHAPE = kf.footprint(str(NAV2))
 OVER, REACH = 0.079, 0.079 + 0.13
 GAP = 0.08                          # 앞끝에서 물체까지
 FACE = 0.062 + GAP                  # 물체 앞면의 x
-PARKED = (FACE + 0.113, 0.0, 0.0)   # 꽁무니를 보이고 선 로봇
+# [수정 2026-12-22] 작업 지시 96: 뒤끝 0.113 -> 0.108(몸체 17 cm)
+PARKED = (FACE + 0.108, 0.0, 0.0)   # 꽁무니를 보이고 선 로봇
 
 
 def _map(folder: pathlib.Path, wall_x: float | None) -> str:
@@ -86,9 +87,10 @@ def _gap(k, scan, now: float = 0.0) -> float:
 
 
 def test_footprint_is_the_nav2_one():
-    """몸체는 앞 6.2, 뒤 11.3, 옆 5.7 cm."""
-    assert SHAPE == ((0.062, 0.057), (0.062, -0.057), (-0.113, -0.057),
-                     (-0.113, 0.057))
+    """몸체는 앞 6.2, 뒤 10.8, 옆 5.7 cm."""
+    # [수정 2026-12-22] 작업 지시 96: 뒤끝 0.113 -> 0.108(몸체 17 cm)
+    assert SHAPE == ((0.062, 0.057), (0.062, -0.057), (-0.108, -0.057),
+                     (-0.108, 0.057))
 
 
 def test_only_a_robot(tmp_path):
@@ -181,7 +183,8 @@ def test_tolerance_edge(tmp_path, tol):
     """허용 오차 경계에서 벽과 몸체가 같게 움직인다."""
     k = _known(tmp_path, FACE, tol=tol)
     k.on_state(_state(('pinky2', (0.5, 0.5, 0.0), 0.0, True)), 0.0)
-    edge = 0.5 - 0.113
+    # [수정 2026-12-22] 작업 지시 96: 뒤끝 0.113 -> 0.108(몸체 17 cm)
+    edge = 0.5 - 0.108
     for d, want in ((tol - 0.001, True), (tol + 0.001, False)):
         assert k._wall(0.14 - d, 0.005) is want    # 벽 앞면은 칸 경계
         got = kf._to_body(edge - d, 0.5, k.others(0.0)[0], SHAPE)

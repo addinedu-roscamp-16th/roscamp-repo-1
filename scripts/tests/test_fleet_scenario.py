@@ -104,10 +104,11 @@ def test_lost_status():
 BACK = math.pi
 
 
+# [수정 2026-12-22] 작업 지시 96: 뒤끝 0.113 -> 0.108(앞뒤 17.0, 뒤끼리 21.6)
 @pytest.mark.parametrize(('touch', 'a', 'b', 'along'), [
     (0.114, 0.0, 0.0, 'y'),      # 나란히
-    (0.175, 0.0, 0.0, 'x'),      # 앞뒤로
-    (0.226, BACK, 0.0, 'x'),     # 뒤끼리(왼쪽은 -x, 오른쪽은 +x 를 봄)
+    (0.170, 0.0, 0.0, 'x'),      # 앞뒤로
+    (0.216, BACK, 0.0, 'x'),     # 뒤끼리(왼쪽은 -x, 오른쪽은 +x 를 봄)
     (0.124, 0.0, BACK, 'x')])    # 앞끼리
 def test_touching_distance_depends_on_heading(touch, a, b, along):
     """닿는 중심 거리는 방향에 따라 다르고, 그보다 가까우면 음수이다."""
@@ -122,7 +123,8 @@ def test_touching_distance_depends_on_heading(touch, a, b, along):
 
 def test_gap_of_a_slanted_robot():
     """비스듬히 선 로봇은 뒤쪽 모서리가 가장 가깝다."""
-    corner = (0.113 + 0.057) * math.cos(math.pi / 4)
+    # [수정 2026-12-22] 작업 지시 96: 뒤끝 0.113 -> 0.108(몸체 17 cm)
+    corner = (0.108 + 0.057) * math.cos(math.pi / 4)
     got = body_gap.gap((0.0, 0.0, 0.0), (0.25, 0.0, math.pi / 4))
     assert got == pytest.approx(0.25 - 0.062 - corner, abs=1e-9)
 
@@ -142,10 +144,11 @@ def test_unknown_heading_counts_as_the_nearest_one(yaw):
 def test_body_is_the_nav2_footprint(tmp_path):
     """몸체는 Nav2 설정에서 읽고, 지역·전역이 다르면 오류를 낸다."""
     xs, ys = zip(*body_gap.body(), strict=True)
-    assert (min(xs), max(xs)) == (-0.113, 0.062)
+    # [수정 2026-12-22] 작업 지시 96: 뒤끝 0.113 -> 0.108(몸체 17 cm)
+    assert (min(xs), max(xs)) == (-0.108, 0.062)
     assert (min(ys), max(ys)) == (-0.057, 0.057)
     other = tmp_path / 'nav2.yaml'
-    other.write_text(body_gap.NAV2.read_text().replace('-0.113', '-0.1', 2))
+    other.write_text(body_gap.NAV2.read_text().replace('-0.108', '-0.1', 2))
     with pytest.raises(ValueError, match='footprint'):
         body_gap.body(other)
 
@@ -182,7 +185,8 @@ def test_heading_decides_at_the_same_distance():
     assert m.check(100.5) == ([], [], [])
     m.status(100.4, 'pinky1', 1.681, 0.0, -math.pi / 2, 'MOVING')
     m.status(100.4, 'pinky2', 1.681, 0.2, math.pi / 2, 'MOVING')
-    assert '-2.6 cm' in m.check(100.5)[0][0]
+    # [수정 2026-12-22] 작업 지시 96: 뒤끼리 21.6 cm 에 닿으므로 -2.6 -> -1.6
+    assert '-1.6 cm' in m.check(100.5)[0][0]
 
 
 def test_result_keeps_the_smallest_gap():
@@ -192,7 +196,7 @@ def test_result_keeps_the_smallest_gap():
         use.distance(t, dict(a=(0.0, 0.0, -math.pi / 2), b=(0.0, y, 0.0)),
                      dict(a='A5', b='C3'))
     r = fs.report(fs.Scenario(fs.ScenarioConfig()), fs.OverlapCounter(), use)
-    assert r['min_gap'] == pytest.approx(0.2 - 0.113 - 0.057)
+    assert r['min_gap'] == pytest.approx(0.2 - 0.108 - 0.057)
     pair = r['min_gap_pair']
     assert (pair['t'], pair['nodes'], pair['yaw_deg']) == (
         2.0, ['A5', 'C3'], [-90, 0])
