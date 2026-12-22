@@ -245,7 +245,7 @@ namespace FryBot
                 if (rid == "robot3") AtSlideEnd = false;
                 held[rid] = best;
                 Debug.Log($"Grip {rid} {best.name} {t}");
-                host.StartCoroutine(Attach(best, grip));
+                host.StartCoroutine(Attach(best, grip, rid));
             }
             else
             {
@@ -309,23 +309,44 @@ namespace FryBot
                      * Quaternion.Inverse(Quaternion.LookRotation(wall, Vector3.up));
         }
 
-        IEnumerator Attach(Prop p, Transform grip)
+        IEnumerator Attach(Prop p, Transform grip, string rid)
         {
             Transform obj = p.t;
             GripPose(p, grip, out var anchor, out var target);
             obj.SetParent(grip, true);
             var start = obj.localRotation;
+            bool levelPickup = rid == "robot3" && p.name != "spatula";
 
             var offset = Vector3.Scale(anchor, obj.localScale);
             var from = obj.localPosition + start * offset;
             // 손끝 패드가 접시의 양쪽 윗벽을 감싼다.
-            var to = p.name == "spatula" ? FingerTip : new Vector3(-0.008f, 0.098f, 0f);
+            // aa1f는 접시의 끝보다 양쪽 벽 중앙을 손가락 사이에 넣는다.
+            var to = p.name == "spatula" ? FingerTip :
+                     rid == "robot3" ? new Vector3(-0.008f, 0.074f, 0f) :
+                     new Vector3(-0.008f, 0.098f, 0f);
             for (float a = 0; a < 1f; a += Time.deltaTime / 0.3f)
             {
                 if (obj.parent != grip) yield break;
                 float s = Mathf.SmoothStep(0, 1, a);
-                var rot = Quaternion.Slerp(start, target, s);
+                var rot = levelPickup ? start : Quaternion.Slerp(start, target, s);
                 obj.SetLocalPositionAndRotation(Vector3.Lerp(from, to, s) - rot * offset, rot);
+                yield return null;
+            }
+            if (obj.parent != grip) yield break;
+            if (!levelPickup)
+            {
+                obj.SetLocalPositionAndRotation(to - target * offset, target);
+                yield break;
+            }
+
+            // 미끄럼틀을 벗어난 뒤 운반 자세로 맞춰, 집는 순간의 비틀림을 피한다.
+            obj.SetLocalPositionAndRotation(to - start * offset, start);
+            yield return new WaitForSeconds(0.35f);
+            for (float a = 0; a < 1f; a += Time.deltaTime / 1.2f)
+            {
+                if (obj.parent != grip) yield break;
+                var rot = Quaternion.Slerp(start, target, Mathf.SmoothStep(0, 1, a));
+                obj.SetLocalPositionAndRotation(to - rot * offset, rot);
                 yield return null;
             }
             if (obj.parent == grip) obj.SetLocalPositionAndRotation(to - target * offset, target);
