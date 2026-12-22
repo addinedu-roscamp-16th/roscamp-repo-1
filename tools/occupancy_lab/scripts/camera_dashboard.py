@@ -1,9 +1,9 @@
 """One local monitor for up to three independently calibrated USB camera views."""
+import hashlib
 import json
 import math
 import os
 import re
-import shutil
 import tempfile
 import threading
 import time
@@ -364,30 +364,66 @@ def usb_dashboard(report, session, path, report_name, build, *, seat_voting=Fals
 C920_PRESET = Path(__file__).resolve().parents[1] / "presets" / "c920_1920x1080"
 
 
+# Existing installations predate the version marker. Keep their local edits
+# until the team publishes a preset different from the original PR #26.
+LEGACY_C920 = "f107135f205c9aa01a6d234199f60fc7e86da36960e1375bf304eea4856f00e5"
+PRESET_MARKER = ".c920-preset"
+
+
+def c920_files():
+    names = ["tables.json", "compare/settings.json"]
+    for number in range(1, 17):
+        names.extend([f"{number}.npz", f"compare/reference/{number}.npz"])
+    if not all((C920_PRESET / name).is_file() for name in names):
+        raise ValueError("C920 기본 좌석 설정 또는 Lab 기준 사진이 누락되었습니다.")
+    files = {}
+    digest = hashlib.sha256()
+    for name in sorted(names):
+        files[name] = (C920_PRESET / name).read_bytes()
+        digest.update(name.encode() + b"\0")
+        digest.update(hashlib.sha256(files[name]).digest())
+    return files, digest.hexdigest()
+
+
 def initialize_c920(camera, directory):
-    """Install the team's layout only in an unused C920 Full HD directory."""
+    """Refresh only on a team preset change, preserving a complete local backup."""
+    from compare_mode import load_reference, load_settings
+    from project_mode import SeatMonitor
+
     if not re.search(r"\bC920\b", camera["name"], re.IGNORECASE):
         return
     if tuple(camera["mode"]["actual"][1:3]) != (1920, 1080):
         print(f'{camera["id"]} 기본 좌석 설정은 C920 1920x1080에서만 적용됩니다.')
         return
-    if directory.exists() and any(directory.iterdir()):
-        if not (directory / "tables.json").exists() or not any(directory.glob("*.npz")):
-            print(f"기존 설정을 유지합니다. Table Setup에서 좌석을 확인하세요. {directory}")
-        return
+    files, version = c920_files()
+    existing = directory.exists() and any(directory.iterdir())
+    if existing:
+        marker = directory / PRESET_MARKER
+        previous = marker.read_text().strip() if marker.exists() else LEGACY_C920
+        if previous == version:
+            return
 
     directory.parent.mkdir(parents=True, exist_ok=True)
-    # Publish a complete copy at once. On Linux rename also accepts an empty target
-    # directory, and refuses to overwrite a directory populated by another process.
     with tempfile.TemporaryDirectory(dir=directory.parent) as staging:
         ready = Path(staging) / "layout"
-        shutil.copytree(C920_PRESET, ready)
-        required = ["tables.json", "compare/settings.json"]
-        for number in range(1, 17):
-            required.extend([f"{number}.npz", f"compare/reference/{number}.npz"])
-        if not all((ready / name).is_file() for name in required):
-            raise ValueError("C920 기본 좌석 설정 또는 Lab 기준 사진이 누락되었습니다.")
-        ready.rename(directory)
+        (ready / "compare/reference").mkdir(parents=True)
+        for name, data in files.items():
+            (ready / name).write_bytes(data)
+        monitor = SeatMonitor(ready, (1920, 1080))
+        load_settings(ready / "compare")
+        if any(load_reference(ready / "compare", seat) is None for seat in monitor.seats.values()):
+            raise ValueError("C920 좌석 영역과 Lab 빈 기준이 일치하지 않습니다.")
+        (ready / PRESET_MARKER).write_text(version)
+        if existing:
+            backup = directory.with_name(f"{directory.name}.backup-{time.time_ns()}")
+            directory.rename(backup)
+            print(f"C920 이전 설정 백업: {backup}")
+        try:
+            ready.rename(directory)
+        except OSError:
+            if existing:
+                backup.rename(directory)
+            raise
     print(f"C920 기본 좌석 16개를 적용했습니다. 좌석 위치와 빈 기준을 확인하세요. {directory}")
 
 

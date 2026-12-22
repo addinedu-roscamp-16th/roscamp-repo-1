@@ -373,6 +373,7 @@ class Seat:
 
 
 class Region(BaseModel):
+    move_by: tuple[int, int] | None = None
     rect: Rect | None = None
     polygon: Polygon | None = None
 
@@ -411,7 +412,7 @@ class OccupiedThreshold(BaseModel):
 class TableGroup(BaseModel, extra="forbid"):
     number: int = Field(ge=1, le=999)
     seat_ids: list[int]
-    polygon: Polygon
+    polygon: Polygon | None = None
 
 
 class RecordingTarget(BaseModel):
@@ -497,7 +498,8 @@ class SeatMonitor:
         self.revision += 1
 
     def add_table(self, group):
-        Region(polygon=group.polygon).bounds(self.size)
+        if group.polygon is not None:
+            Region(polygon=group.polygon).bounds(self.size)
         with self.lock:
             if len(set(group.seat_ids)) != len(group.seat_ids) or len(group.seat_ids) not in (2, 4):
                 raise HTTPException(422, "의자 2개 또는 4개를 선택해 주세요.")
@@ -508,7 +510,8 @@ class SeatMonitor:
             if group.number in self.tables or self.table_members(group.number):
                 raise HTTPException(409, f"테이블 {group.number}이 이미 있습니다.")
             self.rename_seats({seat_id: f"좌석 {group.number}-{i}" for i, seat_id in enumerate(group.seat_ids, 1)})
-            self.save_tables({**self.tables, group.number: group.polygon})
+            if group.polygon is not None:
+                self.save_tables({**self.tables, group.number: group.polygon})
 
     def redraw_table(self, number, region):
         if region.polygon is None:
@@ -591,9 +594,18 @@ class SeatMonitor:
                 seat = Seat(number, rect, polygon=region.polygon, name=name)
             else:
                 previous = self.seat(number)
+                anchors = ()
+                if region.move_by is not None:
+                    dx, dy = region.move_by
+                    x0, y0, x1, y1 = previous.rect
+                    expected = (x0+dx, y0+dy, x1+dx, y1+dy)
+                    polygon = tuple((x+dx, y+dy) for x, y in previous.polygon) if previous.polygon else None
+                    if expected != rect or polygon != region.polygon:
+                        raise ValueError("영역이 변경되었습니다. 새로고침한 뒤 다시 옮겨 주세요.")
+                    anchors = tuple((x+dx, y+dy) for x, y in previous.anchors)
                 if previous.rect == rect and previous.polygon == region.polygon:
                     return number
-                seat = replace(previous, rect=rect, polygon=region.polygon, empty=None, occupied=None, extra_empty=(), anchors=())
+                seat = replace(previous, rect=rect, polygon=region.polygon, empty=None, occupied=None, extra_empty=(), anchors=anchors)
             if not seat.sample_count:
                 raise ValueError("의자 안쪽이 포함되도록 영역을 조금 더 넓게 그려 주세요.")
             seat.save(self.directory)
@@ -973,7 +985,10 @@ def create_app(monitor, open_source, status_path=None):
 
     @app.put("/api/seats/{number}/region")
     def redraw(number: int, region: Region):
-        return store_region(region, number)
+        result = store_region(region, number)
+        if region.move_by is not None:
+            result["anchors_moved"] = True
+        return result
 
     @app.put("/api/seats/{number}/name")
     def rename(number: int, body: SeatName):

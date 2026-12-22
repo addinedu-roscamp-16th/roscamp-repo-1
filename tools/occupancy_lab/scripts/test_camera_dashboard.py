@@ -169,6 +169,8 @@ def test_select_two_usb_workers_and_edit_same_name(tmp_path, monkeypatch):
         assert wait_frame(client,"c") and started[-1] == "c"
         assert client.put("/api/cameras",json=dict(primary="a",secondary="b",tertiary="a")).status_code==422
         assert client.put("/api/cameras",json=dict(primary="a",secondary="b",tertiary="c",preview="all")).status_code==200
+        # Selecting all cameras restarted B. Wait for its first frame as for C.
+        assert wait_frame(client, "b")
         path="/camera/c/api/seats"
         assert client.post(path,json={"rect":RECT}).status_code==201
         assert client.put(path+"/1/name",json={"name":"창가"}).status_code==200
