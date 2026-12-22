@@ -383,6 +383,20 @@ def _read_exact(conn, n):
     return bytes(data)
 
 
+def level(img, cal):
+    """[수정 2026-12-22] 다시 고정한 카메라의 사진을 기준값을 잡을 때의 카메라 방향으로 되돌린다.
+
+    cal 의 camera_turn.rotvec(라디안, 카메라 좌표계)만큼 돌린 화면으로 바꿈. 없으면 그대로.
+    회전만 고치므로 카메라가 옮겨진 거리(수 mm)는 남음. 안 보이는 가장자리는 가까운 색으로 채움.
+    """
+    turn = cal.get('camera_turn')
+    if not turn:
+        return img
+    k = np.array(cal['intrinsics']['K'], float)
+    m = k @ cv2.Rodrigues(np.array(turn['rotvec'], float))[0] @ np.linalg.inv(k)
+    return cv2.warpPerspective(img, m, (img.shape[1], img.shape[0]), borderMode=cv2.BORDER_REPLICATE)
+
+
 def snap(host, port, timeout=7.0):
     """카메라 송신기에서 새 사진 한 장(BGR). 실패하면 예외."""
     with socket.create_connection((host, port), timeout=6) as conn:

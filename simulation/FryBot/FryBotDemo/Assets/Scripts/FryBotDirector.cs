@@ -444,7 +444,12 @@ namespace FryBot
 
         IEnumerator Wait(float s) { float e = Time.time + s; while (Time.time < e) yield return null; }
         IEnumerator Delay(float s, System.Action a) { yield return Wait(Mathf.Max(0, s)); a(); }
-        IEnumerator GuideRoute(Pinky p) { yield return Drive(p, "B5"); yield return Wait(1.5f); yield return Drive(p, "B4"); }
+        IEnumerator GuideRoute(Pinky p)
+        {
+            yield return Drive(p, "B5");             // 기존처럼 3번 Pinky 앞을 지나 입구까지 전진
+            yield return Wait(1.5f);
+            yield return Drive(p, "B4", true);       // 입구에서 손님을 향해 돌아 후진 안내
+        }
         static float Smooth(float a) { a = Mathf.Clamp01(a); return a * a * (3 - 2 * a); }
 
         IEnumerator PlayMotion(Dictionary<string, object> m, float rate)
@@ -524,8 +529,8 @@ namespace FryBot
 
         static float[] Tail(float[] p) { var o = new float[p.Length - 1]; System.Array.Copy(p, 1, o, 0, o.Length); return o; }
 
-        // Pinky: 노드 그래프 최단 경로로 이동 (제자리 회전 → 직진). 도킹 자리는 지정된 방향으로 후진 진입
-        IEnumerator Drive(Pinky p, string to)
+        // Pinky: 노드 그래프 최단 경로로 이동. 손님 안내 중에는 손님을 향한 채 후진한다.
+        IEnumerator Drive(Pinky p, string to, bool reverse = false)
         {
             if (p.at == to) yield break;
             var path = world.FindPath(p.at, to);
@@ -536,7 +541,12 @@ namespace FryBot
                 Vector3 dirv = (b - a); dirv.y = 0;
                 float yaw = Mathf.Atan2(dirv.x, dirv.z) * Mathf.Rad2Deg;
                 float sign = 1f;
-                if (dock && i == path.Count - 1)
+                if (reverse)
+                {
+                    yaw += 180f;
+                    sign = -1f;
+                }
+                else if (dock && i == path.Count - 1)
                 {
                     yaw = -world.dockYaw[path[i]];
                     if (Vector3.Dot(Quaternion.Euler(0, yaw, 0) * Vector3.forward, dirv) < 0) sign = -1f;   // 후진 도킹

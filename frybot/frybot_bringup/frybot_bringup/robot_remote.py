@@ -739,6 +739,172 @@ def cook_command(cook_arm: str, cfg: dict) -> str:
         f'ros2 launch frybot_arm cook_arm.launch.py {words}'])
 
 
+# [수정 2026-12-22] 신규(사용자 요청): 관제를 켜면 조리 팔 Pi 의 구동부도 AMR 처럼
+# 같이 켬. 켜는 것은 팔 Pi 에 설치된 systemd 사용자 서비스(frybot_arm/systemd)
+def arm_units(cook_arm: str) -> list:
+    """조리 팔 Pi 에서 켤 서비스 이름(구동부, 손목 카메라를 쓰는 팔은 송신기도).
+
+    Args:
+        cook_arm: cook_arm_a | cook_arm_b.
+
+    Returns:
+        systemd 사용자 서비스 이름 목록.
+    """
+    import json
+
+    import frybot_arm
+    units = [f'frybot-cook-arm@{cook_arm}.service']
+    # 카메라 설정은 frybot_arm 패키지 안(arm_data/<팔>/calib.json 의 camera)
+    path = os.path.join(os.path.dirname(frybot_arm.__file__), 'arm_data', cook_arm,
+                        'calib.json')
+    if os.path.isfile(path):
+        with open(path, encoding='utf-8') as stream:
+            if json.load(stream).get('camera'):
+                units.insert(0, f'frybot-arm-camera@{cook_arm}.service')
+    return units
+
+
+def find_cook_arm(ssh: Ssh) -> str:
+    """등록부에 cook_arm 이 없을 때 팔 Pi 의 eth0 MAC 으로 어느 팔인지 알아낸다.
+
+    Returns:
+        cook_arm_a | cook_arm_b. 접속하지 못했거나 모르는 장비면 빈 문자열.
+    """
+    from frybot_arm.core.joint_motion import DEVICE_MAC
+    try:
+        out = ssh.run('cat /sys/class/net/eth0/address', timeout=15).stdout
+    except subprocess.TimeoutExpired:
+        return ''
+    return next((arm for arm, mac in DEVICE_MAC.items()
+                 if arm in ('cook_arm_a', 'cook_arm_b') and mac in out.split()), '')
+
+
+ARM_CTL = 'systemctl --user --no-ask-password --no-pager'
+
+
+def arm_start_script(units: list) -> str:
+    """꺼져 있는 서비스만 켜는 셸. 켜져 있던 것은 건드리지 않음(다시 켜지 않음)."""
+    return ' ; '.join(
+        f'if {ARM_CTL} is-active --quiet {u}; then echo "FRYBOT_ARM kept {u}"; '
+        f'elif {ARM_CTL} start {u} && sleep 3 && {ARM_CTL} is-active --quiet {u}; '
+        f'then echo "FRYBOT_ARM started {u}"; else echo "FRYBOT_ARM failed {u}"; '
+        f'journalctl --user -u {u} -n 8 --no-pager; fi' for u in units)
+
+
+def arm_follow_script(units: list) -> str:
+    """서비스 로그를 보여 주며 SSH 를 붙잡고 있는 셸.
+
+    팔 Pi 는 Linger=no 라 마지막 SSH 가 끝나면 systemd 가 서비스도 멈춘다. 그래서
+    관제가 켜져 있는 동안 이 연결을 유지한다. 구동부가 꺼지면 끝난다. 연결이 끊기면
+    ALIVE 를 쓰지 못해 Pi 쪽 셸도 끝난다.
+    """
+    logs = ' '.join(f'-u {u}' for u in units)
+    return (f'journalctl --user {logs} -n 0 -f -o cat & T=$! ; '
+            'trap "kill $T 2>/dev/null" EXIT ; trap exit PIPE HUP TERM ; '
+            f'while {ARM_CTL} is-active --quiet {units[-1]}; do '
+            'echo FRYBOT_ARM_ALIVE || break ; sleep 3; done ; echo FRYBOT_ARM_ENDED')
+
+
+def arm_up(name: str, cfg: dict, a) -> int:
+    """조리 팔 구동부를 켜고 Ctrl-C 까지 로그를 보여 준다(팔을 움직이지 않음).
+
+    이미 켜져 있던 서비스는 다시 켜지 않고, 끝낼 때도 여기서 켠 것만 끈다. SSH 가
+    끊기면 다시 붙되 꺼진 구동부를 스스로 다시 켜지 않는다(관제 끊김 차단이 재시작으로
+    풀리지 않게).
+
+    Args:
+        name: 등록부 arms 의 팔 이름.
+        cfg: 그 팔의 설정(load_arms).
+        a: 명령줄 인자.
+
+    Returns:
+        종료 코드. 0 정지 요청으로 끝남, 1 켜지 못했거나 구동부가 꺼짐, 2 설정 오류.
+    """
+    if cfg.get('role') != 'cooking':
+        print(f'[{name}] 조리 팔(role: cooking)이 아닙니다', flush=True)
+        return 2
+    ssh = Ssh(name, cfg)
+    cook = a.cook_arm or str(cfg.get('cook_arm', '')) or find_cook_arm(ssh)
+    if cook not in ('cook_arm_a', 'cook_arm_b'):
+        print(f'[{name}] {cfg["host"]} 가 어느 조리 팔인지 알 수 없습니다: 팔 전원·주소·계정을 '
+              '확인하거나 등록부에 cook_arm 을 적으세요', flush=True)
+        ssh.close()
+        return 2
+    units = arm_units(cook)
+    if a.dry_run:
+        print(f'[{name}] {ssh.target}: {arm_start_script(units)}')
+        ssh.close()
+        return 0
+    stopping, state = threading.Event(), {'proc': None}
+
+    def stop(*_):
+        stopping.set()
+        if state['proc'] is not None and state['proc'].poll() is None:
+            state['proc'].terminate()
+    signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGTERM, stop)
+    print(f'[{name}] {cook}: {ssh.target} 에 접속 ...', flush=True)
+    started, failed, answered, ended, tries = [], False, False, False, 0
+    while not stopping.is_set() and not ended and not failed:
+        # 처음 한 번만 켬. 답을 받은 뒤에는 로그만 따라감
+        script = arm_follow_script(units)
+        if not answered:
+            script = arm_start_script(units) + ' ; ' + script
+        proc = state['proc'] = subprocess.Popen(
+            ssh.cmd(script), env=ssh.env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if stopping.is_set():       # 접속을 여는 사이에 정지 요청이 온 경우
+            proc.terminate()
+        for raw in iter(proc.stdout.readline, b''):
+            line = raw.decode(errors='replace').rstrip('\r\n')
+            if line.startswith('FRYBOT_ARM '):
+                answered = True
+                _, what, unit = line.split(' ', 2)
+                if what == 'started':
+                    started.append(unit)
+                failed = failed or (what == 'failed' and unit == units[-1])
+                print(f'[{name}] {unit}: ' + {
+                    'started': '켰음', 'kept': '이미 켜져 있음(그대로 둠)'}.get(
+                        what, '켜지 못함'), flush=True)
+            elif line == 'FRYBOT_ARM_ENDED':
+                ended = True
+            elif (line and line != 'FRYBOT_ARM_ALIVE' and 'no job control' not in line
+                    and 'terminal process group' not in line
+                    and not (line.startswith('[') and line[1:2].isdigit()
+                             and len(line) < 14)):
+                print(f'[{name}] {line}', flush=True)
+        proc.wait()
+        if stopping.is_set() or ended or failed:
+            break
+        tries = 0 if answered else tries + 1
+        if tries >= 5:
+            print(f'[{name}] SSH 접속 실패: 팔 전원, 주소 {cfg["host"]}, 등록부의 계정을 '
+                  '확인하세요', flush=True)
+            failed = True
+            break
+        print(f'[{name}] SSH 연결이 없어 다시 붙습니다', flush=True)
+        stopping.wait(4.0)
+    if ended:
+        print(f'[{name}] 구동부가 꺼졌습니다. 다시 켜려면 관제를 다시 켜세요', flush=True)
+    # 처음 켜는 중에 정지 요청이 오면 켰다는 답을 못 받았을 수 있음: 모르면 알림
+    if stopping.is_set() and not answered:
+        print(f'[{name}] 켜는 중에 멈춰서 구동부 상태를 확인하지 못했습니다', flush=True)
+    if started:      # 여기서 켠 것만 끔
+        words = ' '.join(started)
+        for _ in range(3):
+            try:
+                if 'FRYBOT_STOPPED' in ssh.run(
+                        f'{ARM_CTL} stop {words} && echo FRYBOT_STOPPED', timeout=25).stdout:
+                    print(f'[{name}] 관제가 켠 서비스를 껐음', flush=True)
+                    break
+            except subprocess.TimeoutExpired:
+                pass
+        else:
+            print(f'[{name}] 끄지 못했습니다: 팔 Pi 에서 {words} 를 확인하세요', flush=True)
+    ssh.close()
+    return 1 if ended or failed else 0
+
+
 def main(argv=None):
     """명령줄을 읽어 로봇마다 기동·점검·정지·배포하거나 팔 Pi 명령을 출력한다.
 
@@ -776,6 +942,10 @@ def main(argv=None):
     ap.add_argument('--arm-command', action='store_true',
                     help='print the command that starts the serving arm '
                          'driver on the arm Pi (arm ids from arms:)')
+    # [수정 2026-12-22] 조리 팔 구동부를 켜고 로그를 보여 줌(real.launch 가 씀)
+    ap.add_argument('--arm-driver', action='store_true',
+                    help='start the cooking arm driver service on its Pi and '
+                         'follow it until Ctrl-C (one arm id from arms:)')
     # [수정 2026-11-20] --arm-command 에서 지금 팔을 올린 로봇
     ap.add_argument('--mount', default='',
                     help='with --arm-command: the robot the arm sits on now '
@@ -802,6 +972,12 @@ def main(argv=None):
     except ValueError as err:
         print(err, file=sys.stderr)
         return 1
+    # [수정 2026-12-22] 조리 팔 구동부 켜기(팔 하나에 프로세스 하나)
+    if a.arm_driver:
+        if len(a.robots) != 1 or a.robots[0] not in arms:
+            print(f'--arm-driver 에는 켜진 팔 하나를 주세요: {list(arms)}', file=sys.stderr)
+            return 2
+        return arm_up(a.robots[0], arms[a.robots[0]], a)
     # [수정 2026-11-20] 팔 Pi 명령 출력(실행하지 않음)
     if a.arm_command:
         ids = list(arms) if a.all else a.robots

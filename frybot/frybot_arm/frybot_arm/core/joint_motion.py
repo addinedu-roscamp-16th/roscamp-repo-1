@@ -52,7 +52,7 @@ SKIP_ARRIVED_ARMS = ('cook_arm_b',)
 # 자세 제한 시간은 그대로. 다른 팔·동작은 바꾸지 않음. 효과는 실물 HOME 단독 시험으로 확인
 FIRST_READ_DELAY_SEC = 0.05
 FIRST_READ_DELAY_JOBS = frozenset({('cook_arm_a', 'home'), ('cook_arm_a', 'serve_rice'),
-                                   ('cook_arm_a', 'place_turner'), ('cook_arm_a', 'cell_return')})
+                                   ('cook_arm_a', 'cell_return')})   # [수정 2026-12-22] place_turner 는 TRACKS 로 옮겨 뺌
 # [수정 2026-12-21] 모든 관절이 출발 자세에서 이만큼(도)도 안 움직였으면 '출발 안 함'(보드가 명령을 놓침).
 # 구동부(cook_arm_driver._settle)와 aa1f 이송(aa1f_transfer.settle)이 같은 값을 씀
 NO_START_DEG = 0.5
@@ -354,6 +354,16 @@ def execute(runner, arm_id: str, name: str, canceled, feedback,
         return 'CANCELED'
     track = tracks_for(arm_id).get(name)   # [수정 2026-12-17] 궤적 재생 동작
     if track is not None:
+        if expected_start is not None:   # [수정 2026-12-22] 궤적 동작도 명시한 출발 자세를 지킴
+            here, why = runner.motion_angles(runner.record_stage('entry'), 'named', canceled)
+            if why:
+                return why
+            try:
+                check_angles(expected_start)
+                if max(abs(a-b) for a, b in zip(here, expected_start, strict=True)) > .5:
+                    return 'START_CHANGED'
+            except ValueError as e:
+                return str(e)
         return track(runner, canceled, feedback, speed)
     feedback('check', 0.0)
     try:

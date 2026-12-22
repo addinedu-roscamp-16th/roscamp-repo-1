@@ -89,7 +89,7 @@ def test_named_motion_passes_limit_to_dispatch():
     m = ArmMasterController.__new__(ArmMasterController)
     m.get_logger = lambda: SimpleNamespace(info=lambda _: None)
     seen = []
-    m._dispatch = lambda gh, req, timeout=None, pulse=None, stop=None: (
+    m._dispatch = lambda gh, req, timeout=None, pulse=None, stop=None, on_fail=None: (
         seen.append(timeout) or ('', {}))
     gh = SimpleNamespace(request=SimpleNamespace(task_id='t', job='COOK_FRIED_CHICKEN'))
     for job in ('MOTION_COOK_FRIED_CHICKEN', 'MOTION_CELL_RETURN'):

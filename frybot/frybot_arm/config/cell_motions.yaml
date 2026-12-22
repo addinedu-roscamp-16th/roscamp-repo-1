@@ -26,7 +26,7 @@ speed: 30
 motion_sec:
   MOTION_WOK_STANDBY: 3.1           # aab4 POSE_2 → WOK_STANDBY
   MOTION_WOK_TOSS_SOLO_TWICE: 10.4  # aab4 3배속 6번 9.9 s + 끝 정지 확인 0.5 s
-  MOTION_WOK_TO_PLATE: 7.0          # aab4 붓기(끝 = 기운 웍 POSE_56)
+  MOTION_WOK_TO_PLATE: 9.0          # aab4 붓기(끝 = 기운 웍 POSE_56). [수정 2026-12-22] 기울이기 절반 속도(전 7.0)
   MOTION_WOK_RETURN: 5.0            # aab4 POSE_61 → WOK_STANDBY
   MOTION_PICK_PLATE: 45.0           # aa85 카메라, 25~67 s(접시 없으면 최대 180 s 대기)
   MOTION_PLACE_PLATE: 30.0          # aa85 27~30 s
@@ -67,18 +67,19 @@ jobs:
         cook_arm_b: [MOTION_WOK_STANDBY]
         # [수정 2026-12-21] aa1f 는 조리 순서에서 뺌(서빙 LOAD 로 이송, cook_arm_poses.yaml serving).
         # 원래: jetcobot_aa1f: [MOTION_REST]  (주문 시작에 0 자세)
-      - name: plate_toss            # 웍질 3묶음 사이 2초(앞 웍질 성공 뒤부터)
+      # [수정 2026-12-22] 사용자: 웍질을 3묶음 고정 대신 주걱 잡기가 끝날 때까지 되풀이
+      # (묶음 사이 2초, 하던 묶음은 마침). 원래: [TWICE, {wait: 2.0}, TWICE, {wait: 2.0}, TWICE]
+      - name: plate_toss
         cook_arm_a: [MOTION_PICK_PLATE, MOTION_PLACE_PLATE, MOTION_PICK_TURNER]
-        cook_arm_b: [MOTION_WOK_TOSS_SOLO_TWICE, {wait: 2.0},
-                     MOTION_WOK_TOSS_SOLO_TWICE, {wait: 2.0},
-                     MOTION_WOK_TOSS_SOLO_TWICE]
-      - name: pour                  # 주걱 들고 POSE_8 대기 + 웍질 3묶음 끝난 뒤
+        cook_arm_b: [{repeat: MOTION_WOK_TOSS_SOLO_TWICE, until: MOTION_PICK_TURNER, wait: 2.0}]
+      - name: pour                  # 주걱 들고 POSE_8 대기 + 하던 웍질이 끝난 뒤
         cook_arm_b: [MOTION_WOK_TO_PLATE]
       - name: serve                 # 웍은 기운 채(POSE_56)
         cook_arm_a: [MOTION_SERVE_RICE]
       - name: tools                 # 기운 웍은 HOME 금지, WOK_RETURN 으로만
         cook_arm_a: [MOTION_PLACE_TURNER]
-        cook_arm_b: [MOTION_WOK_RETURN]
+        # [수정 2026-12-22] 사용자: 주걱 꽂기가 출발하고 1초 뒤에 웍 복귀(원래 동시 출발)
+        cook_arm_b: [{after: MOTION_PLACE_TURNER, wait: 1.0}, MOTION_WOK_RETURN]
       - name: push
         cook_arm_a: [MOTION_MOVE_FOOD_PLATE]
         # [수정 2026-12-21] aa1f 는 조리 순서에서 뺌: AMR 이 픽업에 도착하면 관제가 보내는 서빙

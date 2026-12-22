@@ -1,5 +1,5 @@
 # FrybotNavigator: Nav2 parameters of one FrybotMobile (Pinky Pro) in the FryBot store
-# (tabletop scale: 2 m x 1 m map, 11.4 x 17.5 cm robot). Shared by the simulation and the real robot.
+# (tabletop scale: 2 m x 1 m map, 11.4 x 17.0 cm robot). Shared by the simulation and the real robot.
 # [수정 2026-11-18] P1(R2-1): "그대로 씀"이 아님. navigator.py 가 실측 지도에서
 # FollowPath.use_rotate_to_heading=true, allow_reversing=false 로 덮어쓰고, 초기
 # 자세를 주면 amcl 의 set_initial_pose·initial_pose.* 를 덮어씀. 전역 inflation
@@ -174,11 +174,13 @@ local_costmap:
       height: 1
       # 칸 크기(m)
       resolution: 0.01
-      # 로봇 외곽 꼭짓점(m, base 기준): 앞뒤 17.5 x 좌우 11.4 cm
-      # (앞 6.2, 뒤 11.3, 좌우 5.7)
+      # 로봇 외곽 꼭짓점(m, base 기준): 앞뒤 17.0 x 좌우 11.4 cm
+      # (앞 6.2, 뒤 10.8, 좌우 5.7)
       # [수정 2026-12-17] 실물 몸체가 뒤로 약 5 cm 더 길어 뒤끝만 늘림
       # (사용자 결정). 이전 뒤끝 -0.062(12.4 x 11.4 cm)
-      footprint: "[[0.062, 0.057], [0.062, -0.057], [-0.113, -0.057], [-0.113, 0.057]]"
+      # [수정 2026-12-22] 작업 지시 96(T-155): 실물 몸체 길이 17 cm 확인,
+      # 뒤끝만 0.5 cm 줄임(사용자 결정). 이전 뒤끝 -0.113(17.5 cm)
+      footprint: "[[0.062, 0.057], [0.062, -0.057], [-0.108, -0.057], [-0.108, 0.057]]"
       # 레이어 순서
       plugins: ["obstacle_layer", "inflation_layer"]
       obstacle_layer:
@@ -239,7 +241,9 @@ global_costmap:
       initial_transform_timeout: 900.0
       # 로봇 외곽 꼭짓점(m, 지역 costmap 과 같음)
       # [수정 2026-12-17] 뒤끝 -0.062 -> -0.113(위 지역 costmap 참고)
-      footprint: "[[0.062, 0.057], [0.062, -0.057], [-0.113, -0.057], [-0.113, 0.057]]"
+      # [수정 2026-12-22] 작업 지시 96(T-155): 뒤끝 -0.113 -> -0.108
+      # (실물 17 cm, 사용자 결정. 위 지역 costmap 참고)
+      footprint: "[[0.062, 0.057], [0.062, -0.057], [-0.108, -0.057], [-0.108, 0.057]]"
       # 레이어 순서
       plugins: ["static_layer", "inflation_layer"]
       static_layer:

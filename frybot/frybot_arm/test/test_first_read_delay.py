@@ -64,11 +64,18 @@ def _target():
     return t
 
 
-def test_reproduce_without_delay_is_arm_offline():
-    """수정 전 경로(지연 없음): 전송 직후 0.528 s 조회 → ARM_OFFLINE, 팔 정지."""
+def test_late_but_valid_read_is_ok():
+    """[수정 2026-12-21] 지연 없음: 전송 직후 0.528 s 조회라도 맞는 각도가 오면 OK, 늦은 읽기로 기록.
+
+    전에는 ARM_OFFLINE 이었음. 원인: SDK(pymycobot 4.0.7) 가 응답을 0.5 s 기다렸다 다시 보내
+    맞는 각도를 돌려줬는데 기한(ANGLE_READ_SEC 0.5 s)과 같아 넘김(read_latency_*.md).
+    """
     runner, fake = _runner()
-    assert runner._settle(_target(), lambda: False, 20) == 'ARM_OFFLINE'
-    assert ('stop',) in fake.log
+    assert runner._settle(_target(), lambda: False, 20) == 'OK'
+    assert ('stop',) not in fake.log
+    rows = [x for x in runner.trace if x.get('late_reads')]
+    assert rows and rows[0]['late_samples'][0]['late'] is True
+    assert rows[0]['late_samples'][0]['sdk_sec'] >= SLOW - 0.01
 
 
 def test_delay_avoids_busy_window():
@@ -82,14 +89,53 @@ def test_delay_avoids_busy_window():
 
 
 def test_first_read_budget_still_from_send():
-    """기한은 전송 기준 0.5 s 그대로: 지연 뒤에도 0.48 s 걸리면 ARM_OFFLINE(ARM_TIMEOUT 아님)."""
+    """기한은 전송 기준 0.5 s 그대로: 지연 뒤 0.48 s 걸리면 기한을 넘기지만,
+    [수정 2026-12-21] 맞는 각도가 오면 늦은 읽기로 받아 OK(전에는 ARM_OFFLINE)."""
     runner, fake = _runner(slow=0.48, always=True)
-    t0 = time.monotonic()
     r = runner._settle(_target(), lambda: False, 20,
                        first_read_delay=joint_motion.FIRST_READ_DELAY_SEC)
-    assert r == 'ARM_OFFLINE'
-    assert time.monotonic() - t0 < 2.0
+    assert r == 'OK'
+    assert any(x.get('late_reads') for x in runner.trace)
 
+
+def test_no_reply_still_arm_offline():
+    """[수정 2026-12-21] 응답이 없으면(SDK 3번 모두 실패 → None) 지금처럼 ARM_OFFLINE, 팔 정지."""
+    runner, fake = _runner(slow=0.0)
+    send = fake.send_angles
+    gone = {'v': False}
+
+    def send_angles(*a, **k):
+        gone['v'] = True
+        return send(*a, **k)
+    get = fake.get_angles
+
+    def get_angles():
+        if gone['v']:
+            time.sleep(0.3)
+            return None
+        return get()
+    fake.send_angles, fake.get_angles = send_angles, get_angles
+    assert runner._settle(_target(), lambda: False, 20) == 'ARM_OFFLINE'
+    assert ('stop',) in fake.log
+
+
+def test_lock_held_by_publisher_retry_waits():
+    """[수정 2026-12-21] 발행 스레드가 잠금을 쥔 채 SDK 재시도(0.53 s) 중이어도 조회 기한 + SDK_READ_WAIT_SEC
+    까지 기다렸다 읽어 맞는 각도를 받음. 잠금 대기 시간은 lock_wait_sec 로 남음."""
+    import threading
+    runner, fake = _runner(busy=0.0)
+    held = threading.Event()
+
+    def hold():
+        with runner.lock:
+            held.set()
+            time.sleep(0.53)
+    threading.Thread(target=hold, daemon=True).start()
+    assert held.wait(1.0)
+    sample = {}
+    a = runner.read_angles(sample=sample, deadline=time.monotonic() + ANGLE_READ_SEC,
+                           accept_by=float('inf'))
+    assert a is not None and sample['lock_wait_sec'] >= 0.45 and 'sdk_sec' in sample
 
 def test_default_settle_unchanged():
     """지연 인자를 주지 않으면 기존과 같이 바로 조회(느리지 않은 팔은 OK)."""
@@ -99,13 +145,6 @@ def test_default_settle_unchanged():
     assert 'first_read_delay_s' not in rows[-1]
 
 
-def test_selected_jobs_are_aa85_job_path_only():
-    """고른 동작은 aa85 일반 JOB 경로 네 개뿐이고, 모두 실제 JOBS 에 있음."""
-    sel = joint_motion.FIRST_READ_DELAY_JOBS
-    assert sel == {('cook_arm_a', n) for n in
-                   ('home', 'serve_rice', 'place_turner', 'cell_return')}
-    for _, name in sel:
-        assert name in aa85_motions.JOBS and name not in aa85_motions.TRACKS
 
 
 @pytest.mark.parametrize('arm,name,expect', [
@@ -132,7 +171,7 @@ def test_execute_passes_delay_only_for_selected(monkeypatch, arm, name, expect):
 
 
 def test_execute_home_ok_with_busy_arm():
-    """aa85 HOME 전체: 전송 직후 느린 팔에서도 OK(고른 동작이라 지연 적용)."""
+    """aa85 HOME 전체: 전송 직후 느린 팔에서도 OK([수정 2026-12-21] 지연 없이 늦은 읽기 받아들임)."""
     runner, fake = _runner()
     r = joint_motion.execute(runner, 'cook_arm_a', 'home', lambda: False,
                              lambda *_: None, 40)
@@ -143,11 +182,13 @@ def test_execute_home_ok_with_busy_arm():
 # ---- [수정 2026-12-21] 궤적 재생(_play) 끝 도착 조회: aa85 C0001 PICK_PLATE slot1_up12 ----
 
 def test_wait_reproduces_c0001_without_delay():
-    """도착 대기(_wait)가 전송 직후 0.5217 s 조회 → ARM_OFFLINE(팔은 이미 목표)."""
+    """도착 대기(_wait)가 전송 직후 0.5217 s 조회(C0001, 팔은 이미 목표).
+    [수정 2026-12-21] 전에는 ARM_OFFLINE. 이제 맞는 각도라 늦은 읽기로 받아 OK."""
     runner, fake = _runner(slow=0.5217)
     fake.send_angles(_target(), 20)
     fake._from = fake._to = _target()
-    assert runner._wait(_target(), lambda: False) == 'ARM_OFFLINE'
+    assert runner._wait(_target(), lambda: False) == 'OK'
+    assert any(x.get('late_reads') for x in runner.trace)
 
 
 def test_wait_delay_avoids_busy_window():
@@ -162,11 +203,13 @@ def test_wait_delay_avoids_busy_window():
 
 
 def test_wait_budget_still_from_call():
-    """지연 뒤에도 늘 0.48 s 면 첫 표본 기한(호출 + 0.5 s)을 넘겨 ARM_OFFLINE."""
+    """지연 뒤에도 늘 0.48 s 면 첫 표본 기한(호출 + 0.5 s)을 넘김.
+    [수정 2026-12-21] 전에는 ARM_OFFLINE. 이제 맞는 각도면 늦은 읽기로 받아 ARM_OFFLINE 이 아님."""
     runner, fake = _runner(slow=0.48, always=True)
     fake.send_angles(_target(), 20)
     assert runner._wait(_target(), lambda: False,
-                        first_read_delay=joint_motion.FIRST_READ_DELAY_SEC) == 'ARM_OFFLINE'
+                        first_read_delay=joint_motion.FIRST_READ_DELAY_SEC) != 'ARM_OFFLINE'
+    assert any(x.get('late_reads') for x in runner.trace)
 
 
 def test_play_passes_runner_delay(monkeypatch):
@@ -185,9 +228,6 @@ def test_play_passes_runner_delay(monkeypatch):
     assert seen == [0.0, joint_motion.FIRST_READ_DELAY_SEC]
 
 
-def test_only_aa85_gets_play_delay():
-    from frybot_arm.cook_arm_driver import PLAY_FIRST_READ_DELAY_ARMS
-    assert PLAY_FIRST_READ_DELAY_ARMS == ('cook_arm_a',)
 
 
 # ---- [수정 2026-12-21] C0002 MOVE_FOOD_PLATE POSE_3: 발행 스레드가 지연 중 잠금을 잡음 ----
@@ -319,6 +359,20 @@ def test_settle_uses_arm_default_delay():
     assert runner._settle(_target(), lambda: False, 20) == 'OK'
     row = [r for r in runner.trace if r.get('stage') == 'moveJ'][-1]
     assert row.get('first_read_delay_s') == joint_motion.FIRST_READ_DELAY_SEC
+
+
+def test_selected_jobs_are_aa85_job_path_only():
+    """고른 동작은 aa85 일반 JOB 경로 세 개뿐이고, 모두 실제 JOBS 에 있음."""
+    sel = joint_motion.FIRST_READ_DELAY_JOBS
+    assert sel == {('cook_arm_a', n) for n in
+                   ('home', 'serve_rice', 'cell_return')}   # [수정 2026-12-22] place_turner 는 TRACKS
+    for _, name in sel:
+        assert name in aa85_motions.JOBS and name not in aa85_motions.TRACKS
+
+
+def test_only_aa85_gets_play_delay():
+    from frybot_arm.cook_arm_driver import PLAY_FIRST_READ_DELAY_ARMS
+    assert PLAY_FIRST_READ_DELAY_ARMS == ('cook_arm_a',)
 
 
 def test_node_flags_only_aa85():
