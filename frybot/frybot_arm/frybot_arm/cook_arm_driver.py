@@ -151,6 +151,13 @@ ERROR_POLL_SEC = 0.5
 READ_FAIL_MAX = 2
 # 한 표본의 최초 조회와 재조회 전체에 적용한다. SDK 동기 호출은 반환 직후 검사.
 ANGLE_READ_SEC = ERROR_POLL_SEC
+# [수정 2026-12-21] pymycobot 4.0.7 common.read 가 Linux 에서 응답을 기다리는 시간(wait_time).
+# 응답이 없으면 _res 가 같은 요청을 다시 보낸다(최대 3번). aa85·aab4 실물(12-21): 이동 명령 직후 첫
+# get_angles 7번이 0.52~0.54 s(= 이 값 + 정상 읽기 11~31 ms)로 끝나 맞는 각도를 돌려줬는데,
+# ANGLE_READ_SEC(0.5) 를 넘겨 ARM_OFFLINE 이 됨(ai_notes/results/2026-12-21/read_latency_*.md).
+# 그래서 기한을 넘겼어도 SDK 가 맞는 각도를 돌려주면 받아들이고(늦은 읽기로 기록),
+# 다른 스레드가 잠금을 쥐고 SDK 재시도 중일 수 있어 잠금은 이만큼 더 기다린다.
+SDK_READ_WAIT_SEC = 0.5
 # [수정 2026-12-14] 작업 지시 54(T-122): 노드 종료(SIGINT·SIGTERM)로 멈춘 작업의
 # 결과 사유. 취소 요청이 없던 목표라 canceled 가 아닌 abort 로 돌려줌
 SHUTDOWN_REASON = 'SHUTDOWN'
@@ -724,34 +731,47 @@ class JobRunner:
         return row
 
     # [수정 2026-12-14] 신규: 관절값 읽기(잠금 + 캐시)
-    def read_angles(self, blocking: bool = True, *, sample=None, deadline=math.inf):
+    def read_angles(self, blocking: bool = True, *, sample=None, deadline=math.inf,
+                    accept_by=None):
         """관절값(도)을 읽고 캐시에 남긴다.
 
         Args:
             blocking: False 면 잠금이 바쁠 때 기다리지 않고 None.
             sample: 진단용 SDK 반환값을 잠금 안에서 복사할 곳.
-            deadline: 이 시각 이후 도착한 표본은 캐시에 넣지 않는다.
+                [수정 2026-12-21] lock_wait_sec(잠금 대기)·sdk_sec(get_angles 시간)도 남긴다.
+                sdk_sec 가 SDK_READ_WAIT_SEC 의 배수 근처면 SDK 안에서 다시 보낸 것.
+            deadline: 이 시각이 지나면 새로 읽기 시작하지 않는다.
+            accept_by: [수정 2026-12-21] 이 시각 전에 돌아온 표본은 받아들인다(기본 deadline).
+                deadline 을 넘긴 표본도 여기까지는 버리지 않는다(늦은 읽기).
 
         Returns:
             관절값 6개 또는 None(응답 없음·잠금 바쁨).
         """
+        accept_by = deadline if accept_by is None else accept_by
+        t_call = time.monotonic()
         if not blocking:
             acquired = self.lock.acquire(blocking=False)
         elif math.isfinite(deadline):
-            acquired = self.lock.acquire(timeout=max(0., deadline - time.monotonic()))
+            # [수정 2026-12-21] 잠금을 쥔 쪽이 SDK 재시도 중이면 SDK_READ_WAIT_SEC 더 걸림
+            wait_until = min(accept_by, deadline + SDK_READ_WAIT_SEC) if accept_by > deadline else deadline
+            acquired = self.lock.acquire(timeout=max(0., wait_until - time.monotonic()))
         else:
             acquired = self.lock.acquire()
+        if sample is not None:
+            sample['lock_wait_sec'] = round(time.monotonic() - t_call, 4)
         if not acquired:
             if sample is not None:
                 sample['lock_timeout'] = True
             return None
         try:
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= accept_by:
                 return None
+            t_sdk = time.monotonic()
             a = self.b.get_angles()
             if sample is not None:
                 sample['sdk'] = getattr(self.b, 'angle_reply', a)
-            if time.monotonic() >= deadline:
+                sample['sdk_sec'] = round(time.monotonic() - t_sdk, 4)
+            if time.monotonic() >= accept_by:
                 return None
             if a is not None:
                 if not isinstance(a, (list, tuple)) or len(a) != 6 or not all(
@@ -788,7 +808,8 @@ class JobRunner:
             sample = dict(phase=phase, attempt=attempt)
             t = time.monotonic()
             try:
-                a = self.read_angles(sample=sample, deadline=end)
+                # [수정 2026-12-21] 조회 기한(end)을 넘겨도 자세 제한(deadline) 전에 돌아온 맞는 각도는 받음
+                a = self.read_angles(sample=sample, deadline=end, accept_by=deadline)
             except Exception as exc:
                 sample.update(exception=type(exc).__name__, seconds=round(time.monotonic() - t, 4))
                 row.setdefault('angle_failures', []).append(sample)
@@ -800,12 +821,17 @@ class JobRunner:
             row['last_read_sec'] = sample['seconds']
             if canceled():
                 return None, 'CANCELED'
-            if a is not None and now < end:
+            if a is not None and (now < end or now < deadline):
                 try:
                     joint_motion.check_angles(a)
                 except ValueError as exc:
                     row.setdefault('angle_failures', []).append(sample)
                     return None, str(exc)
+                if now >= end:
+                    # [수정 2026-12-21] 늦은 읽기: SDK 가 응답을 기다렸다 다시 보내 맞는 각도를 받음(팔은 응답함)
+                    sample['late'] = True
+                    row['late_reads'] = row.get('late_reads', 0) + 1
+                    row.setdefault('late_samples', []).append(sample)
                 row['last_angles_deg'] = list(a)
                 if attempt > 1:
                     row['recovered_reads'] = row.get('recovered_reads', 0) + 1

@@ -29,6 +29,7 @@ POSE_11 = [31.37, 8.78, -91.14, -3.25, 37.96, 5.88]  # 원래 POSE_17. [수정 2
 POSE_12 = [28.74, 8.7, -68.37, -5.09, 24.08, 24.96]  # 원래 POSE_18
 POSE_13 = [41.22, 10.37, -85.78, -3.33, 30.84, 34.8]  # 원래 POSE_64. [수정 2026-12-19] 쓸기 끝(주걱 든 채, 사용자 손 맞춤). 원래 [28.56, 0.43, -85.34, -4.57, 42.97, 30.67]
 POSE_14 = [131.83, 45.7, -55.45, -56.33, -12.91, 51.15]  # 원래 POSE_44
+# [수정 2026-12-21] POSE_15 는 place_turner 에서 더 쓰지 않음(꽂는 높이 34.5 mm 의 출처로만 남김: calib turner.place.release_mm)
 POSE_15 = [140.62, 38.49, -101.86, -14.58, -10.63, 52.73]  # 원래 POSE_66. [수정 2026-12-19] 주걱 꽂으러 내려가는 자세(사용자 실물 맞춤: POSE_7->POSE_8 의 30% 지점에서 카메라 5 도 낮춤·화면 아래 약 0.8 cm, 잡기 자리보다 약 3.4 cm 위). 원래 [131.92, 22.85, -69.25, -35.41, -5.0, 48.86]
 POSE_16 = [91.14, 9.84, -40.6, -41.83, 2.98, 9.66]  # 원래 POSE_51
 POSE_17 = [0.35, -0.52, 0.87, 0.61, -0.7, 0.52]  # 원래 POSE_31 (cell_return 초기자세). [수정 2026-12-19] 옛 POSE_17(원래 29, 중간 경유)은 사용자 결정으로 뺌
@@ -128,10 +129,12 @@ def serve_rice(robot):
 # ros2 action send_goal /cook_arm_a/arm_job frybot_interfaces/action/ArmJob "{arm_id: cook_arm_a, job: MOTION_PLACE_TURNER}" --feedback
 def place_turner(robot):
     """뒤집개 놓기 · 원본 32~35번"""
+    robot.check_turner_grasp()  # [추가 2026-12-21] 이 주걱을 잡은 기록 확인(없으면 움직이지 않고 멈춤)
     robot.moveJ(POSE_14)  # 32
-    robot.moveJ(POSE_8)  # 33
-    robot.moveJ(POSE_15)  # 34
-    robot.gripper_open()  # 35 뒤집개 해제
+    # [수정 2026-12-21] 사용자: 꽂으러 갈 때 거치대 위까지는 오지만 일직선으로 못 내려가 앞으로 튀어나옴.
+    # 33·34(POSE_8 -> POSE_15 관절 보간)를 '이 주걱을 잡은 손끝 자세'의 수직선 위로 바꿈(aa85_basket.insert_turner,
+    # 높이·속도는 calib.json turner.place). 원래: moveJ(POSE_8) -> moveJ(POSE_15) -> gripper_open()
+    robot.insert_turner()  # 33 홈 바로 위 -> 34 수직 직선으로 내려감 -> 35 열어서 떨어뜨림 -> 위로 빠짐
 
 
 # ros2 action send_goal /cook_arm_a/arm_job frybot_interfaces/action/ArmJob "{arm_id: cook_arm_a, job: MOTION_MOVE_FOOD_PLATE}" --feedback
@@ -227,9 +230,8 @@ JOBS = {
     'open_start': open_start,
     'home': home,
     'serve_rice': serve_rice,
-    'place_turner': place_turner,
     'cell_return': cell_return,
-}
+}   # [수정 2026-12-21] place_turner 는 TRACKS 로(잡은 자리 기준 꽂기)
 
 
 # [수정 2026-12-18] 실행(joint_motion.tracks_for): 구동부가 MOTION_<이름> 으로 받아 (runner, canceled,
@@ -259,6 +261,12 @@ def _pick_turner_track(runner, canceled, feedback, speed=None):
     return aa85_basket.run(runner, canceled, feedback, speed, pick_turner, name='pick_turner')
 
 
+# [추가 2026-12-21] 주걱 놓기: 잡을 때 저장한 손끝 자세 기준으로 수직 꽂기(Basket.insert_turner)
+def _place_turner_track(runner, canceled, feedback, speed=None):
+    from frybot_arm.arms.aa85 import aa85_basket
+    return aa85_basket.run(runner, canceled, feedback, speed, place_turner, name='place_turner')
+
+
 # [추가 2026-12-21] 튀김 접시 인계(카메라 접시 잡기를 쓰므로 Basket 실행기)
 def _fried_plate_handoff_track(runner, canceled, feedback, speed=None):
     from frybot_arm.arms.aa85 import aa85_basket
@@ -268,7 +276,8 @@ def _fried_plate_handoff_track(runner, canceled, feedback, speed=None):
 # [수정 2026-12-19] move_food_plate: 직선 이동(FRY_16·FRY_18 line=True)을 쓰므로 aa85_live 로
 TRACKS = {'pick_plate': _pick_plate_track, 'pick_turner': _pick_turner_track, 'place_plate': _live(place_plate),
           'move_food_plate': _live(move_food_plate), 'cook_fried_chicken': _cook_fried_chicken_track,
-          'fried_plate_handoff': _fried_plate_handoff_track}   # [추가 2026-12-21]
+          'fried_plate_handoff': _fried_plate_handoff_track,   # [추가 2026-12-21]
+          'place_turner': _place_turner_track}   # [추가 2026-12-21]
 
 
 def wok_stir(times, angles, elapsed, offset=0.):

@@ -26,6 +26,7 @@
 그리퍼: 구동부 grip_step 은 실물 닫기를 늘 GRIPPER_UNCONFIRMED 로 돌려줌(빈 닫힘과 파지를 구분할
 근거 없음). 바구니 잡기에서는 닫힌 값을 읽어 GRIP_HELD 범위면 잡은 것으로 보고 계속함
 (2026-12-18: 빈 닫힘 10, 손잡이 13·14). 범위 밖이면 BASKET_NOT_HELD 로 멈춤.
+  [수정 2026-12-22] 지금은 이 판단을 뺌(GRIP_CHECK = False). 값은 기록만 함.
 기록: FRYBOT_AA85_STATE(기본 ~/.local/state/frybot/aa85)의 basket.jsonl, last/ 사진.
 
 [추가 2026-12-18] 같은 실행기(Basket)에 PC 에서 실물 확인한 두 단계를 더함(판단은 aa85_vision):
@@ -40,6 +41,11 @@
      [12-18] 사용자 순서(12-15): 관측에서 본 접시는 숫자 순서대로 다 쓰고(STATE/plate_queue.json, 그동안 관측 사진
      안 찍음), 다 쓰면 다시 관측. MOTION_PICK_PLATE 도 이것(aa85_motions.pick_plate).
 카메라: 사진을 못 받으면(송신기 재시작·USB 끊김) 받을 때까지 계속 다시 시도(사용자 12-18, 취소로만 멈춤).
+
+[추가 2026-12-21] 주걱 놓기(MOTION_PLACE_TURNER, aa85_motions.place_turner):
+  6. 주걱 잡기(see_turner 뒤 닫기)에서 잡은 손끝 자세를 STATE/turner_grasp.json 에 남기고(잡기 시작 때 옛 기록은
+     지움), 놓기는 check_turner_grasp(움직이기 전 기록·IK 확인) -> POSE_14 -> insert_turner: 그 자세의 수직 위
+     above_mm -> 수직 직선으로 release_mm -> 열기 -> 수직으로 빠짐. 값은 calib turner.place. 놓으면 기록 지움.
 """
 import json
 import time
@@ -60,8 +66,21 @@ ARM = ArmModel(str(HERE.parents[1] / 'kinematics' / 'flange_chain.urdf'))  # [�
 J4_MAX = 143.0          # 구동부 관절 한계(145)보다 2 도 안쪽
 # [수정 2026-12-21] 관측 자세 읽은 값이 지령과 이 각도(도) 안이면 이동량을 지령값으로 계산
 OBS_CMD_TOL = 2.0
+# [수정 2026-12-21] 볶음밥 C0001(12:11, 도메인 74) PLATE_OFF_AT_12: 카메라 송신기가 V4L2 읽기
+# 오류로 재시작(12:11:11~17)한 직후 첫 사진이 과노출 -> 테두리를 엉뚱하게 잡아 e=(288,399) mm·
+# s≈0 수준. 정상 사진과 평균하니 e=(144,200), s=0.491 로 멈춤(접시는 제자리, 둘째 사진 정상).
+# 실제 12 mm 위·잡기 높이의 배율은 0.89~1.0(10:49 C0005 등) -> 이 범위 밖 사진 한 장은 버리고 다시 찍음
+PLATE_SCALE_OK = (0.7, 1.3)
+SNAP_WARMUP = 2   # 카메라 송신기에 다시 붙은 뒤 버릴 사진 수(자동 노출 안정 전)
 MAX_SHIFT_MM = 40.0     # 바구니 이동량이 이보다 크면 멈춤(튀김기 칸 밖이거나 다른 것을 봄)
 POS_TOL_MM, ROT_TOL_DEG = 3.0, 4.0   # PC 실험: 옆 19 mm 에서 잡기 전 2.4 도, 21 2.1 도
+# [추가 2026-12-21] 주걱 꽂기(insert_turner): 잡은 자리 기록 파일, 꽂는 자세 IK 허용 오차(직선 이동과 같음)
+TURNER_GRASP = 'turner_grasp.json'
+INSERT_TOL_MM, INSERT_TOL_DEG = 1.0, 1.0
+# [수정 2026-12-22] 사용자 지시: 닫힌 값으로 잡았는지 판단하는 것은 나중에 넣기로 하고 뺌(볶음밥 C0001
+# 11:47 주걱을 물었는데 값 16 이 범위 6~11 밖이라 멈춤). 바구니·주걱·접시 모두 값은 기록만 함.
+# 접시의 사진 확인(가운데·미끄럼)은 그대로. True 로 바꾸면 예전 범위 판단이 돌아옴.
+GRIP_CHECK = False
 GRIP_HELD = (12, 40)    # 닫은 뒤 읽은 값이 이 범위면 손잡이를 쥔 것으로 봄
 # [수정 2026-12-21] 10:26 에 하한을 11 로 낮췄다가 되돌림: C0004 에서 10(빈 닫힘)이 나와 판정이 아니라
 # 잡는 위치(see_basket 앞뒤 이동량)가 문제였음. 판정은 12-18 실물 값(빈 10, 손잡이 13·14) 그대로
@@ -247,6 +266,8 @@ class Basket(Live):
         self.lift = [list(map(float, q)) for q in lift]   # aa85_motions.FROM_GRASP
         self.grasp_T = None     # 실제 잡은 자리(TCP 목표). 닫은 뒤 FROM_GRASP 자세의 기준
         self.last_T = None
+        self.seen = None        # [추가 2026-12-21] 마지막으로 본 태그('basket'·'turner'). 주걱 잡은 자리 저장에 씀
+        self.turner_plan = None  # [추가 2026-12-21] 꽂기 계획 (잡은 자리 T, 여는 자세, 홈 위 자세)
         (STATE / 'last').mkdir(exist_ok=True)
 
     def _solved(self, name, q, pe, re):
@@ -280,11 +301,14 @@ class Basket(Live):
         self.grasp_T = None
 
     def gripper_close(self, held=None):
-        """닫기. 바구니를 잡는 닫기(see_basket 뒤)는 GRIP_HELD 범위여야 계속(아니면 NOT_HELD)."""
+        """닫기. GRIP_CHECK 이면 태그를 보고 잡는 닫기는 정한 범위여야 계속(아니면 NOT_HELD), 아니면 값만 기록."""
         basket = self.shift is not None
         g = super().gripper_close(self.held if basket and held is None else held)
         if basket:
             self.grasp_T = self.last_T
+            # [추가 2026-12-21] 주걱: 잡은 자리 = 거치대 홈 안의 주걱 자리. 다음 MOTION_PLACE_TURNER 가 씀
+            if self.seen == 'turner':
+                self._save_turner_grasp(g)
         self.shift = None
         return g
 
@@ -303,6 +327,8 @@ class Basket(Live):
         """[2026-12-18] POSE_5 에서 주걱 받침의 태그 23 으로 받침 이동량을 잼. 이 뒤 닫기 전까지 moveJ 는 그만큼 옮겨서 감."""
         tu = self.cal['turner']
         held = tuple(tu['held']) if tu.get('held') else None
+        # [추가 2026-12-21] 새로 잡기 시작: 이전 주걱 잡은 기록은 지움(잡기 실패 시 옛 기록으로 놓지 않게)
+        (STATE / TURNER_GRASP).unlink(missing_ok=True)
         self._see_tag('turner', 'TURNER', int(tu['tag_id']), tu, held, tries)
 
     def _see_tag(self, name, code, tag_id, ref, held, tries, q_cmd=None):
@@ -330,7 +356,151 @@ class Basket(Live):
         if float(np.linalg.norm(d)) > MAX_SHIFT_MM:
             raise Stop(f'{code}_OUT_OF_RANGE {d[0]:.0f},{d[1]:.0f} mm')
         self.shift = d
-        self.held = held
+        self.held = held if GRIP_CHECK else None
+        self.seen = name
+
+    # ---- 주걱 꽂기 [신규 2026-12-21] ----
+    def _save_turner_grasp(self, g):
+        """주걱을 잡은 손끝 자세(목표값)와 관절값을 STATE/turner_grasp.json 에 남김(놓기의 기준).
+
+        Args:
+            g: 닫은 뒤 읽은 그리퍼 값(기록용).
+        """
+        rec = dict(T=np.round(self.grasp_T, 4).tolist(), q=[round(float(v), 3) for v in self.last],
+                   shift=[round(float(v), 2) for v in self.shift], gripper=g, wall=time.time(), run=self.run_id)
+        f = STATE / TURNER_GRASP
+        tmp = f.with_suffix('.tmp')
+        tmp.write_text(json.dumps(rec, indent=1), encoding='utf-8')
+        tmp.replace(f)          # 쓰다 끊겨도 반쯤 쓴 파일이 남지 않게(점검 6)
+        self.log(step='turner_grasp_saved', q=rec['q'], shift=rec['shift'])
+
+    def _turner_grasp(self, pc):
+        """저장된 주걱 잡은 자리.
+
+        Args:
+            pc: calib turner.place.
+
+        Returns:
+            (T 4x4 손끝 자세 mm, 잡은 관절값).
+
+        Raises:
+            Stop: TURNER_PLACE_NO_REF(기록 없음·max_age_s 초과).
+        """
+        f = STATE / TURNER_GRASP
+        if not f.exists():
+            raise Stop('TURNER_PLACE_NO_REF: 주걱을 잡은 기록 없음(MOTION_PICK_TURNER 먼저)')
+        rec = json.loads(f.read_text(encoding='utf-8'))
+        age = time.time() - float(rec['wall'])
+        if not 0 <= age <= float(pc['max_age_s']):
+            raise Stop(f'TURNER_PLACE_NO_REF: 잡은 기록이 {age:.0f} s 전(허용 {pc["max_age_s"]} s)')
+        return np.array(rec['T'], float), [float(v) for v in rec['q']]
+
+    def check_turner_grasp(self):
+        """놓기 전, 움직이기 전에: 잡은 기록 확인 + 꽂는 두 자세(홈 위·여는 높이)를 미리 풂.
+
+        기록이 없거나 오래됐거나 IK 가 안 풀리면 여기서(POSE_14 로 가기 전에) 멈춤(점검 5).
+
+        Raises:
+            Stop: TURNER_PLACE_NO_REF, TURNER_IK.
+        """
+        pc = self.cal['turner']['place']
+        T, q_grasp = self._turner_grasp(pc)
+        q_rel = self._pose_up(T, pc['release_mm'], q_grasp, 'turner_release')
+        q_up = self._pose_up(T, pc['above_mm'], q_rel, 'turner_above')
+        for q in (q_rel, q_up):
+            try:
+                joint_motion.check_angles(q)
+            except ValueError as e:
+                raise Stop(f'TURNER_IK {e}') from None
+        self.turner_plan = (T, q_rel, q_up)
+
+    def _pose_up(self, T, up, seed, name):
+        """T 의 손끝을 수직(밑동 +z) 위로 up mm 옮긴 자리(방향은 T 그대로)의 관절값.
+
+        Returns:
+            관절값(도, 소수 둘째 자리).
+
+        Raises:
+            Stop: TURNER_IK(1 mm·1 도 안으로 못 풂).
+        """
+        pos = T[:3, 3] + [0.0, 0.0, float(up)]
+        q = _ik(pos, T[:3, :3], seed, self.tool, 60.0)
+        q = _ik(pos, T[:3, :3], q, self.tool, 60.0)
+        pe, re = _err(q, pos, T[:3, :3], self.tool)
+        self.log(step='solve', name=name, q=q, pos_err=round(pe, 2), rot_err=round(re, 2))
+        if pe > INSERT_TOL_MM or re > INSERT_TOL_DEG:
+            raise Stop(f'TURNER_IK {name} {pe:.1f}mm {re:.1f}deg')
+        return [round(float(v), 2) for v in q]
+
+    def _short_of(self, q_rel, target_z):
+        """내려간 뒤 실제 자세가 여는 자세에 못 미친 정도.
+
+        Returns:
+            (목표보다 위인 높이 mm, 관절 최대 차이 도).
+        """
+        cur = self._read()
+        z = float(tcp(cur, self.tool)[2, 3])
+        return z - target_z, float(np.max(np.abs(np.asarray(cur) - np.asarray(q_rel))))
+
+    def insert_turner(self):
+        """주걱 꽂기: 잡을 때의 손끝 자세 바로 위(above_mm) -> 수직 직선으로 release_mm 까지 -> 열어 떨어뜨림 -> 수직으로 빠짐.
+
+        사용자 2026-12-21: 뽑기(POSE_7 -> POSE_8)는 잘 됨. 꽂기(POSE_8 -> POSE_15 관절 보간, 연 뒤 떨어뜨림)는
+        거치대 위까지는 오지만 일직선으로 못 내려가 앞으로 튀어나옴. 교시값 계산: POSE_15 는 잡기 자세 POSE_7 의
+        수직선에서 11.8 mm·6.1 도 벗어나 있고(POSE_8 도 10.8 mm), 홈 폭은 10.0 mm(거치대 3D 파일).
+        그래서 기준을 교시 자세가 아니라 그 주걱을 실제로 잡은 손끝 자세(태그 23 으로 옮긴 POSE_7)로 함.
+        홈은 수직 벽이라, 잡을 때 홈 안에 있던 주걱을 방향 그대로 수직으로만 옮기면 날은 홈 단면 안에 있음.
+        영상 분석(turner_tilt.md, R1500): 그리퍼와 주걱의 상대각은 거치대 위·열기 직전 모두 약 0 도,
+        기울어짐은 내려가는 중 손목 회전(9 -> 18 도) 때문 -> 각도 보정 없이 잡을 때 방향 유지.
+        쥔 채 주걱이 돌아갔으면(뽑기·쓸기 중 등) 이 계산으로는 못 맞춤(확인 못 함).
+
+        못 내려감 판정(그리퍼를 열지 않음): 구동부 도착은 관절 3 도 안이면 OK 라서(손끝 높이로 최대 약 27 mm)
+        내려간 뒤 다시 읽어 손끝이 목표보다 blocked_mm 넘게 위이거나 관절이 arrive_deg 넘게 다르면 걸린 것으로 봄.
+        걸림(높이 부족·ARM_TIMEOUT, 오류 코드 없음)이면 위로 빠진 뒤 TURNER_INSERT_BLOCKED. 오류 코드·연결 끊김 등
+        다른 이유면 그 자리에서 멈춤(다른 동작과 같음). 걸려도 주걱이 그리퍼 안에서 밀려 올라가면 관절값으로는 못 알아챔.
+
+        Raises:
+            Stop: TURNER_PLACE_NO_REF, TURNER_IK, TURNER_INSERT_BLOCKED, CANCELED, 이동 실패 이유.
+        """
+        self.flush()
+        self._check()
+        if getattr(self, 'turner_plan', None) is None:
+            self.check_turner_grasp()
+        T, q_rel, q_up = self.turner_plan
+        pc = self.cal['turner']['place']
+        self._go([q_up], float(pc['approach_speed']), 'turner_above')   # 33 홈 바로 위(날 끝이 거치대 위)
+        target_z = T[2, 3] + float(pc['release_mm'])
+        try:
+            self._line(q_rel, float(pc['down_speed']), 'turner_down')     # 34 수직으로 내려감
+        except Stop as e:
+            why = str(e)
+            # 걸려서 못 닿은 것(오류 코드 없는 ARM_TIMEOUT)만 위로 빼고, 나머지(취소·오류 코드·끊김)는 그대로 멈춤
+            if not why.startswith('ARM_TIMEOUT') or 'error=' in why:
+                raise
+            self.log(step='turner_down', why=why)
+            self._back_up(q_up, why)
+        short, dq = self._short_of(q_rel, target_z)
+        self.log(step='turner_down', target_z=round(target_z, 1), short=round(short, 1), dq=round(dq, 2))
+        if short > float(pc['blocked_mm']) or dq > float(pc['arrive_deg']):
+            self._back_up(q_up, f'{short:.1f}mm 위·관절 {dq:.1f}도 차이에서 멈춤')
+        self.gripper_open()                                               # 35 열어서 떨어뜨림
+        (STATE / TURNER_GRASP).unlink(missing_ok=True)                    # 놓았으면 기준 지움(빠지기가 실패해도)
+        self.turner_plan = None
+        self._line(q_up, float(pc['up_speed']), 'turner_up')              # 열린 그리퍼를 손잡이 축으로 빼기
+
+    def _back_up(self, q_up, why):
+        """그리퍼를 열지 않고 홈 위로 직선 복귀한 뒤 TURNER_INSERT_BLOCKED. 복귀 중 취소는 CANCELED 그대로.
+
+        Raises:
+            Stop: 항상.
+        """
+        try:
+            self._line(q_up, float(self.cal['turner']['place']['up_speed']), 'turner_back')
+        except Stop as e:
+            if str(e).startswith('CANCELED'):
+                raise
+            why += f'; 위로 빠지기 실패 {e}'
+        raise Stop(f'TURNER_INSERT_BLOCKED {why}')
 
     # ---- 카메라 ----
     def _snap(self, name=None):
@@ -341,6 +511,12 @@ class Basket(Live):
             self._check()
             try:
                 img = arm_vision.snap(host, port)
+                # [수정 2026-12-21] 송신기가 막 다시 켜졌으면(재시도 뒤 첫 연결) 자동 노출이 안정되기
+                # 전 사진이라 SNAP_WARMUP 장 버리고 그 다음 사진을 씀
+                if k:
+                    for _ in range(SNAP_WARMUP):
+                        img = arm_vision.snap(host, port)
+                    self.log(step='camera_warmup', dropped=SNAP_WARMUP)
                 break
             except Exception as e:   # noqa: BLE001  송신기 재시작·USB 끊김
                 k += 1
@@ -349,6 +525,7 @@ class Basket(Live):
                     self.fb(f'{self.n}:camera_retry', 0.0)
                 if self.r._pause(min(3.0, 0.5 + 0.5 * k), self.canceled):
                     raise Stop('CANCELED') from None
+        img = arm_vision.level(img, self.cal)   # [수정 2026-12-22] 다시 고정한 카메라 방향 보정
         if name:
             arm_vision.imwrite(STATE / 'last' / f'{name}.png', img)
         return img
@@ -410,6 +587,11 @@ class Basket(Live):
         vs = []
         for i in range(n + 2):
             v = aa85_vision.plate_look(self._snap(f'plate_{name}_{i}'), self.cal, abs_top)
+            # [수정 2026-12-21] 배율이 PLATE_SCALE_OK 밖이면 그 사진은 버림(과노출 등으로 잘못 찾음)
+            if v and not PLATE_SCALE_OK[0] <= v['s'] <= PLATE_SCALE_OK[1]:
+                self.log(step='plate_look_reject', name=f'{name}_{i}', scale=round(float(v['s']), 3),
+                         err_mm=[round(float(x), 1) for x in v['e']])
+                v = None
             if v:
                 vs.append(v)
             if len(vs) == n:
@@ -443,7 +625,7 @@ class Basket(Live):
             st = joint_motion.gripper_state(self.r, self.canceled)
             g = st.get('value') if st.get('valid') else None
         self.log(step='plate_close', grip=g)
-        return g is not None and pc['held'][0] <= g <= pc['held'][1]
+        return not GRIP_CHECK or (g is not None and pc['held'][0] <= g <= pc['held'][1])
 
     def pick_plate_camera(self, home=None, wait_s=180.0):
         """접시 관측 -> 접시 있는 홈 -> 손목 카메라로 맞추며 내려가 닫기 -> 30 mm 들기(모듈 설명 5).
@@ -560,7 +742,8 @@ class Basket(Live):
         g = st.get('value') if st.get('valid') else None
         slip = None if rc is None or rh is None else float(np.linalg.norm(rh[0] - rc[0]))
         self.log(step='plate_held', slot=slot, slip_mm=slip, grip=g)
-        if slip is None or slip > pc['max_slip_mm'] or g is None or not pc['held'][0] <= g <= pc['held'][1]:
+        value_bad = GRIP_CHECK and (g is None or not pc['held'][0] <= g <= pc['held'][1])
+        if slip is None or slip > pc['max_slip_mm'] or value_bad:
             self._go([qg], 1.0, 'putback')
             self.gripper_open()
             self._plate_stop('HOLD_BAD', qg)
@@ -573,7 +756,7 @@ class Basket(Live):
 
 
 def run(runner, canceled, feedback, speed, steps, lift=(), name='cook_fried_chicken') -> str:
-    """MOTION_COOK_FRIED_CHICKEN·MOTION_PICK_PLATE·MOTION_PICK_TURNER 실행 틀(aa85_live.run + Basket)."""
+    """MOTION_COOK_FRIED_CHICKEN·MOTION_PICK_PLATE·MOTION_PICK_TURNER·MOTION_PLACE_TURNER(2026-12-21) 실행 틀(aa85_live.run + Basket)."""
     if not arm_vision.available():
         return 'AA85_VISION_UNAVAILABLE: OpenCV(cv2) 없음'
     return live_run(runner, canceled, feedback, speed, steps, name=name,

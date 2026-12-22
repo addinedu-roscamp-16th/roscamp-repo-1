@@ -19,34 +19,50 @@ CONFIG = Path(__file__).resolve().parents[1] / 'config'
 A, B, F = 'cook_arm_a', 'cook_arm_b', 'jetcobot_aa1f'
 WAIT = 0.2       # 시험용 대기(설정은 2.0)
 MOVE = 0.03      # 가짜 팔 한 동작 시간
+AFTER = 0.15     # 시험용 '출발 뒤' 시간(설정은 1.0)
+TOSS, TURNER = 'MOTION_WOK_TOSS_SOLO_TWICE', 'MOTION_PICK_TURNER'
 
 
 def rice(wait=WAIT):
     m = tool_motion.load_config(str(CONFIG / 'cell_motions.yaml'))['COOK_FRIED_RICE']
-    phases = [(name, {arm: [('wait', wait) if i[0] == 'wait' else i for i in lane]
-                      for arm, lane in lanes.items()}) for name, lanes in m['phases']]
+    # [수정 2026-12-22] repeat 의 쉬는 시간도 줄임. after 는 AFTER 로
+    def short(i):
+        return {'wait': ('wait', wait), 'after': i[:2] + (AFTER,),
+                'repeat': i[:3] + (wait, i[-1])}.get(i[0], i)
+    phases = [(name, {arm: [short(i) for i in lane] for arm, lane in lanes.items()})
+              for name, lanes in m['phases']]
     return dict(m, phases=phases)
 
 
 class Arms:
     """가짜 하위 작업 전송: 동작마다 MOVE 초(멈출 사유가 생기면 그 사유로 끝)."""
 
-    def __init__(self, results=None, delays=None, ready=None):
+    def __init__(self, results=None, delays=None, ready=None, checks=None, silent=()):
         self.results = results or {}     # (팔, 동작, 몇 번째) 또는 (팔, 동작) → reason
         self.delays = delays or {}       # 동작 → 초
         self.ready = ready or {}         # 팔 → READY 응답
+        self.checks = checks or {}       # 동작 → 움직이기 전 검사 시간(초)
+        self.silent = silent             # 피드백을 보내지 않는 동작
         self.log, self.lock, self.count = [], threading.Lock(), {}
 
-    def __call__(self, gh, requests, timeout=None, pulse=None, stop=None):
+    def __call__(self, gh, requests, timeout=None, pulse=None, stop=None, on_fail=None):
         if all(g.job == joint_motion.READY_JOB for g, _ in requests.values()):
             self._rec('ready', sorted(requests))
             return '', {arm: SimpleNamespace(reason=self.ready.get(arm, joint_motion.READY_OK))
                         for arm in requests}
         assert len(requests) == 1        # 이름 동작은 팔 하나씩 보냄
-        (arm, (goal, _fb)), = requests.items()
+        (arm, (goal, fb)), = requests.items()
         with self.lock:
             n = self.count[(arm, goal.job)] = self.count.get((arm, goal.job), 0) + 1
         self._rec('start', arm, goal.job, goal)
+        def say(label, progress=0.):
+            if goal.job not in self.silent:
+                fb(SimpleNamespace(feedback=SimpleNamespace(phase=f'{goal.job}:{label}', progress=progress)))
+        say('check')
+        say('1:moveJ')                   # 실물도 첫 명령을 보내기 전에 진행률 0 으로 한 번 냄
+        time.sleep(self.checks.get(goal.job, 0.))
+        self._rec('move', arm, goal.job)
+        say('1:moveJ', .01)
         end = time.monotonic() + self.delays.get(goal.job, MOVE)
         while time.monotonic() < end:
             why = stop()
@@ -99,10 +115,9 @@ def master(arms, motion=None, params=''):
 
 
 def test_config_is_confirmed_order():
-    """설정이 사용자 확정 순서와 같다(세 팔, 웍질 3묶음 사이 2초 두 번)."""
+    """설정이 사용자 확정 순서와 같다. [수정 2026-12-22] 웍질 되풀이, 웍 복귀는 주걱 꽂기 1초 뒤."""
     m = tool_motion.load_config(str(CONFIG / 'cell_motions.yaml'))['COOK_FRIED_RICE']
     assert m['mode'] == tool_motion.PLAY_NAMED and m['speed'] is None and not m['steps']
-    toss = ('motion', 'MOTION_WOK_TOSS_SOLO_TWICE', 10.4)
     got = [(name, {arm: [i[:2] if i[0] == 'motion' else i for i in lane]
                    for arm, lane in lanes.items()}) for name, lanes in m['phases']]
     assert got == [
@@ -111,18 +126,18 @@ def test_config_is_confirmed_order():
         ('plate_toss', {
             A: [('motion', 'MOTION_PICK_PLATE'), ('motion', 'MOTION_PLACE_PLATE'),
                 ('motion', 'MOTION_PICK_TURNER')],
-            B: [toss[:2], ('wait', 2.0), toss[:2], ('wait', 2.0), toss[:2]]}),
+            B: [('repeat', TOSS, TURNER, 2.0, 10.4)]}),
         ('pour', {B: [('motion', 'MOTION_WOK_TO_PLATE')]}),
         ('serve', {A: [('motion', 'MOTION_SERVE_RICE')]}),
-        ('tools', {A: [('motion', 'MOTION_PLACE_TURNER')], B: [('motion', 'MOTION_WOK_RETURN')]}),
+        ('tools', {A: [('motion', 'MOTION_PLACE_TURNER')],
+                   B: [('after', 'MOTION_PLACE_TURNER', 1.0), ('motion', 'MOTION_WOK_RETURN')]}),
         ('push', {A: [('motion', 'MOTION_MOVE_FOOD_PLATE')]}),
         ('handoff', {A: [('motion', 'MOTION_CELL_RETURN')]})]
-    assert dict(m['phases'][1][1])[B][0] == toss
     assert tool_motion.named_arms(m) == [A, B]
 
 
 def test_full_order_runs_in_confirmed_order():
-    arms = Arms()
+    arms = Arms(delays={TURNER: .45, 'MOTION_PLACE_TURNER': .4})
     m, gh, done = master(arms, params='{"speed": 30, "cook_task_id": "C7", "menu": "FRIED_RICE", '
                                       '"play": "steps", "keyframes": []}')
     result = m._execute_cell(gh)
@@ -131,26 +146,28 @@ def test_full_order_runs_in_confirmed_order():
     assert arms.log[0][1:] == ('ready', [A, B])
     assert sorted(arms.jobs()) == sorted(
         ['MOTION_WOK_STANDBY', 'MOTION_PICK_PLATE', 'MOTION_PLACE_PLATE', 'MOTION_PICK_TURNER']
-        + ['MOTION_WOK_TOSS_SOLO_TWICE'] * 3
+        + [TOSS] * arms.jobs().count(TOSS)
         + ['MOTION_WOK_TO_PLATE', 'MOTION_SERVE_RICE', 'MOTION_PLACE_TURNER', 'MOTION_WOK_RETURN',
            'MOTION_MOVE_FOOD_PLATE', 'MOTION_CELL_RETURN'])
     # 웍 대기 자세가 끝난 뒤 1구간
     assert arms.first('start', 'MOTION_PICK_PLATE') > arms.first('end', 'MOTION_WOK_STANDBY')
     assert arms.first('start', 'MOTION_WOK_TOSS_SOLO_TWICE') > arms.first('end', 'MOTION_WOK_STANDBY')
-    # 웍질 사이 대기는 앞 웍질이 끝난 뒤부터, 두 번만
-    for n in (1, 2):
+    # 웍질 사이 대기는 앞 웍질이 끝난 뒤부터
+    tosses = arms.jobs().count(TOSS)
+    assert tosses >= 2
+    for n in range(1, tosses):
         gap = (arms.first('start', 'MOTION_WOK_TOSS_SOLO_TWICE', n + 1)
                - arms.first('end', 'MOTION_WOK_TOSS_SOLO_TWICE', n))
         assert WAIT <= gap < WAIT + .15
-    # 붓기는 주걱 준비(PICK_TURNER) 끝과 세 번째 웍질 끝을 모두 기다림
+    # 붓기는 주걱 준비(PICK_TURNER) 끝과 마지막 웍질 끝을 모두 기다림
     pour = arms.first('start', 'MOTION_WOK_TO_PLATE')
     assert pour > arms.first('end', 'MOTION_PICK_TURNER')
-    assert pour > arms.first('end', 'MOTION_WOK_TOSS_SOLO_TWICE', 3)
+    assert pour > arms.first('end', TOSS, tosses)
     assert arms.first('start', 'MOTION_SERVE_RICE') > arms.first('end', 'MOTION_WOK_TO_PLATE')
-    # 주걱 놓기와 웍 복귀는 같이 출발(상대가 끝나기 전에)
-    for x, y in [('MOTION_PLACE_TURNER', 'MOTION_WOK_RETURN')]:
-        assert arms.first('start', x) < arms.first('end', y)
-        assert arms.first('start', y) < arms.first('end', x)
+    # [수정 2026-12-22] 웍 복귀는 주걱 꽂기가 움직이기 시작하고 AFTER 초 뒤(꽂기가 끝나기 전)
+    gap = arms.first('start', 'MOTION_WOK_RETURN') - arms.first('move', 'MOTION_PLACE_TURNER')
+    assert AFTER <= gap < AFTER + .1
+    assert arms.first('start', 'MOTION_WOK_RETURN') < arms.first('end', 'MOTION_PLACE_TURNER')
     assert arms.first('start', 'MOTION_MOVE_FOOD_PLATE') > max(
         arms.first('end', 'MOTION_PLACE_TURNER'), arms.first('end', 'MOTION_WOK_RETURN'))
     assert arms.first('start', 'MOTION_CELL_RETURN') > arms.first('end', 'MOTION_MOVE_FOOD_PLATE')
@@ -191,16 +208,85 @@ def test_failure_during_wait_skips_next_toss():
     assert arms.jobs().count('MOTION_WOK_TOSS_SOLO_TWICE') == 1
 
 
+def test_toss_repeats_until_turner_then_finishes_current():
+    """[신규 2026-12-22] 주걱 잡기가 길면 4묶음 넘게, 끝나면 하던 묶음을 마치고 붓기."""
+    arms = Arms(delays={TURNER: 1.0, TOSS: .15})
+    m, gh, _ = master(arms, rice(wait=.05))
+    assert m._execute_cell(gh).success
+    n, turner = arms.jobs().count(TOSS), arms.first('end', TURNER)
+    assert n >= 5 and not arms.events('stopped')
+    assert arms.first('start', TOSS, n) < turner + .03      # 끝난 뒤 새 묶음을 시작하지 않음
+    assert arms.first('start', 'MOTION_WOK_TO_PLATE') > max(turner, arms.first('end', TOSS, n))
+
+
+def test_toss_runs_once_even_if_turner_is_already_done():
+    arms = Arms(delays={TOSS: .4})
+    m, gh, _ = master(arms)
+    assert m._execute_cell(gh).success and arms.jobs().count(TOSS) == 1
+
+
+def test_wok_return_counts_from_real_departure():
+    """움직이기 전 검사(check) 시간은 세지 않음. 피드백이 없으면 주걱 꽂기가 끝난 뒤."""
+    place, back = 'MOTION_PLACE_TURNER', 'MOTION_WOK_RETURN'
+    arms = Arms(delays={place: .5}, checks={place: .3})
+    m, gh, _ = master(arms)
+    assert m._execute_cell(gh).success
+    assert AFTER <= arms.first('start', back) - arms.first('move', place) < AFTER + .1
+    arms = Arms(delays={place: .2}, silent=(place,))
+    m, gh, _ = master(arms)
+    assert m._execute_cell(gh).success
+    assert arms.first('start', back) > arms.first('end', place)
+
+
+@pytest.mark.parametrize('silent', [(), ('MOTION_PLACE_TURNER',)])
+def test_turner_place_failure_keeps_wok(silent):
+    """주걱 꽂기가 출발하지 못하거나 1초 안에 실패하면 웍 복귀를 보내지 않음."""
+    arms = Arms(results={(A, 'MOTION_PLACE_TURNER'): 'TURNER_PLACE_NO_REF'}, silent=silent)
+    m, gh, _ = master(arms)
+    assert m._execute_cell(gh).reason == 'TURNER_PLACE_NO_REF'
+    assert 'MOTION_WOK_RETURN' not in arms.jobs()
+
+
+def test_failure_is_shared_before_cancel_cleanup():
+    """[신규 2026-12-22] aa85 실패의 취소 정리(최대 2초) 동안 다음 웍질을 보내지 않음."""
+    class Slow(Arms):
+        def __call__(self, gh, requests, *a, on_fail=None, **k):
+            out = super().__call__(gh, requests, *a, on_fail=on_fail, **k)
+            if out[0] == 'ARM_TIMEOUT':
+                on_fail(out[0])
+                time.sleep(.6)
+            return out
+    arms = Slow(results={(A, 'MOTION_PICK_PLATE'): 'ARM_TIMEOUT'}, delays={'MOTION_PICK_PLATE': .1})
+    m, gh, _ = master(arms)
+    assert m._execute_cell(gh).reason == 'ARM_TIMEOUT' and arms.jobs().count(TOSS) == 1
+
+
+def test_linked_items_are_checked():
+    sec = {'MOTION_X': 1.0, 'MOTION_Y': 1.0}
+    after, rep = {'after': 'MOTION_Y', 'wait': 1.0}, {'repeat': 'MOTION_X', 'until': 'MOTION_Y', 'wait': 1.0}
+    for lanes, match in [
+            ({B: [after, 'MOTION_X']}, '한 번 있어야'), ({B: [rep]}, '한 번 있어야'),
+            ({A: ['MOTION_Y', 'MOTION_Y'], B: [rep]}, '한 번 있어야'),
+            ({A: ['MOTION_Y'], B: ['MOTION_Y', after, 'MOTION_X']}, '한 번 있어야'),
+            ({A: ['MOTION_Y'], B: [after]}, '동작으로 끝나야'),
+            ({A: ['MOTION_Y'], B: [dict(after, wait=0), 'MOTION_X']}, '형식'),
+            ({A: ['MOTION_Y'], B: [dict(rep, x=1)]}, '형식'),
+            ({A: ['MOTION_Y'], B: [dict(rep, until='MOTION_Z')]}, 'motion_sec'),
+            ({A: [{'after': 'MOTION_X', 'wait': 1.0}, 'MOTION_Y'], B: [after, 'MOTION_X']}, '서로')]:
+        with pytest.raises(ValueError, match=match):
+            tool_motion.load_named('J', {'phases': [dict(lanes, name='p')]}, sec)
+
+
 def test_wok_failure_blocks_pour():
-    """세 번째 웍질이 실패하면 붓기를 보내지 않음(주걱 준비는 끝까지 기다렸다가 취소)."""
-    arms = Arms(results={(B, 'MOTION_WOK_TOSS_SOLO_TWICE', 3): 'ENTRY_MISMATCH 4.2'})
+    """세 번째 웍질이 실패하면 붓기를 보내지 않음(주걱 준비는 취소)."""
+    arms = Arms(results={(B, 'MOTION_WOK_TOSS_SOLO_TWICE', 3): 'ENTRY_MISMATCH 4.2'}, delays={TURNER: 3.0})
     m, gh, _ = master(arms)
     assert m._execute_cell(gh).reason == 'ENTRY_MISMATCH 4.2'
     assert 'MOTION_WOK_TO_PLATE' not in arms.jobs()
 
 
 def test_cancel_during_wait():
-    arms = Arms()
+    arms = Arms(delays={TURNER: 3.0})
     m, gh, done = master(arms, rice(wait=5.0))
 
     def cancel_soon():

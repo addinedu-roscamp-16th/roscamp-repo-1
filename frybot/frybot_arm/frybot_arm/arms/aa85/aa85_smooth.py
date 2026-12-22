@@ -43,17 +43,26 @@ def single(a, b, scale=1.0):
     return times, angles
 
 
-def blend(pts, scale=1.0, radius=BLEND_DEG):
-    """경유점을 멈추지 않고 지나감(모서리 둥글게). 처음·끝은 정지. Returns (times, angles)."""
+def blend(pts, scale=1.0, radius=BLEND_DEG, speeds=None):
+    """경유점을 멈추지 않고 지나감(모서리 둥글게). 처음·끝은 정지. Returns (times, angles).
+
+    speeds: [추가 2026-12-22] 구간마다의 순항 속도(도/초, 점 개수 - 1 개). 없으면 전처럼 scale 만.
+        같은 점이 겹치면(0.05도 안) 그 구간의 속도도 뺌.
+    """
     vp, ap = _limits(scale)
     big, cpk = 0.078125, 1.875     # 모서리 편차 = |dv| tb big, 최대 가속도 = cpk |dv| / tb
     P = [np.asarray(p, float) for p in pts]
-    P = [p for i, p in enumerate(P) if i == 0 or np.abs(p - P[i - 1]).max() >= 0.05]
+    keep = [i for i, p in enumerate(P) if i == 0 or np.abs(p - P[i - 1]).max() >= 0.05]
+    if speeds is not None:
+        if len(speeds) != len(P) - 1 or min(speeds) <= 0:
+            raise ValueError(f'BAD_SPEEDS {speeds!r}')
+        speeds = [float(speeds[i - 1]) for i in keep[1:]]
+    P = [P[i] for i in keep]
     if len(P) < 3:
-        return single(P[0], P[-1], scale)
+        return single(P[0], P[-1], speeds[0] / VPEAK if speeds else scale)
     n = len(P) - 1
     D = [b - a for a, b in zip(P, P[1:])]
-    T = [max(TMIN, float(np.abs(d).max()) / vp) for d in D]
+    T = [max(TMIN, float(np.abs(d).max()) / v) for d, v in zip(D, speeds or [vp] * n)]
     for _ in range(60):
         V = [np.zeros(6)] + [d / t for d, t in zip(D, T)] + [np.zeros(6)]
         dv = [float(np.abs(V[k + 1] - V[k]).max()) for k in range(n + 1)]
