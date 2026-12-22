@@ -123,7 +123,9 @@ Ctrl-C stops both sides.
       true 면 관제의 조리(COOK) 접수를 켜고(task_manager cooking, 볶음밥은
       양팔 조리 셀 공정), 관제 PC 에 Master Controller 를 띄움([수정
       2026-12-11] 작업 지시 47 C-10: cook_cell 파라미터는 지움). 팔
-      구동부(cook_arm_driver)는 팔 Pi 에서 사용자가 기동. 등록부의 켜진
+      구동부(cook_arm_driver)와 손목 카메라도 SSH 로 켬([수정 2026-12-22]
+      전에는 팔 Pi 에서 사용자가 기동. 끄기 arm_drivers:=false). 이미 켜져
+      있으면 그대로 두고, 런치를 끝내면 여기서 켠 것만 끔. 등록부의 켜진
       조리 팔(role cooking) 주소를 관제 PC 의 탐색 상대에 더함. 접수·주문
       (매장 기능)은 켜지 않음(COOK 은 /fms/submit_task 로 직접 접수)
   voice:=false  [수정 2026-12-15] 작업 지시 59: 기본 true(이전 false, 사용자
@@ -148,7 +150,9 @@ from launch_ros.actions import Node
 # [수정 2026-11-18] T-30: registry_notice 추가. T-38: static_peers 추가
 # [수정 2026-11-20] T-47: serving_robots 추가
 # [수정 2026-12-01] 작업 지시 20: cooking_arm_hosts 추가
-from frybot_bringup.remote import (cooking_arm_hosts, fleet_rviz_config,
+# [수정 2026-12-22] cooking_arm_bringup 추가
+from frybot_bringup.remote import (cooking_arm_bringup, cooking_arm_hosts,
+                                   fleet_rviz_config,
                                    pick_robots, registered,
                                    registry_notice, remote_bringup,
                                    start_poses, static_peers)
@@ -300,7 +304,7 @@ def setup(context):
             nodes.append(LogInfo(msg='occupancy_camera:=true 는 store:=true '
                                      '일 때만 띄움(이번에는 안 띄움)'))
     # [수정 2026-12-01] 작업 지시 20: 조리 팔 Master Controller(양팔 셀).
-    # 팔 구동부·대역·모델은 띄우지 않음(실물 구동부는 팔 Pi 에서 사용자가)
+    # 대역·모델은 띄우지 않음
     if cooking:
         nodes += [
             Node(package='frybot_arm', executable='master_controller',
@@ -312,8 +316,13 @@ def setup(context):
                  parameters=[{'arm_ids': ['cook_arm_a', 'cook_arm_b'],
                               'fms_required': True}]),
             LogInfo(msg='cooking: Master Controller 를 띄움. '
-                        '조리 팔 구동부는 팔 Pi 에서 기동하세요. 탐색할 '
-                        f'조리 팔: {cook_hosts or "(등록부에 없음)"}')]
+                        f'탐색할 조리 팔: {cook_hosts or "(등록부에 없음)"}')]
+        # [수정 2026-12-22] 조리 팔 Pi 의 구동부도 AMR 처럼 관제가 켬(사용자 요청.
+        # 전에는 현장에서 직접). 팔은 조리 작업이 와야 움직임
+        if g('arm_drivers') == 'true' and g('remote') != 'false':
+            nodes += cooking_arm_bringup(g('robots_file'))
+        else:
+            nodes.append(LogInfo(msg='조리 팔 구동부는 팔 Pi 에서 기동하세요'))
     # [수정 2026-11-18] T-30: remote 인데 등록부가 없으면 안내 로그
     if g('remote') != 'false':
         nodes += registry_notice(g('robots_file'))
@@ -471,6 +480,8 @@ def generate_launch_description():
              '/dev/v4l/by-id/usb-LKZC_USB_Camera_200901010001-video-index0'),
             # [수정 2026-12-01] 작업 지시 20: 조리 팔 연결(기본 꺼짐)
             ('cooking', 'false'),
+            # [수정 2026-12-22] cooking(또는 store)일 때 조리 팔 Pi 의 구동부도 켬
+            ('arm_drivers', 'true'),
             # [수정 2026-12-01] 작업 지시 21: 매장 기능(기본 꺼짐), 로봇의
             # 손님 추적 요구(비우면 로봇 런치 기본값)
             ('store', 'false'), ('guest_track_required', ''),

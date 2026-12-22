@@ -98,7 +98,8 @@ def test_one_missing_sample(clock, where):
 
 
 @pytest.mark.parametrize('kind,want', [
-    ('lost', 'ARM_OFFLINE'), ('late', 'ARM_OFFLINE'), ('broken', 'STATE_UNCONFIRMED'),
+    # [수정 2026-12-21] 'late'(기한을 넘겼지만 맞는 각도)는 이제 받아들임 → test_late_after_write_is_ok
+    ('lost', 'ARM_OFFLINE'), ('broken', 'STATE_UNCONFIRMED'),
     ('throw', 'ARM_OFFLINE'), ('cancel', 'CANCELED'), ('fault', 'COLLISION_PROTECTION'),
     ('invalid', 'STATE_UNCONFIRMED'), ('limit', 'JOINT_LIMIT')])
 def test_loss_after_write_never_repeats(clock, kind, want):
@@ -137,7 +138,29 @@ def test_loss_after_write_never_repeats(clock, kind, want):
         assert [x['attempt'] for x in row['angle_failures']] == [1, 2]
 
 
+def test_late_after_write_is_ok(clock):
+    """[수정 2026-12-21] 이동 뒤 조회가 기한(ANGLE_READ_SEC)을 넘겼어도 맞는 각도면 받아들임(늦은 읽기 기록).
+
+    전에는 ARM_OFFLINE. aa85·aab4 실물: SDK 가 0.5 s 기다렸다 다시 보내 맞는 각도를 줌(read_latency_*.md).
+    """
+    runner, mc = arm()
+
+    def angles():
+        if not mc.send_angles.called:
+            return START[A]
+        clock.sleep(driver.ANGLE_READ_SEC + .01)
+        return [0.] * 6
+
+    mc.get_angles.side_effect = angles
+    assert recover(runner) == 'OK'
+    assert any(r.get('late_reads') for r in runner.trace)
+    mc.send_angles.assert_called_once()
+    mc.stop.assert_not_called()
+
+
 def test_recovery_budget_expires_during_retry(clock):
+    """[수정 2026-12-21] 첫 조회 무응답(0.26 s) 뒤 재조회가 기한을 넘겨 맞는 각도를 주면 늦은 읽기로 받음.
+    전에는 ARM_OFFLINE(조회 기한이 재조회까지 포함). 무응답 2번은 그대로 ARM_OFFLINE(test_loss_after_write 'lost')."""
     runner, mc = arm(B)
     calls = []
 
@@ -149,9 +172,9 @@ def test_recovery_budget_expires_during_retry(clock):
         return None if len(calls) == 1 else runner.cfg['base']
 
     mc.get_angles.side_effect = angles
-    assert recover(runner) == 'ARM_OFFLINE'
-    assert len(calls) == 2 and runner.trace[-1]['read_timeout'] == 'moving'
-    mc.stop.assert_called_once()
+    assert recover(runner) == 'OK'
+    assert len(calls) >= 2 and any(r.get('late_reads') for r in runner.trace)
+    mc.stop.assert_not_called()
 
 
 def controller(arm_id):
@@ -359,7 +382,9 @@ def test_deadline_includes_wait_and_recovery_resets_arrival(clock):
     mc.stop.assert_called_once()
 
 
-def test_late_sample_does_not_refresh_joint_state(clock):
+def test_late_sample_refreshes_joint_state(clock):
+    """[수정 2026-12-21] 늦었지만 맞는 각도는 받아서 캐시(joint_states)도 그 값으로.
+    전에는 버리고 ARM_OFFLINE(test_late_sample_does_not_refresh_joint_state)."""
     runner, mc = arm()
     assert runner.read_angles() == START[A]
 
@@ -368,11 +393,9 @@ def test_late_sample_does_not_refresh_joint_state(clock):
         return [0.] * 6
 
     mc.get_angles.side_effect = delayed
-    assert recover(runner) == 'ARM_OFFLINE'
-    assert runner.recent_angles() is None
-    assert runner.last_angles == START[A]
-    mc.power_on.assert_not_called()
-    mc.send_angles.assert_not_called()
+    assert recover(runner) == 'OK'
+    assert runner.last_angles == [0.] * 6
+    assert any(r.get('late_reads') for r in runner.trace)
 
 
 def test_legacy_wait_does_not_resend(clock):

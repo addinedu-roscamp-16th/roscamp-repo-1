@@ -30,8 +30,11 @@ def _cancel(future, logger):
 
 
 def dispatch(clients, requests, stop, logger, *, server_wait, accept_sec,
-             result_sec, cancel_sec=2.0, uncertain=None, pulse=None):
-    """requests = {arm: (goal, feedback_callback)}. 반환값은 (실패 사유, 결과 표)."""
+             result_sec, cancel_sec=2.0, uncertain=None, pulse=None, on_fail=None):
+    """requests = {arm: (goal, feedback_callback)}. 반환값은 (실패 사유, 결과 표).
+
+    [수정 2026-12-22] on_fail: 실패가 정해지면 취소를 정리하기(최대 cancel_sec) 전에 부름.
+    """
     sent, results, replies, gone = {}, {}, {}, {}
     changed = Event()
 
@@ -39,17 +42,23 @@ def dispatch(clients, requests, stop, logger, *, server_wait, accept_sec,
         changed.set()
 
     failure = 'ARM_OFFLINE'
+
+    def fail(why):
+        if on_fail is not None:
+            on_fail(why)
+        return why, {}
+
     try:
         deadline = time.monotonic() + server_wait
         for arm in requests:
             while True:
                 reason = stop()
                 if reason:
-                    return reason, {}
+                    return fail(reason)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     logger.warning(f'{arm} 서버 탐색 시간 초과')
-                    return failure, {}
+                    return fail(failure)
                 if clients[arm].wait_for_server(timeout_sec=min(.25, remaining)):
                     break
                 time.sleep(POLL)
@@ -57,7 +66,7 @@ def dispatch(clients, requests, stop, logger, *, server_wait, accept_sec,
         for arm, (goal, feedback) in requests.items():
             reason = stop()
             if reason:
-                return reason, {}
+                return fail(reason)
             try:
                 sent[arm] = clients[arm].send_goal_async(goal, feedback_callback=feedback)
                 sent[arm].add_done_callback(notify)
@@ -71,21 +80,21 @@ def dispatch(clients, requests, stop, logger, *, server_wait, accept_sec,
             changed.clear()
             reason = stop()
             if reason:
-                return reason, {}
+                return fail(reason)
             now = time.monotonic()
             if result_deadline is None and now >= deadline:
                 logger.warning(f'하위 목표 수락 시간 초과: {sent.keys() - results.keys()}')
-                return failure, {}
+                return fail(failure)
             if result_deadline is not None and now >= result_deadline:
                 logger.warning(f'하위 목표 결과 시간 초과: {sent.keys() - replies.keys()}')
-                return 'ARM_TIMEOUT', {}
+                return fail('ARM_TIMEOUT')
             for arm, future in sent.items():
                 if arm in replies:
                     continue
                 if arm not in results and future.done():
                     handle = future.result()
                     if not handle.accepted:
-                        return 'REJECTED', {}
+                        return fail('REJECTED')
                     results[arm] = handle.get_result_async()
                     results[arm].add_done_callback(notify)
                 if arm in results and results[arm].done():
@@ -99,13 +108,13 @@ def dispatch(clients, requests, stop, logger, *, server_wait, accept_sec,
                         elif result.success or why.strip().startswith('OK'):
                             why = 'ARM_FAIL'
                         logger.warning(f'{arm} {requests[arm][0].job} 실패: {why}')
-                        return why, {}
+                        return fail(why)
                     replies[arm] = result
                 elif clients[arm].server_is_ready():
                     gone.pop(arm, None)
                 elif now - gone.setdefault(arm, now) >= OFFLINE_SEC:
                     logger.warning(f'{arm} 하위 서버 연결 소실')
-                    return failure, {}
+                    return fail(failure)
             if len(replies) == len(sent):
                 return stop(), replies
             if result_deadline is None and len(results) == len(sent):
@@ -113,13 +122,13 @@ def dispatch(clients, requests, stop, logger, *, server_wait, accept_sec,
             if pulse is not None and result_deadline is not None:
                 issue = pulse()
                 if issue:
-                    return issue, {}
+                    return fail(issue)
             # 수락·결과는 즉시 처리하고, 알림이 없어도 취소와 연결 소실을 확인한다.
             end = deadline if result_deadline is None else result_deadline
             changed.wait(min(.005 if pulse else POLL, max(0., end - time.monotonic())))
     except Exception as exc:
         logger.warning(f'ArmJob 통신 실패: {type(exc).__name__}: {exc}')
-        return failure, {}
+        return fail(failure)
     finally:
         # 이미 수락됐지만 응답을 못 받은 경우에도 지연 수락을 처리한다.
         pending = {}

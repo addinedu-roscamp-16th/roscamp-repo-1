@@ -251,9 +251,14 @@ def toss_play(runner, canceled, feedback, seg) -> str:
         if canceled():
             return 'CANCELED'
         runner.record_stage('focus', sdk=runner.b.focus_all_servos())
+    return _stream(runner, canceled, feedback, seg)
+
+
+def _stream(runner, canceled, feedback, seg) -> str:
+    """궤적을 재생하고 끝 자세에서 멈춘 것까지 확인한다(웍질·붓기·복귀 공용)."""
     b = runner.b
     read = b.get_error_information
-    b.get_error_information = _read_twice(read)   # 웍질 재생 중에만
+    b.get_error_information = _read_twice(read)   # 재생 중에만
     try:
         reason = runner._play(seg, canceled, feedback)
     finally:
@@ -292,9 +297,128 @@ def wok_toss_solo_twice(runner, canceled, feedback, speed=None):
     return play_named(runner, canceled, feedback, 'MOTION_WOK_TOSS_SOLO_TWICE')
 
 
+# ── 붓기·복귀: 가운데 자세를 멈추지 않고 지나감 ───────────────────────────────
+# [신규 2026-12-22] 사용자: 붓는 속도가 빠름, 가운데 자세(POSE_55·POSE_61)를 경유점으로.
+# 자세는 위 JOBS 의 wok_to_plate·wok_return 과 같고(대조 시험용으로 남김), 실행은 이쪽이 함.
+# 경유점은 정확히 찍지 않고 모든 관절이 5도 안에서 둥글게 지나감(aa85_smooth.blend).
+# 속도(도/초)는 config/aab4_wok.yaml 의 paths. 로봇의 ~/frybot_wok/wok_toss.yaml 에
+# paths 가 있으면 그것을 씀(없으면 팀 설정 파일).
+PATH_DPS_RANGE = (5.0, 45.0)
+
+
+def path_speeds(name: str, path=None) -> list:
+    """경유점 동작의 구간별 속도(도/초) 2개를 설정에서 읽는다.
+
+    Raises:
+        ValueError: 파일·형식·한도 문제.
+    """
+    for src in ([Path(path)] if path else [settings_path(), _share('config/aab4_wok.yaml')]):
+        try:
+            doc = yaml.safe_load(src.read_text(encoding='utf-8')) or {}
+        except (OSError, yaml.YAMLError) as e:
+            raise ValueError(f'{src}: {e}') from e
+        if not isinstance(doc, dict) or not isinstance(doc.get('paths', {}), dict):
+            raise ValueError(f'{src}: paths 는 동작 이름 → [도/초, 도/초] 여야 함')
+        if name not in doc.get('paths', {}):
+            continue            # 적혀 있지 않을 때만 팀 설정으로(적힌 값이 틀리면 움직이지 않음)
+        v = doc['paths'][name]
+        lo, hi = PATH_DPS_RANGE
+        if (not isinstance(v, list) or len(v) != 2 or any(
+                isinstance(x, bool) or not isinstance(x, (int, float)) or not lo <= x <= hi
+                for x in v)):
+            raise ValueError(f'{src}: {name} {v!r}: {lo:g}~{hi:g} 도/초 2개')
+        return [float(x) for x in v]
+    raise ValueError(f'{name} 속도(paths) 없음')
+
+
+def path_segment(points, speeds) -> '_tm.Segment':
+    """출발 자세 → 경유점 → 끝 자세를 재생 구간으로 만든다.
+
+    Raises:
+        ValueError: 관절 한계, J6 경계 검사 실패.
+    """
+    from frybot_arm.arms.aa85 import aa85_smooth   # numpy 는 이 동작에서만 씀
+    for q in points:
+        _jm.check_angles(q)
+    for a, b in zip(points, points[1:]):
+        issue = _jm.j6_problem(a[5], b[5])
+        if issue:
+            raise ValueError(issue)
+    times, angles = aa85_smooth.blend(points, speeds=speeds)
+    for q in angles:
+        _jm.check_angles(q)
+    issue = _jm.j6_path_error([(f'{t:.2f}s', q[5]) for t, q in zip(times, angles)], continuous=True)
+    if issue:                   # 두 구간을 이어서 한 방향으로 너무 많이 도는 경우
+        raise ValueError(issue)
+    return _tm.Segment(times=times, angles=angles, grips=[], grip0=None,
+                       windows=[[0.0, times[-1]]], hint=dict(_tm.DEFAULT_HINT))
+
+
+def _via(runner, canceled, feedback, speed, name, via, end, first=None) -> str:
+    """지금 자세(first 가 있으면 그 자세에 맞춘 뒤) → via(멈추지 않음) → end.
+
+    speed: 요청 속도. 팔 기본 속도(cfg speed)보다 작으면 그 비율만큼 느리게(빠르게는 안 함).
+    """
+    if canceled():
+        return 'CANCELED'
+    feedback('check', 0.0)
+    try:
+        rate = min(1.0, speed / runner.cfg['speed']) if speed else 1.0
+        speeds = [round(v * rate, 2) for v in path_speeds(name)]
+    except ValueError as e:
+        return f'BAD_WOK_SETTINGS {e}'
+    start, why = runner.motion_angles(runner.record_stage('entry'), name, canceled)
+    why = why or _jm.check_ready(runner)
+    if why:
+        return why
+    try:
+        _jm.check_angles(start)
+        issue = _jm.j6_problem(start[5], first[5]) if first else ''
+        if issue:
+            return issue
+        path_segment([first or start, via, end], speeds)   # 움직이기 전에 전체 검사
+    except ValueError as e:
+        return str(e)
+    with runner.lock:
+        if canceled():
+            return 'CANCELED'
+        runner.record_stage('focus', sdk=runner.b.focus_all_servos())
+    if first and max(abs(a - b) for a, b in zip(start, first)) >= runner.cfg['tolerance_deg']:
+        feedback('to_start', 0.0)
+        reason = runner._settle(list(first), canceled, _jm.FIRST_SPEED)
+        if reason != 'OK':
+            return _stopped(runner, reason)
+        start, why = runner.motion_angles(runner.record_stage('start'), name, canceled)
+        if why:
+            return why
+    try:
+        seg = path_segment([start, via, end], speeds)
+    except ValueError as e:
+        return str(e)
+    runner.record_stage('path', name=name, speeds_dps=speeds, duration=round(seg.duration, 2))
+    return _stopped(runner, _stream(runner, canceled, feedback, seg))
+
+
+def _stopped(runner, reason: str) -> str:
+    """실패면 팔을 세우고 정말 멈췄는지 확인한 결과를 붙인다(joint_motion.execute 와 같게)."""
+    return reason if reason in ('OK', 'CANCELED') else reason + _jm._stop_check(runner)
+
+
+def wok_to_plate_path(runner, canceled, feedback, speed=None):
+    """붓기: 웍 대기 → POSE_55(지나감) → POSE_56(기울임)."""
+    return _via(runner, canceled, feedback, speed, 'MOTION_WOK_TO_PLATE', POSE_55, POSE_56, WOK_STANDBY)
+
+
+def wok_return_path(runner, canceled, feedback, speed=None):
+    """복귀: 지금 자세(기운 웍) → POSE_61(지나감) → 웍 대기."""
+    return _via(runner, canceled, feedback, speed, 'MOTION_WOK_RETURN', POSE_61, WOK_STANDBY)
+
+
 TRACKS = {
     'wok_toss_solo': wok_toss_solo,
     'wok_toss_solo_twice': wok_toss_solo_twice,
+    'wok_to_plate': wok_to_plate_path,   # [수정 2026-12-22] JOBS 의 같은 이름보다 먼저 쓰임
+    'wok_return': wok_return_path,
 }
 
 

@@ -152,3 +152,14 @@ def test_result_exception_attempts_cancel_and_marks_uncertain():
     assert run(client, unresolved=lost.append)[0] == 'ARM_OFFLINE'
     child.cancel_goal_async.assert_called_once_with()
     assert lost == ['a']
+
+
+def test_failure_is_told_before_cancel_cleanup():
+    """[신규 2026-12-22] on_fail 은 취소를 보내기 전에 부름(다른 팔이 바로 멈추게)."""
+    order = []
+    client, child = endpoint(Future())
+    child.cancel_goal_async.side_effect = lambda: order.append('cancel') or Future()
+    why, _ = action_wait.dispatch(
+        {'a': client}, {'a': (SimpleNamespace(job='test'), None)}, lambda: '', Mock(),
+        server_wait=.05, accept_sec=.04, result_sec=.04, cancel_sec=.01, on_fail=order.append)
+    assert why == 'ARM_TIMEOUT' and order == ['ARM_TIMEOUT', 'cancel']

@@ -75,6 +75,33 @@ def cooking_arm_hosts(robots_file: str = '') -> list:
             if cfg.get('role') == 'cooking']
 
 
+# [수정 2026-12-22] 신규(사용자 요청): AMR 처럼 조리 팔 구동부도 관제가 켬
+def cooking_arm_bringup(robots_file: str = '') -> list:
+    """켜진 조리 팔마다 구동부를 켜는 프로세스(robot_remote --arm-driver)를 만든다.
+
+    팔을 움직이지는 않는다. 런치를 끝내면 여기서 켠 구동부만 끈다.
+
+    Args:
+        robots_file: 런치의 robots_file 인자. 비우면 기본 위치.
+
+    Returns:
+        런치 동작 목록. 등록부에 조리 팔이 없으면 안내 로그 하나.
+    """
+    try:
+        arms = load_arms(robots_file)
+    except (OSError, ValueError):
+        arms = {}
+    names = [n for n, cfg in sorted(arms.items()) if cfg.get('role') == 'cooking']
+    if not names:
+        return [LogInfo(msg='등록부에 조리 팔(role: cooking)이 없어 구동부를 켜지 않음')]
+    exe = os.path.join(get_package_prefix('frybot_bringup'), 'lib', 'frybot_bringup', 'robot_remote')
+    extra = ['--robots-file', robots_file] if robots_file else []
+    # 끌 때 정지를 3번(회당 25초)까지 시도할 시간
+    return [ExecuteProcess(cmd=[exe, n, '--arm-driver', *extra], name=f'arm_{n}',
+                           output='screen', emulate_tty=True,
+                           sigterm_timeout='90', sigkill_timeout='10') for n in names]
+
+
 def pick_robots(arg, reg):
     """Robot ids for a launch: 'pinky1,pinky3' = exactly these, '2' = pinky1..pinky2, '' = all registered ones."""
     from frybot_control.layout import robot_ids

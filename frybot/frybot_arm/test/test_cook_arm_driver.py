@@ -1048,9 +1048,10 @@ def _sag(q, d):
     return out
 
 
-def test_wok_arm_skips_already_arrived_step():
+def test_wok_arm_skips_already_arrived_step(monkeypatch):
     """WOK_TO_PLATE: 웍 대기 1.36° 안이면 대기 자세 명령 없이 POSE_55(첫 이동 20) → POSE_56(40)."""
     from frybot_arm.arms.aab4 import aab4_motions as m
+    monkeypatch.delitem(m.TRACKS, 'wok_to_plate')   # [수정 2026-12-22] 단계별 moveJ 의 건너뛰기 규칙만 봄
     runner, fake = _named('cook_arm_b', start=_sag(m.WOK_STANDBY, 1.36))
     runner.trace = []
     assert _go(runner, 'wok_to_plate', 'cook_arm_b') == 'OK'
@@ -1071,9 +1072,10 @@ def test_wok_arm_home_skips_fold_when_folded():
     assert sends[0][1] == m.POSE_2 and sends[0][2] == joint_motion.FIRST_SPEED
 
 
-def test_wok_arm_sends_when_outside_tolerance():
+def test_wok_arm_sends_when_outside_tolerance(monkeypatch):
     """허용 오차(3°) 밖이면 그 단계도 그대로 보냄."""
     from frybot_arm.arms.aab4 import aab4_motions as m
+    monkeypatch.delitem(m.TRACKS, 'wok_to_plate')   # [수정 2026-12-22] 단계별 moveJ 의 건너뛰기 규칙만 봄
     runner, fake = _named('cook_arm_b', start=_sag(m.WOK_STANDBY, 3.5))
     assert _go(runner, 'wok_to_plate', 'cook_arm_b') == 'OK'
     sends = _sends(fake)

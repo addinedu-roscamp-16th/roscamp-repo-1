@@ -188,6 +188,55 @@ def _pick_groups(job: str, m: dict, want) -> list:
     return [st for st, g in zip(m['steps'], m['groups']) if g in want]
 
 
+def _linked_item(item: dict, motion_sec: dict, where: str) -> tuple:
+    """[수정 2026-12-22] 다른 팔의 동작에 맞추는 할 일(after·repeat) 하나를 읽는다.
+
+    Args:
+        item: {'after': 동작, 'wait': 초} 또는 {'repeat': 동작, 'until': 동작, 'wait': 초}.
+        motion_sec: 동작 이름 → 예상 시간(초).
+        where: 오류 문구에 쓸 위치.
+
+    Returns:
+        ('after', 동작, 초) 또는 ('repeat', 동작, 끝 동작, 쉬는 초, 한 번 예상 초).
+
+    Raises:
+        ValueError: 키·동작 이름·초가 잘못됐을 때.
+    """
+    keys = {'after', 'wait'} if 'after' in item else {'repeat', 'until', 'wait'}
+    sec = item.get('wait')
+    if (set(item) != keys or isinstance(sec, bool) or not isinstance(sec, (int, float))
+            or not math.isfinite(sec) or sec <= 0):
+        raise ValueError(f'{where} {"·".join(sorted(keys))} 형식이 잘못됐습니다: {item}')
+    for key in sorted(keys - {'wait'}):
+        if not isinstance(item[key], str) or item[key] not in motion_sec:
+            raise ValueError(f'{where} motion_sec 에 {item[key]!r} 이 없습니다')
+    if 'after' in item:
+        return ('after', item['after'], float(sec))
+    return ('repeat', item['repeat'], item['until'], float(sec),
+            float(motion_sec[item['repeat']]))
+
+
+def _check_links(lanes: dict, where: str) -> None:
+    """[수정 2026-12-22] after·until 이 가리키는 동작이 다른 팔 목록에만 한 번 있는지 본다.
+
+    그 목록에도 after·repeat 가 있으면 서로 기다리다 멈출 수 있어 받지 않는다.
+
+    Raises:
+        ValueError: 가리키는 동작이 없거나 여럿이거나 서로 기다릴 때.
+    """
+    for arm, lane in lanes.items():
+        for item in lane:
+            if item[0] not in ('after', 'repeat'):
+                continue
+            ref = item[1] if item[0] == 'after' else item[2]
+            hits = [other for other, items in lanes.items() if other != arm
+                    for i in items if i[0] == 'motion' and i[1] == ref]
+            if len(hits) != 1 or any(i[0] == 'motion' and i[1] == ref for i in lane):
+                raise ValueError(f'{where}: {ref} 는 다른 팔 목록에 한 번 있어야 합니다')
+            if any(i[0] in ('after', 'repeat') for i in lanes[hits[0]]):
+                raise ValueError(f'{where}: {arm} 와 {hits[0]} 가 서로 기다립니다')
+
+
 def load_named(job: str, spec: dict, motion_sec: dict) -> dict:
     """[수정 2026-12-19] 이름 동작 순서(phases) 하나를 읽고 검사한다.
 
@@ -195,6 +244,8 @@ def load_named(job: str, spec: dict, motion_sec: dict) -> dict:
         job: 셀 작업 이름.
         spec: 설정의 작업 항목({'phases': [{'name', 팔 id: [할 일, ...]}, ...]}).
             할 일은 이름 동작(MOTION_ + 대문자) 또는 {'wait': 초}.
+            [수정 2026-12-22] {'after': 동작, 'wait': 초}, {'repeat': 동작,
+            'until': 끝 동작, 'wait': 쉬는 초} 추가.
             [수정 2026-12-21] {'wait': 초, 'param': 이름} 이면 셀 작업 params_json
             의 그 값(양수 초)을 쓰고, 없거나 잘못되면 '초'를 씀(예: fry_time).
         motion_sec: 동작 이름 → 예상 시간(초). 진행률·대역 재생 시간에만 씀.
@@ -203,6 +254,9 @@ def load_named(job: str, spec: dict, motion_sec: dict) -> dict:
         {'name', 'mode': PLAY_NAMED, 'speed': None, 'arms': {}, 'steps': [],
          'phases': [(구간 이름, {팔 id: [('motion', 이름, 초) | ('wait', 초)
          | ('wait', params 이름, 기본 초)]})]}. 마지막 값은 늘 예상 시간(초).
+         [수정 2026-12-22] ('after', 동작, 초): 같은 구간 다른 팔의 그 동작이 출발하고
+         '초' 뒤에 다음 할 일로. ('repeat', 동작, 끝 동작, 쉬는 초, 초): 같은 구간 다른
+         팔의 끝 동작이 끝날 때까지 되풀이(하던 것은 마침).
 
     Raises:
         ValueError: 구간·팔·동작 이름·대기 시간·예상 시간이 잘못됐을 때.
@@ -226,6 +280,9 @@ def load_named(job: str, spec: dict, motion_sec: dict) -> dict:
                 raise ValueError(f'{job}/{name}: {arm} 할 일 목록이 비었습니다')
             lane = []
             for item in items:
+                if isinstance(item, dict) and ('after' in item or 'repeat' in item):
+                    lane.append(_linked_item(item, motion_sec, f'{job}/{name}: {arm}'))
+                    continue
                 if isinstance(item, dict):
                     sec = item.get('wait')
                     # [수정 2026-12-21] param(셀 작업 params 의 값 이름) 허용
@@ -247,11 +304,13 @@ def load_named(job: str, spec: dict, motion_sec: dict) -> dict:
                         or not math.isfinite(sec) or sec <= 0):
                     raise ValueError(f'{job}/{name}: motion_sec 에 {item} 예상 시간이 없습니다')
                 lane.append(('motion', item, float(sec)))
-            if lane[-1][0] == 'wait' or not any(k == 'motion' for k, *_ in lane):
+            if lane[-1][0] in ('wait', 'after') or not any(
+                    k in ('motion', 'repeat') for k, *_ in lane):
                 raise ValueError(f'{job}/{name}: {arm} 목록은 동작으로 끝나야 합니다')
             lanes[arm] = lane
         if not lanes:
             raise ValueError(f'{job}/{name}: 팔이 없습니다')
+        _check_links(lanes, f'{job}/{name}')
         phases.append((name, lanes))
     return {'file': '', 'name': job, 'speed': None, 'mode': PLAY_NAMED,
             'arms': {}, 'steps': [], 'phases': phases}

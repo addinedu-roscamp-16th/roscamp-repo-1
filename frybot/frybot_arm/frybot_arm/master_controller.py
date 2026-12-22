@@ -131,6 +131,17 @@ def wait_sec(item: tuple, params: dict) -> float:
     return float(item[-1])
 
 
+def item_text(item: tuple) -> str:
+    """[수정 2026-12-22] 할 일 하나의 로그 문구."""
+    if item[0] == 'motion':
+        return item[1]
+    if item[0] == 'after':
+        return f'after {item[1]}+{item[-1]:g}s'
+    if item[0] == 'repeat':
+        return f'repeat {item[1]} until {item[2]}'
+    return f'wait{item[-1]:g}'
+
+
 def cell_j6_paths(motion):
     """각 팔의 실제 실행 순서를 유지한다. 번호는 그리퍼를 포함한 셀 단계 번호다."""
     paths = {}
@@ -499,13 +510,14 @@ class ArmMasterController(Node):
         gh.succeed()
         return replies[goal.arm_id]
 
-    def _dispatch(self, gh, requests, timeout=None, pulse=None, stop=None):
+    def _dispatch(self, gh, requests, timeout=None, pulse=None, stop=None, on_fail=None):
         # [수정 2026-12-19] stop: 멈출 사유를 돌려주는 함수(이름 동작 순서에서 다른 팔
         # 목록이 실패하면 이 팔도 멈추게). 없으면 상위 목표의 취소·정지·종료만 봄
         return action_wait.dispatch(
             self._arms, requests, stop or (lambda: self._stop_reason(gh)), self.get_logger(),
             server_wait=self._server_wait, accept_sec=self._accept_sec,
-            result_sec=timeout or self._result_sec, uncertain=self._unresolved, pulse=pulse)
+            result_sec=timeout or self._result_sec, uncertain=self._unresolved, pulse=pulse,
+            on_fail=on_fail)
 
     def _check_arms(self, gh, motion):
         """그리퍼 전용 단계도 포함한다. 구버전의 일반 OK는 준비 응답이 아니다."""
@@ -705,7 +717,7 @@ class ArmMasterController(Node):
         for (name, lanes), ph_len in zip(m['phases'], lens):
             t0 = time.monotonic()
             self.get_logger().info(f'{goal.job}/{name} start: ' + '; '.join(
-                f'{arm}=' + ' > '.join(i[1] if i[0] == 'motion' else f'wait{seconds(i):g}'
+                f'{arm}=' + ' > '.join(f'wait{seconds(i):g}' if i[0] == 'wait' else item_text(i)
                                        for i in lane) for arm, lane in lanes.items()))
             reason = self._run_lanes(gh, name, lanes, base, done, total)
             self.get_logger().info(
@@ -728,6 +740,8 @@ class ArmMasterController(Node):
             phase: 구간 이름.
             lanes: 팔 id → [('motion', 이름, 초) | ('wait', 초)
                 | ('wait', params 이름, 기본 초)].
+                [수정 2026-12-22] ('after', 동작, 초), ('repeat', 동작, 끝 동작,
+                쉬는 초, 초)는 tool_motion.load_named 설명 참고.
             base: 하위 작업 params_json 에 함께 실을 값.
             done: 앞 구간들의 예상 시간 합(초, 진행률용).
             total: 전체 예상 시간(초).
@@ -736,6 +750,42 @@ class ArmMasterController(Node):
             'OK' 또는 첫 실패 사유.
         """
         failed, lock, halt = [], threading.Lock(), threading.Event()
+        # [수정 2026-12-22] 다른 팔에 맞출 때 봄: 동작 이름 → 출발 시각, 끝남
+        began = {i[1]: threading.Event() for lane in lanes.values()
+                 for i in lane if i[0] == 'motion'}
+        began_at, ended = {}, {name: threading.Event() for name in began}
+
+        def on_begin(job: str) -> None:
+            with lock:
+                began_at.setdefault(job, time.monotonic())
+            began[job].set()
+
+        def repeat(arm: str, item: tuple, offset: float) -> str:
+            _, job, until, rest, sec = item
+            count = 0
+            while True:
+                reason = self._named_motion(gh, arm, job, sec, phase, base, stop,
+                                            (offset, sec, total), on_fail=fail)
+                if reason != 'OK':
+                    return reason
+                count += 1
+                # 쉬는 동안 끝 동작이 끝나면 바로 넘어감
+                rest_end = time.monotonic() + rest
+                while not ended[until].is_set() and time.monotonic() < rest_end:
+                    reason = stop()
+                    if reason:
+                        return reason
+                    time.sleep(_POLL_SEC)
+                if ended[until].is_set():
+                    self.get_logger().info(f'{gh.request.job}/{phase} {arm} {job} {count}번')
+                    return stop() or 'OK'
+
+        def after(item: tuple) -> str:
+            while not began[item[1]].wait(_POLL_SEC):
+                reason = stop()
+                if reason:
+                    return reason
+            return self._named_wait(began_at[item[1]] + item[-1] - time.monotonic(), stop)
 
         def stop() -> str:
             return self._stop_reason(gh) or ('CANCELED' if halt.is_set() else '')
@@ -753,12 +803,20 @@ class ArmMasterController(Node):
                     if item[0] == 'wait':
                         # [수정 2026-12-21] params 값 대기(예: 관제 fry_time)
                         reason = self._named_wait(wait_sec(item, base), stop)
+                    elif item[0] == 'after':
+                        reason = after(item)
+                    elif item[0] == 'repeat':
+                        reason = repeat(arm, item, offset)
                     else:
                         reason = self._named_motion(gh, arm, item[1], item[2], phase,
-                                                    base, stop, (offset, item[2], total))
+                                                    base, stop, (offset, item[2], total),
+                                                    lambda job=item[1]: on_begin(job), fail)
                     if reason != 'OK':
                         fail(reason)
                         return
+                    if item[0] == 'motion':
+                        on_begin(item[1])     # 피드백을 못 받았어도 끝났으면 출발한 것
+                        ended[item[1]].set()
                     offset += wait_sec(item, base) if item[0] == 'wait' else item[-1]
             except Exception as exc:   # noqa: BLE001  다른 팔도 멈추게 사유로 남김
                 fail(f'{type(exc).__name__}: {exc}')
@@ -772,7 +830,8 @@ class ArmMasterController(Node):
         return failed[0] if failed else (self._stop_reason(gh) or 'OK')
 
     def _named_motion(self, gh: ServerGoalHandle, arm: str, job: str, sec: float,
-                      phase: str, base: dict, stop, times: tuple) -> str:
+                      phase: str, base: dict, stop, times: tuple,
+                      on_begin=None, on_fail=None) -> str:
         """팔 하나에 이름 동작 하나를 보내고 결과를 기다린다(재전송 없음).
 
         Args:
@@ -784,6 +843,9 @@ class ArmMasterController(Node):
             base: params_json 에 함께 실을 값.
             stop: 멈출 사유를 돌려주는 함수.
             times: (앞 시간 합, 이 동작 예상 시간, 전체 예상 시간) 초.
+            on_begin: [수정 2026-12-22] 팔이 움직이기 시작했을 때 부를 함수. 진행률이
+                0 보다 큰 첫 피드백으로 봄(구동부는 이동 명령을 보낸 뒤에만 0 보다 크게 냄).
+            on_fail: [수정 2026-12-22] 실패가 정해지면 취소 정리 전에 부를 함수.
 
         Returns:
             'OK'(팔이 정확히 성공을 돌려줌) 또는 실패 사유.
@@ -794,8 +856,14 @@ class ArmMasterController(Node):
                                 dict(base, cell_job=goal.job, phase=phase)))
         self.get_logger().info(f'sub-goal {goal.job}/{phase} -> /{arm}/arm_job job={job}')
         t0 = time.monotonic()
-        reason, _ = self._dispatch(gh, {arm: (child, lambda fb: self._cell_feedback(
-            gh, arm, fb, times))}, NAMED_RESULT_SEC.get(job), stop=stop)
+
+        def feedback(fb) -> None:
+            if on_begin and fb.feedback.progress > 0:
+                on_begin()
+            self._cell_feedback(gh, arm, fb, times)
+
+        reason, _ = self._dispatch(gh, {arm: (child, feedback)},
+                                   NAMED_RESULT_SEC.get(job), stop=stop, on_fail=on_fail)
         reason = reason or 'OK'
         self.get_logger().info(
             f'sub-goal {goal.job}/{phase} {arm} {job} -> {reason} '
