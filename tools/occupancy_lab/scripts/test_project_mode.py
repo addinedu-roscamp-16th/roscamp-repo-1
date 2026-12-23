@@ -683,3 +683,51 @@ def test_lab_calibration_reads_legacy_settings_and_updates_live_seat(calibrated,
         assert seat["lab_empty_max_pct"] == 18 and seat["lab_score_pct"] > 25
         assert client.get("/api/compare/legacy").status_code == 404
         assert client.put("/api/compare/legacy/settings", json=settings).status_code == 404
+
+
+def test_move_seat_preserves_shape_name_and_anchors_until_recalibration(tmp_path):
+    monitor = SeatMonitor(tmp_path, (160, 90))
+    monitor.update(scene(), time.monotonic())
+    points = [(20, 12), (70, 14), (65, 60), (22, 70)]
+    monitor.set_region(Region(polygon=points))
+    monitor.rename(1, "좌석 1-1")
+    monitor.capture(1, "empty")
+    monitor.set_thresholds(1, SeatThresholds(method="empty_change", pixel_delta=20))
+    monitor.set_anchors(1, [(40, 30)])
+    moved = [(x+8, y-3) for x, y in points]
+    monitor.set_region(Region(polygon=moved, move_by=(8, -3)), 1)
+    saved = SeatMonitor(tmp_path, (160, 90)).seat(1)
+    assert saved.anchors == ((48, 27),)
+    assert saved.display_name == "좌석 1-1" and saved.pixel_delta == 20
+    assert saved.polygon == tuple(moved)
+    assert saved.empty is None and not saved.ready
+    assert saved.state(True)["judged_age_s"] is None
+    with pytest.raises(ValueError):
+        monitor.set_region(Region(polygon=points, move_by=(1, 0)), 1)
+    assert monitor.seat(1).polygon == tuple(moved)
+
+
+def test_group_seats_without_outline_keeps_sender_names(tmp_path):
+    from project_mode import TableGroup
+
+    monitor = SeatMonitor(tmp_path, (160, 90))
+    monitor.update(scene(), time.monotonic())
+    monitor.add(RECT)
+    monitor.add((85, 12, 130, 72))
+    monitor.add_table(TableGroup(number=3, seat_ids=[2, 1]))
+    restored = SeatMonitor(tmp_path, monitor.size)
+    assert restored.table_members(3) == [2, 1]
+    assert [s["name"] for s in restored.status()["seats"]] == ["좌석 3-2", "좌석 3-1"]
+    assert restored.table_views(True)[0]["seat_ids"] == [2, 1]
+    restored.remove_table(3)
+    assert not restored.table_members(3)
+
+
+def test_operator_page_keeps_seat_tools_without_experiment_controls():
+    from pathlib import Path
+
+    page = Path(__file__).with_name("project_mode.html").read_text()
+    for removed in ("threshold-dialog", "debug-samples", "인쇄물 부착", "hide-tables", "table-draw"):
+        assert removed not in page
+    for kept in ("영역 옮기기", "확인점 찍기", "빈 의자 촬영", "테이블 묶기", "묶음 해제"):
+        assert kept in page
