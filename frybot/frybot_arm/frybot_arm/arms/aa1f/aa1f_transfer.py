@@ -175,12 +175,13 @@ def whole(g):
     return bool(g['ok'] or (g['area'] > arm_vision.GROOVE_MIN_AREA and 0.85 < a / max(b, 1) < 1.18))
 
 
-def far_ray(q, px):
+def far_ray(q, px, z=None):
     """사진 px 가 가리키는 점(base mm).
 
     Args:
         q: 읽은 관절의 모델 값(BIAS 뺌).
         px: 사진 px.
+        z: 만날 면의 높이(mm). None 이면 쟁반 홈 면.
 
     Returns:
         np.ndarray: 쟁반 홈 면(tray.far.z)과 만나는 점, base 좌표 xyz(mm). px 가 None 이면 (카메라 방향 3x3, 카메라 자리).
@@ -195,7 +196,7 @@ def far_ray(q, px):
     if px is None:
         return rot, o
     w = rot @ np.array([(px[0] - 320.0) / TR['fx'], (px[1] - 240.0) / TR['fx'], 1.0])
-    return o + w * (f['z'] - o[2]) / w[2]
+    return o + w * ((f['z'] if z is None else z) - o[2]) / w[2]
 
 
 def far_xy(q, px):
@@ -210,6 +211,26 @@ def far_px(q, xy):
     return np.array([320.0, 240.0]) + TR['fx'] * p[:2] / p[2]
 
 
+def plate_pose(q, quad, z):
+    """[신규 2026-12-23] 접시 안쪽 테두리 네 모서리 px → base 자리.
+
+    카메라 자리(calib tray.far)로 테두리 높이 z 의 면에 옮긴 값. 카메라가 틀어지면 자리 전체가 몇 mm 밀리므로
+    (12-22 와 12-23 사이 y 약 4 mm) 같은 사진의 두 접시 차이로만 씀.
+
+    Args:
+        q: 읽은 관절의 모델 값(BIAS 뺌).
+        quad: 4x2 px(왼위, 오른위, 오른아래, 왼아래).
+        z: 접시 테두리 높이(base mm).
+
+    Returns:
+        tuple: (중심 xy mm, 방향각 도, 네 변 길이 mm).
+    """
+    p = np.array([far_ray(q, c, z)[:2] for c in quad])
+    e = np.roll(p, -1, 0) - p
+    a = np.unwrap(np.arctan2(e[:, 1], e[:, 0]) + np.pi / 2 * np.arange(4), period=2 * np.pi)
+    return p.mean(0), float(np.degrees(np.median(a))), np.linalg.norm(e, axis=1)
+
+
 OBS_MISS_MAX = 8.0   # [수정 2026-12-23] 접시 관측 자세(04_obs)의 도착 기준(도)
 
 
@@ -218,6 +239,9 @@ class Transfer:
 
     yaw = 0.0        # [수정 2026-12-22] 접시 각도에 맞춰 집게를 돌린 각도(도, 사진 기준)
     near_yaw = 0.0   # 근접 사진에서 남은 각도
+    yaw_max = float(GR.get('yaw_max', 0.0))   # [수정 2026-12-23] 집게를 돌리는 한도(뒤 접시는 calib grasp.rear.yaw_max)
+    side = None      # [수정 2026-12-23] 놓을 홈('left'·'right', 관측 사진 기준). None 이면 예전처럼 무작위
+    first_xy = None  # 첫 접시를 놓은 홈(둘째가 같은 홈을 고르지 않게)
 
     def __init__(self, runner, canceled, feedback, vision=None):
         self.r = runner
@@ -233,6 +257,8 @@ class Transfer:
         self.reg_img = None    # 관측 자세에서 찍은 배경 맞춤 사진(카메라가 끊기면 접시 측정에도 씀)
         self.run = time.strftime('%Y%m%d_%H%M%S')
         self.place_fail = None   # 놓기 확인 불합격 이유(합격이면 None)
+        self.bad, self.free = [], 0   # [추가 2026-12-23] 놓는 자세가 안 나온 홈, 놓을 수 있는 홈 수
+        self.view = None         # [추가 2026-12-23] 홈이 화면 안에 다 들어오게 옮긴 관측 자세(명령값)
         self.obs0 = None         # [수정 2026-12-22] 관측 자세에서 찍은 놓기 전 사진과 홈들(calib tray.far 가 있을 때)
         self.t0 = time.monotonic()
         STATE.mkdir(parents=True, exist_ok=True)
@@ -820,6 +846,15 @@ class Transfer:
             img = self.snap('reg')
             d = self.v.detect_plate(img, open_left=False)
             rg = self.v.register(ref, img, d['box'] if d else None, init)
+            if d and (rg is None or rg[0] < REF['plaus']['reg_cc_min']):
+                # [수정 2026-12-23] 뒤에 접시가 하나 더 있으면 기준 사진과 달라 0.825 로 떨어짐(13:05) → 경사로 위쪽을 가리고
+                # 한 번 더(0.908). 잡을 자리는 0.1 mm 차이
+                x0, _, x1, y1 = d['box']
+                r1, r2 = rg, self.v.register(ref, img, (x0, 0, x1, y1), init)
+                if r2 is not None and (rg is None or r2[0] > rg[0]):
+                    rg = r2
+                if self.same_shift(r1, r2):
+                    break
             if rg is not None and rg[0] >= REF['plaus']['reg_cc_min']:
                 break
         else:
@@ -828,6 +863,21 @@ class Transfer:
         self.reg_img = img
         last_f.write_text(json.dumps(dict(w=np.asarray(rg[1]).tolist(), run=self.run)))
         self.log(step='cam_reg', cc=round(rg[0], 3), rot=round(self.cam_rot(), 2), shift=self.camw[:, 2])
+
+    def same_shift(self, a, b):
+        """[신규 2026-12-23] 가리는 곳을 달리한 두 배경 맞춤이 같은 자리를 가리키면 점수가 조금 낮아도 씀.
+
+        14:08 실물: 뒤 접시와 거치대 옆 배경이 기준 사진과 달라 0.788·0.830 이었지만 두 결과는 0.7 px·0.03° 차이였고
+        잡을 자리도 13:05 와 1 mm 차이. 하얗게 나온 사진처럼 점수가 아주 낮거나 두 결과가 다르면 예전처럼 멈춤.
+        """
+        lim = REF['plaus'].get('reg_same')
+        if a is None or b is None or not lim or min(a[0], b[0]) < lim['cc_min'] or max(a[0], b[0]) < lim['cc_best']:
+            return False
+        mid = np.array([320.0, 240.0, 1.0])
+        px = float(np.linalg.norm((a[1] - b[1]) @ mid))
+        turn = abs(float(np.degrees(np.arctan2(a[1][1, 0], a[1][0, 0]) - np.arctan2(b[1][1, 0], b[1][0, 0]))))
+        self.log(step='cam_reg_same', cc=[round(a[0], 3), round(b[0], 3)], px=round(px, 2), turn=round(turn, 2))
+        return px <= lim['px'] and turn <= lim['deg']
 
     # ---- 트레이 ----
     def groove_look(self, tag, n=3, near=None):
@@ -900,6 +950,45 @@ class Transfer:
                     self.obs0 = dict(img=img, gs=[x for x in self.v.grooves(img) if whole(x)], q=self.read() - BIAS)
                 return
 
+    def center_tray(self):
+        """[신규 2026-12-23] 홈이 사진 끝에 가까우면 그만큼만 카메라를 옮겨 다시 찍음(쟁반이 매번 조금 다르게 섬, 14:52 실물).
+
+        자세를 새로 정해 두지 않고, 지금 사진에서 모자란 px 를 관절의 가장 작은 움직임으로 바꿈(view_max_deg 까지).
+        못 옮기면 있던 사진 그대로 감(뒤 단계가 홈 수·자리를 검사).
+        """
+        self.view = None
+        f, o = TR['far'], self.obs0
+        if not o or 'view_px' not in f:
+            return
+        base, h, w = np.asarray(M.POSE_TRAY_OBS, float), *o['img'].shape[:2]
+        cmd = base.copy()
+        for k in range(3):
+            gs = [g for g in self.v.grooves(o['img']) if g['area'] > 3000]
+            if not gs:
+                return
+            b = np.array([g['box'] for g in gs], float)
+            low, high = b[:, :2].min(0), (b[:, :2] + b[:, 2:]).max(0)
+            m = float(f['view_px'])
+            need = np.maximum(m - low, 0) - np.maximum(high - (np.array([w, h]) - m), 0)     # 사진에서 홈이 옮겨 갈 px
+            if np.max(np.abs(need)) < 5:
+                return
+            pts = [far_xy(o['q'], g['c']) for g in gs]
+            see = lambda q: np.concatenate([far_px(q, p) for p in pts])
+            goal, q = see(o['q']) + np.tile(need, len(pts)), o['q'].copy()
+            for _ in range(5):
+                jac = np.array([see(q + e) - see(q - e) for e in np.eye(6) * 0.5]).T
+                q = q + jac.T @ np.linalg.solve(jac @ jac.T + 25.0 * np.eye(len(goal)), goal - see(q))
+            cmd = cmd + q - o['q']
+            if np.max(np.abs(cmd - base)) > f['view_max_deg']:
+                self.log(step='tray_view', ok=False, need=need, dq=cmd - base)
+                return
+            self.raw('tray_view', cmd, one=True, fast=M.FAST)
+            self.pause(0.8 * M.PAUSE)
+            img = self.snap('tray_view')
+            o = self.obs0 = dict(img=img, gs=[x for x in self.v.grooves(img) if whole(x)], q=self.read() - BIAS)
+            self.view = cmd.copy()
+            self.log(step='tray_view', ok=True, n=k + 1, need=need, dq=cmd - base, seen=len(o['gs']))
+
     def groove_dxy(self, g, d_g):
         """홈 위치 → 놓는 자세의 base xy 이동(거치대 접시와 같은 관계가 되는 곳 기준)."""
         tgt = FOE + (C_P - FOE) * (D_P / d_g)
@@ -968,9 +1057,16 @@ class Transfer:
             np.ndarray | None: 고른 홈의 dxy(놓기 기준에서 base xy mm). 카메라 자리값(calib tray.far)이나 홈이 없으면 None.
         """
         if not self.obs0 or not self.obs0['gs']:
+            if self.side:
+                raise Stop(f'TRAY_NOT_READY {self.side} free=0')
             return None
         ok = []
-        for g in self.obs0['gs']:
+        gs = self.obs0['gs']
+        if self.side:
+            gs = self.side_grooves(gs)
+        for g in gs:
+            if any(g is b for b in self.bad):      # 놓는 자세가 안 나온 홈
+                continue
             xy = far_xy(self.obs0['q'], g['c'])
             if np.linalg.norm(xy) > TR['max_mm']:
                 continue
@@ -979,12 +1075,30 @@ class Transfer:
             except Stop:
                 continue
             ok.append((g, xy))
+        # [수정 2026-12-23] 첫 접시는 한 홈만 돼도 시작(접시가 한 개일 수 있음). 두 개면 grasp_first 가 free 를 봄
+        # 원래: 첫 접시는 놓을 수 있는 홈이 두 곳이 아니면 멈춤
+        self.free = len(ok)
+        if self.side and (not ok or self.side == 'right' and len(ok) != 1):
+            raise Stop(f'TRAY_NOT_READY {self.side} free={len(gs)} reach={len(ok)}')
         if not ok:
             return None
-        k = self.choose([xy for _, xy in ok])
+        k = (int(np.argmin([g['c'][0] for g, _ in ok])) if self.side else self.choose([xy for _, xy in ok]))
+        if self.side == 'left':
+            self.first_xy = ok[k][1].copy()
         self.obs0['pick'], self.obs0['xy'] = ok[k]
         self.log(step='groove_far', seen=len(self.obs0['gs']), can=[xy for _, xy in ok], pick=ok[k][1])
         return ok[k][1].copy()
+
+    def side_grooves(self, gs):
+        """[신규 2026-12-23] 두 개 옮기기의 홈 후보. 첫 접시는 보이는 홈 모두, 둘째는 첫 접시를 놓은 홈에서 먼 것만."""
+        if self.side == 'left' or self.first_xy is None:
+            return gs
+        return [g for g in gs if np.linalg.norm(far_xy(self.obs0['q'], g['c']) - self.first_xy) > TR['two_apart_mm']]
+
+    def check_placed(self):
+        """[신규 2026-12-23] 첫 접시가 홈에 제대로 안 들어갔으면 멈춤(둘째를 잡지 않음)."""
+        if self.place_fail:
+            raise Stop(f'FIRST_{self.place_fail}')
 
     def goto_po(self, qo, it):
         self.via(f'po{it}_pre', qo + np.full(6, -4.0), fast=M.FAST)   # [수정 2026-12-19] 앞 자세에서 멈추지 않고 같은 방향으로 들어감
@@ -1090,19 +1204,22 @@ class Transfer:
         if upright or near(M.POSE_TRAY_OBS) or near(np.asarray(M.POSE_TRAY_OBS) + REF['tray_obs']['pre']) \
                 or near(M.POSE_24) or near(M.POSE_11):
             pass
-        elif holder and near(M.POSE_OBS):
+        elif holder and (near(M.POSE_OBS) or near(M.POSE_OBS1)):
             pre = [('rest_p11', np.asarray(M.POSE_11, float))]
         elif holder:
             qm = q - BIAS
             t = FK(qm)
             ang = np.degrees(np.arccos(np.clip(np.dot(t[:3, 2], R0[:, 2]), -1, 1)))
-            if np.linalg.norm(t[:2, 3] - GZ0[:2]) > 40 or ang > 10:
+            # [수정 2026-12-23] 뒤 접시 자리(grasp.rear.at)도 거치대 위로 봄
+            rear = GZ0[:2] + np.array(GR['rear']['at'], float)
+            back = np.linalg.norm(t[:2, 3] - rear) < np.linalg.norm(t[:2, 3] - GZ0[:2])
+            if np.linalg.norm(t[:2, 3] - (rear if back else GZ0[:2])) > 40 or ang > 10:
                 raise Stop(f'REST_START_UNKNOWN {np.round(q, 1).tolist()}')
             top = GZ0[2] + GR['lift_h']
             seed = qm
             for h in range(30, int(max(0.0, top - t[2, 3])) + 30, 30):
                 z = min(t[2, 3] + h, top)
-                seed = _ik([t[0, 3], t[1, 3], z], R0, seed, 'REST_LIFT')
+                seed = _ik([t[0, 3], t[1, 3], z], t[:3, :3] if back else R0, seed, 'REST_LIFT')   # 뒤 접시: 돌린 채로 올림
                 pre.append((f'rest_lift{h}', seed + BIAS))
                 if z >= top:
                     break
@@ -1128,13 +1245,27 @@ class Transfer:
         self.log(step='rest', q=self.read())
 
     # ---- 단계: aa1f_motions.transfer_plate 가 이 순서로 부름 ----
-    def find_groove(self):
-        """00 빈손으로 쟁반의 파란 홈을 찾아 놓을 자세를 계산."""
+    def find_groove(self, side=None):
+        """00 빈손으로 쟁반의 파란 홈을 찾아 놓을 자세를 계산. side: 놓을 홈('left'·'right'), None 이면 예전처럼."""
+        self.side = side
+        self.blind = False      # [수정 2026-12-23] 첫 접시에서 카메라가 끊긴 표시를 둘째까지 끌고 가지 않음
+        if side and not TR.get('far'):
+            raise Stop('TWO_NEEDS_TRAY_FAR')
         # [수정 2026-12-19] 사용자: 대기(관측) 자세에서 AMR·쟁반 전체를 보며 홈이 2초 멈출 때까지 기다림
         self.fb('groove_wait', 0.01)
         self.wait_groove('tray_obs')
+        self.center_tray()
         self.fb('tray_plan', 0.02)
-        self.pl = self.tray_plan()
+        self.bad = []
+        try:
+            self.pl = self.tray_plan()
+        except Stop as why:
+            # [추가 2026-12-23] 사용자: 왼쪽 홈에 놓는 각도가 안 나오면 오른쪽 홈
+            if side != 'left' or self.free < 2 or not str(why).startswith(('IK_FAIL', 'GROOVE_TOO_FAR', 'GROOVE_ROTATED')):
+                raise
+            self.log(step='groove_other', why=str(why))
+            self.bad = [self.obs0['pick']]
+            self.pl = self.tray_plan()
         self.fb('to_holder', 0.15)
 
     def moveJ(self, q, carry=False):
@@ -1155,6 +1286,11 @@ class Transfer:
         self.fb('observe', 0.3)
         self.cam_register()
         e_obs, d_obs, ang, where = self.observe()
+        self.aim(e_obs, d_obs, ang)
+        self.grasp_aimed(de=e_obs - OBS_E, dz=d_obs - D_LAST, ang=ang, where=where)
+
+    def aim(self, e_obs, d_obs, ang):
+        """거치대 자세 2 에서 잰 접시 → 집게 각도 yaw 와 잡을 자리 gest."""
         # [수정 2026-12-22] 사용자: 접시가 틀어져 있어도 계산해서 맞춤. 집게를 접시 각도만큼 돌려 잡음(yaw_max 도까지).
         # 전에는 각도를 재기만 하고 그대로 잡아, 닫힐 때 접시가 돌아감(pick_2 영상). yaw_max 가 없으면 예전과 같음
         lean = ang - REF['plaus']['angle_ref']
@@ -1167,6 +1303,140 @@ class Transfer:
             raise Stop(f'HEIGHT_OUT_OF_RANGE {dz:.1f}')
         self.gest = np.array([GZ0[0] - de[0] + OFF[0], GZ0[1] - de[1] + GR['y_bias'] + OFF[1], GZ0[2] - dz])
         self.floor = self.gest[2] - 4
+
+    def front_xy(self):
+        """원래 옮기던 자리의 접시를 잡는 자리(base xy mm, calib plaus.center)."""
+        d = np.array(REF['plaus']['center']) - OBS_E
+        return np.array([GZ0[0] - d[0] + OFF[0], GZ0[1] - d[1] + GR['y_bias'] + OFF[1]])
+
+    def look_plates(self):
+        """[신규 2026-12-23] 거치대 자세 1 사진에서 접시 개수와 자리.
+
+        Returns:
+            tuple: ('both', 두 접시의 차이 [x, y mm, 각도]) · ('front', None) · ('rear', 잡을 자리 [x, y mm, 관측 각도]) ·
+                ('none', None). 각도는 사진 기준 시계 방향 +. 사진마다 다르거나 자리가 이상하면 Stop.
+        """
+        rr, rows, kinds = GR['rear'], {'both': [], 'rear': []}, []
+        for k in range(5):
+            img = self.snap(f'two_{k}')
+            q = self.read() - BIAS
+            ps = [plate_pose(q, c, rr['rim_z']) for c in self.v.plate_quads(img)]
+            ps = [p for p in ps if np.all(np.abs(p[2] - rr['side_mm']) <= rr['side_tol'])]
+            if len(ps) == 2:
+                back, front = ps            # 화면 위쪽이 뒤 접시
+                turn = (back[1] - front[1] + 45.0) % 90.0 - 45.0
+                kind = 'both'
+                rows[kind].append([*(back[0] - front[0]), -turn])
+            elif len(ps) == 1:
+                xy = ps[0][0] - rr['one_off']
+                d = xy - self.front_xy()
+                kind = 'odd'
+                if np.linalg.norm(d) <= REF['plaus']['mm']:
+                    kind = 'front'
+                elif d[1] < 0 and rr['gap_mm'][0] <= np.linalg.norm(d) <= rr['gap_mm'][1] and abs(d[0]) <= rr['side_off_mm']:
+                    kind = 'rear'
+                    rows[kind].append([*xy, (rr['one_ang'] - ps[0][1] + 45.0) % 90.0 - 45.0])
+            else:
+                kind = 'none' if not ps else 'odd'
+            kinds.append(kind)
+            if kinds.count(kind) == 3:
+                break
+        # 두 개로 두 번 보였으면 두 개(한 장은 검은 테두리가 끊겨 하나만 보일 수 있음)
+        kind = 'both' if kinds.count('both') >= 2 else max(set(kinds), key=kinds.count)
+        if kind == 'odd' or kind != 'both' and (kinds.count(kind) < 3 or 'both' in kinds):
+            raise Stop(f'PLATES_UNCLEAR {kinds}')
+        if kind not in rows:
+            self.log(step='plates', kind=kind, seen=kinds)
+            return kind, None
+        m, spread = np.median(np.array(rows[kind]), 0), np.ptp(np.array(rows[kind]), 0)
+        self.log(step='plates', kind=kind, xy=m[:2], ang=round(float(m[2]), 2), spread=spread, seen=kinds)
+        if np.max(spread[:2]) > 1.5 or spread[2] > 2.0:
+            raise Stop(f'PLATES_UNSTEADY {np.round(spread, 1).tolist()}')
+        if kind == 'both':
+            gap = float(np.linalg.norm(m[:2]))
+            if not rr['gap_mm'][0] <= gap <= rr['gap_mm'][1] or abs(m[0]) > rr['side_off_mm']:
+                raise Stop(f'REAR_PLATE_ODD {np.round(m[:2], 1).tolist()}')
+        return kind, m
+
+    def no_grasp(self, why):
+        """잡을 것이 없거나 놓을 곳이 모자람: 아무것도 잡지 않고 0 자세로 간 뒤 이유를 알림."""
+        self.rest()
+        raise Stop(why)
+
+    def grasp_first(self):
+        """[신규 2026-12-23] 사용자: 거치대의 접시가 두 개면 뒤(화면 위쪽) 접시를, 한 개면 그 접시를 잡음.
+
+        원래 옮기던 자리의 접시는 거치대 자세 2 에서 예전 방법으로 재고(배경 맞춤으로 카메라 틀어짐을 빼고, 실물에서 맞춘 값),
+        뒤 접시는 거치대 자세 1 의 같은 사진에서 잰 두 접시의 차이를 더함. 뒤 접시만 있으면 그 사진의 자리를 바로 씀
+        (one_off·one_ang: 거치대 자세 2 로 잰 값과의 차이). 마지막 자리는 늘 근접 사진이 맞춤.
+
+        Returns:
+            bool: 옮길 접시가 하나 더 있으면 True.
+        """
+        rr, front, reg_why = GR['rear'], None, None
+        self.raw('04_obs', M.POSE_OBS, one=True, fast=M.FAST, miss_max=OBS_MISS_MAX)
+        self.fb('observe', 0.3)
+        try:
+            self.cam_register()
+        except Stop as why:      # 원래 자리에 접시가 없으면 기준 사진과 달라 안 맞을 수 있음 → 개수를 보고 정함
+            if not str(why).startswith('CAM_REG_FAIL'):
+                raise
+            reg_why = why
+        if reg_why is None:
+            o = self.stable_look('obs', 3)
+            if o is not None and self.plausible(o[0], 'obs'):
+                front = o + ('obs',)
+        self.raw('04_obs1', M.POSE_OBS1, one=True, fast=M.FAST, miss_max=OBS_MISS_MAX)   # 읽은 관절로 계산하므로 덜 가도 됨
+        self.fb('observe_two', 0.33)
+        kind, m = self.look_plates()
+        if front is not None and kind in ('rear', 'none'):
+            raise Stop(f'PLATES_UNCLEAR {kind}, obs=front')
+        if kind == 'none':
+            self.no_grasp('PLATE_NOT_SEEN')
+        if kind == 'both' and self.free < 2:
+            self.no_grasp(f'TRAY_NOT_READY plates=2 reach={self.free}')
+        self.yaw_max = float(rr['yaw_max']) if kind != 'front' else type(self).yaw_max
+        try:
+            if kind == 'rear':
+                if reg_why is not None:
+                    self.last_cam(reg_why)
+                self.yaw = float(m[2] - REF['plaus']['angle_ref'])
+                self.gest = np.array([m[0], m[1], GZ0[2] - rr['one_dz'] + rr['up_mm']])
+                de, dz, ang, where = m[:2] - self.front_xy(), rr['one_dz'], float(m[2]), 'one'
+            else:
+                if reg_why is not None:
+                    raise reg_why
+                # 거치대 자세 2 로 돌아 지나감: 접시로 들어가는 길을 예전과 같게(한 개일 때)
+                if front is None:
+                    self.raw('04_obs_again', M.POSE_OBS, one=True, fast=M.FAST, miss_max=OBS_MISS_MAX)
+                    front = self.observe()
+                elif kind == 'front':
+                    self.via('04_back', np.asarray(M.POSE_OBS, float) - BIAS, fast=M.FAST)
+                e_obs, d_obs, ang, where = front
+                self.aim(e_obs, d_obs, ang)
+                de, dz = e_obs - OBS_E, d_obs - D_LAST
+                if kind == 'both':
+                    self.yaw += float(m[2])
+                    self.gest = self.gest + [m[0], m[1], rr['up_mm']]     # 뒤 접시는 1~2 mm 높음(사용자)
+                    ang, where = ang + float(m[2]), where + '+two'
+            if abs(self.yaw) > max(self.yaw_max, REF['plaus']['angle_tol']):
+                raise Stop(f'PLATE_ROTATED {self.yaw:.1f}')
+            self.floor = self.gest[2] - 4
+            self.grasp_aimed(de=de, dz=dz, ang=ang, where=where)
+        finally:
+            self.yaw_max = type(self).yaw_max
+        return kind == 'both'
+
+    def last_cam(self, why):
+        """배경 맞춤이 안 됐을 때(원래 자리가 비어 있음) 지난번 맞춘 카메라 자리를 씀. 없으면 why 로 멈춤."""
+        try:
+            self.camw = np.array(json.loads((STATE / 'cam_reg_last.json').read_text())['w'], float)
+        except (OSError, ValueError, KeyError):
+            raise why from None
+        self.log(step='cam_reg_last', rot=round(self.cam_rot(), 2), why=str(why))
+
+    def grasp_aimed(self, de, dz, ang, where):
+        """정한 자리(gest)·각도(yaw)로 들어가 근접 사진으로 맞춘 뒤 잡고 똑바로 듦."""
         gdz = GR['gdz']
         qi = self.at(G0, [self.gest[0] - GZ0[0], self.gest[1] - GZ0[1], self.gest[2] + gdz - GZ0[2]])
         # [수정 2026-12-22] 사용자: 집게에 접시를 직접 끼워 찍은 정답 사진의 옆 위치(key_dxy mm)에 맞춰 잡음(없으면 0, 예전과 같음)
@@ -1194,9 +1464,11 @@ class Transfer:
             if e is None:
                 self.moves('abort_up', self.at(qi, [0, 0, 24]))
                 raise Stop('NO_PLATE_AT_GRASP')
-            turn = self.near_yaw if GR.get('yaw_max') else 0.0
+            turn = self.near_yaw if self.yaw_max else 0.0
             if np.all(np.abs(np.asarray(e, float) - key) <= GR['tol']) and abs(turn) <= GR.get('yaw_tol', 90.0):
                 break
+            if k == 2 and np.all(np.abs(np.asarray(e, float) - key) <= GR.get('tol_last', 0.0)):
+                break       # [수정 2026-12-23] 시험용: 세 번 맞춘 뒤 이만큼 안이면 잡음(calib 에 없으면 예전과 같음)
             if k == 2:
                 self.moves('abort_up', self.at(qi, [0, 0, 24]))
                 raise Stop('NOT_ALIGNED')
@@ -1207,7 +1479,7 @@ class Transfer:
             # 바꾸지 않는 push 관절(J1·J6)만 읽은 값으로 바꾼 자세에서 보정(J2~J5 는 목표 그대로, 높이 문제 없음)
             base = self.actual_base(qi)
             step = self.turned(-0.8 * (np.asarray(e, float) - key))
-            if abs(self.yaw + turn) > max(GR.get('yaw_max', 0.0), REF['plaus']['angle_tol']):
+            if abs(self.yaw + turn) > max(self.yaw_max, REF['plaus']['angle_tol']):
                 self.moves('abort_up', self.at(qi, [0, 0, 24]))
                 raise Stop(f'PLATE_ROTATED {self.yaw + turn:.1f}')
             self.yaw += turn            # 근접 사진에서 남은 각도만큼 더 돌림
@@ -1242,7 +1514,10 @@ class Transfer:
         uj, ud = self.uni_joint()
         if uj is not None:
             qf[uj] -= ud * float(GR['uni'].get('first_back', 0.0))
-        self.moves('05_approach', self.at(qi, [0, 0, GR['swing_h']]), self.at(qi, [0, 0, 24]), qf, one=True)
+        # [수정 2026-12-23] 15:43 실물: J6 가 5.1° 덜 가 아래의 밀기·다시 들어가기를 해 보기 전에 MOVE_NOT_REACHED(4°)로
+        # 멈춤 → 빈손으로 다가가는 이 이동은 관측 자세와 같은 기준. 끝내 덜 가면 아래에서 APPROACH_BLOCKED
+        self.moves('05_approach', self.at(qi, [0, 0, GR['swing_h']]), self.at(qi, [0, 0, 24]), qf, one=True,
+                   miss_max=OBS_MISS_MAX)
         short = self.push('05_approach', qf)   # [수정 2026-12-19] 사용자 OK: J1 이 2.5° 덜 가 근접 확인이 빗나감(run13) → 채운 뒤 봄
         # [수정 2026-12-21] 사용자 OK(C0004): 밀고도 push_max 넘게 덜 갔으면(걸림, 12-18 17:14·12-19 14:04·14:21·C0004
         # 모두 J1 33~34·J6 -9.5~-11 에서 4 s 멈춤) 그 자리에서 다시 맞추지 않고 swing_h 위로 올라갔다 다시 들어감
@@ -1250,7 +1525,8 @@ class Transfer:
             if np.max(np.abs(short)) <= GR['push_max']:
                 break
             self.log(step='approach_blocked', n=n, short=short)
-            self.moves(f'05_retry{n}', self.at(qi, [0, 0, GR['swing_h']]), self.at(qi, [0, 0, 24]), qf, one=True)
+            self.moves(f'05_retry{n}', self.at(qi, [0, 0, GR['swing_h']]), self.at(qi, [0, 0, 24]), qf, one=True,
+                       miss_max=OBS_MISS_MAX)
             short = self.push(f'05_retry{n}', qf)
         if np.max(np.abs(short)) > GR['push_max']:
             self.moves('abort_up', self.at(qi, [0, 0, 24]))
@@ -1265,12 +1541,48 @@ class Transfer:
     def keep_photo(self, tag):
         """[추가 2026-12-23] 손안의 접시를 기록용으로 한 장 남김(놓기 어긋남 원인 확인). 카메라가 끊겨도 계속 감."""
         try:
-            self.snap(tag)
+            img = self.snap(tag)
             self.log(step='keep_photo', tag=tag, q=self.read())
+            return img
         except Stop as why:
             if not str(why).startswith('CAMERA_LOST'):
                 raise
             self.log(step='keep_photo', tag=tag, why=str(why))
+
+    def held_look(self, img):
+        """[신규 2026-12-23] 손에 든 접시 사진 → (기준에서 어긋난 자리 e mm(잡기 때의 base 방향), 돌아간 각도 도(사진에서 시계 방향 +)). 못 찾으면 None."""
+        d = self.v.detect_plate(img, open_left=True) if img is not None else None
+        if not d:
+            return None
+        h, key = TR['held'], GR['key_ang']
+        px = np.array([np.polyval(d['right'], 200.0), np.polyval(d['top'], 420.0)])
+        top, right = (float(np.degrees(np.arctan(d[k][0]))) for k in ('top', 'right'))
+        e = np.linalg.solve(JG * D_REF / (D_REF + GR['gdz']), px - h['px'])
+        return e, ((top - key[0]) - (right - key[1])) / 2 - h['ang']
+
+    def held_fix(self, img):
+        """[신규 2026-12-23] 사용자: 놓기 직전 손에 든 접시 사진으로 놓는 자리와 각도를 고침.
+
+        집게가 닫힐 때 접시가 매번 다르게 밀리고 돌아 홈에 걸쳤음(14:29·14:36 실물). 카메라와 집게가 함께 움직이므로
+        사진 속 접시 자리가 곧 손안의 자리. 잘 들어간 접시들의 사진(calib tray.held)과 다른 만큼만 옮김.
+        접시를 못 찾거나 차이가 한도를 넘으면 예전 계산대로 놓음.
+        """
+        h, pl = TR.get('held'), self.pl
+        got = self.held_look(img) if h else None
+        if got is None:
+            self.log(step='held_fix', used=False, why='접시 못 찾음' if h else 'calib 없음')
+            return
+        e, ang = got
+        dxy = pl['dxy'] + np.array(h['dxy']) + RZ90[:2, :2] @ e
+        dyaw = float(pl['dyaw'] + h['turn'] - ang)
+        ok = bool(np.max(np.abs(e)) <= h['max_mm'] and abs(ang) <= h['max_deg']
+                  and np.linalg.norm(dxy) <= TR['max_mm'] and abs(dyaw) <= TR['max_yaw'])
+        self.log(step='held_fix', used=ok, e=e, ang=round(ang, 2), dxy=dxy, dyaw=round(dyaw, 2))
+        if not ok:
+            return
+        pl.update(place_qs(dxy, dyaw, pl['z_rel'] + float(TR.get('open_up', 0.0))))
+        self.moves('10_held_fix', pl['pre'], one=True, fast=M.CARRY_FAST)
+        self.push('10_held_fix', pl['pre'], TR['push_joints'])
 
     def place_by_camera(self):
         """10~13 자세 16 대신: 찾아 둔 홈에 맞춰 내려놓고 열기 → 위로 → 결과 사진."""
@@ -1296,7 +1608,7 @@ class Transfer:
         self.moves('10_preplace', pl['pre'], one=True, fast=M.CARRY_FAST)
         self.push('10_preplace', pl['pre'], TR['push_joints'])   # [수정 2026-12-19] 덜 간 손목을 채워 평평한 자세에서 내리기 시작
         self.check_held('PLATE_LOST_BEFORE_PLACE')
-        self.keep_photo('held_pre')
+        self.held_fix(self.keep_photo('held_pre'))
         # [수정 2026-12-18] 27·13 mm 경유점에서 멈추지 않고 한 번에 부드럽게 내림(사용자: 뚝뚝 끊김).
         # 걸리는 시간은 전과 같게(약 2.8 s: fast 0.55 → 보통 이동의 1/0.55 배)
         self.moves('11_place', *pl['down'], pl['place'], one=True, fast=0.55)
@@ -1316,13 +1628,15 @@ class Transfer:
         self.fb('tray_obs', 0.95)
         self.goto_tray_obs('14_tray_obs')
         if self.obs0 and 'pick' in self.obs0:
+            if self.view is not None:      # 놓기 전과 같은 곳에서 봄
+                self.raw('14_view', self.view, one=True, fast=M.FAST)
+                self.pause(0.8 * M.PAUSE)
             self.place_check_obs()
 
     def place_check_obs(self):
         """[신규 2026-12-22] 놓은 뒤 관측 자세 사진으로 접시가 홈에 들어갔는지 확인.
 
-        접시가 들어가면 접시 몸통이 홈의 파란 테두리를 모두 덮고, 걸쳐 있으면 테두리가 드러남. 고른 홈이 지금 사진에서 있을
-        자리를 읽은 관절로 계산하고 남은 홈이 실제로 보이는 자리로 고친 뒤, 그 안의 파란 넓이를 놓기 전 사진과 비교.
+        고른 홈이 지금 사진에서 있을 자리를 읽은 관절로 계산하고 남은 홈이 실제로 보이는 자리로 고친 뒤, 접시 중심과 비교.
         접시 중심은 테두리 높이(rim_h)에서 계산하므로 테두리가 홈보다 높아 생기는 시차가 빠짐.
         예전 검사(place_check)는 들어간 place_1 을 11.9 mm 불합격, 걸친 place_2 를 7.5 mm 합격으로 봄.
         """
@@ -1335,37 +1649,37 @@ class Transfer:
         c = far_px(q, o['xy']) + fix
         move = c - np.asarray(o['pick']['c'], float)
         blue0 = self.blue_in(o['img'], o['pick']['box'], (0.0, 0.0))
-        d = self.plate_at(img, c)
-        seen = self.blue_in(img, o['pick']['box'], move, d) / max(blue0, 1)
-        if not d:
-            self.place_fail = (f'PLACE_CHECK_NOT_SEATED blue={seen:.2f}' if 0.9 > seen > TR['far']['blue_max']
-                               else 'PLACE_CHECK_NO_PLATE')
+        # [수정 2026-12-23] 사용자: 홈이 접시 바닥보다 약 4 mm(gap_mm) 넓어 들어가도 파란 선이 보임(들어간 접시 12개 0.05~0.61).
+        # 파란 비율로 정하던 것을 접시와 홈의 중심 거리로 바꿈: 들어간 접시는 여유의 절반 + 재는 오차(err_mm) 안에만 있음.
+        # 원래: seen > blue_max 면 NOT_SEATED, dist > place_ok_mm 면 FAIL. 파란 비율은 기록만
+        f = TR['far']
+        blue0 = self.blue_in(o['img'], o['pick']['box'], (0.0, 0.0))
+        seen = self.blue_in(img, o['pick']['box'], move) / max(blue0, 1)
+        eye, best = far_ray(q, None)[1], None
+        for quad in self.v.plate_quads(img):
+            # 접시 안쪽 테두리 네 모서리 → 테두리 높이(rim_h, 홈 면에서 mm)의 점 → 중심
+            p = np.mean([far_ray(q, px - fix, f['z'] + f['rim_h'])[:2] for px in quad], 0)
+            err = p - P16_XYZ[:2] - np.array(f['c']) - o['xy']
+            if best is None or np.linalg.norm(err) < np.linalg.norm(best):
+                best = err
+        limit = f['gap_mm'] / 2 + f['err_mm']
+        if best is None or np.linalg.norm(best) > f['near_mm']:      # 이 홈 둘레에 접시가 없음(옆 홈의 접시는 세지 않음)
+            self.place_fail = 'PLACE_CHECK_NO_PLATE'
             self.log(step='place_check', where='obs', blue=round(seen, 3), plate=None, ok=False)
             return
-        # 접시 중심: 접시 안쪽 테두리의 가운데 px 에서 테두리 높이(rim_h, 홈 면에서 mm)의 점을 구함
-        y = (d['top_y'] + d['box'][3]) / 2
-        mid = np.array([(np.polyval(d['left'], y) + np.polyval(d['right'], y)) / 2, y]) - fix
-        eye, low = far_ray(q, None)[1], far_ray(q, mid)
-        p = low + (eye - low) * TR['far']['rim_h'] / (eye[2] - low[2])
-        err = p[:2] - P16_XYZ[:2] - np.array(TR['far']['c']) - o['xy']
-        dist = float(np.linalg.norm(err))
-        if seen > TR['far']['blue_max']:
-            self.place_fail = f'PLACE_CHECK_NOT_SEATED blue={seen:.2f} dist={dist:.1f}'
-        elif dist > TR['place_ok_mm']:
-            self.place_fail = f"PLACE_CHECK_FAIL dist={dist:.1f} ang={d['angle_deg']:.1f}"
-        else:
-            self.place_fail = None
-        self.log(step='place_check', where='obs', blue=round(seen, 3), plate_minus_groove_mm=err, dist=round(dist, 2),
+        dist = float(np.linalg.norm(best))
+        self.place_fail = None if dist <= limit else f'PLACE_CHECK_NOT_SEATED dist={dist:.1f} limit={limit:.1f}'
+        self.log(step='place_check', where='obs', blue=round(seen, 3), plate_minus_groove_mm=best, dist=round(dist, 2),
                  fix_px=fix, ref=bool(gap), ok=self.place_fail is None)
 
     def plate_at(self, img, c):
         """홈 자리 c(px) 둘레의 접시. 접시 위쪽이 사진 위 끝에 닿으면(place_3) 위에 검은 여백을 붙여(끊긴 테두리를 이음) 찾고 좌표를 되돌림."""
-        d = self.v.detect_plate(img, open_left=False)
+        d = self.v.detect_plate(img, open_left=False, near=c)   # [수정 2026-12-23] 두 개 놓았을 때 이 홈의 접시
         if d:
             return d
         n = 40
         d = self.v.detect_plate(self.v.cv2.copyMakeBorder(img, n, 0, 0, 0, self.v.cv2.BORDER_CONSTANT,
-                                                          value=(20, 20, 20)), open_left=False)
+                                                          value=(20, 20, 20)), open_left=False, near=(c[0], c[1] + n))
         if not d or np.hypot(d['cx'] - c[0], (d['top_y'] + d['box'][3]) / 2 - n - c[1]) > 60:
             return None
         d['top'][1] -= n

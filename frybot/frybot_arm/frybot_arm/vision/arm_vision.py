@@ -86,16 +86,19 @@ def _hsv(img):
     return hsv[..., 0], hsv[..., 1], hsv[..., 2]
 
 
-def _clean(m):
-    m = cv2.morphologyEx(m.astype(np.uint8) * 255, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+def _clean(m, close=5):
+    m = cv2.morphologyEx(m.astype(np.uint8) * 255, cv2.MORPH_CLOSE, np.ones((close, close), np.uint8))
     return cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
 
 
-def ink_mask(img):
-    """검은 테두리: 주변 흰색보다 확실히 어두운 곳(색상은 보지 않음)."""
+def ink_mask(img, close=5, dark=0.55, top=120):
+    """검은 테두리: 주변 흰색보다 확실히 어두운 곳(색상은 보지 않음). close: 끊긴 칠을 잇는 폭(px).
+
+    dark, top: 둘레 흰색의 이 비율보다, 그리고 이 밝기보다 어두우면 칠.
+    """
     _, _, v = _hsv(img)
     white = cv2.dilate(cv2.GaussianBlur(v, (0, 0), 2), np.ones((41, 41), np.uint8))
-    return _clean(v < np.minimum(0.55 * white, 120))
+    return _clean(v < np.minimum(dark * white, top), close)
 
 
 def inkness(img):
@@ -172,15 +175,38 @@ def _candidates(m, open_left=False):
     return lab, out
 
 
-def detect_plate(img, ring_min=0.75, open_left=False):
+GLOSS = ((9, 0.55, 120), (9, 0.65, 150), (13, 0.72, 170))   # 근접 사진에서 테두리가 반사될 때 차례로 넓혀 보는 (잇는 폭, 비율, 밝기)
+
+
+def detect_plate(img, ring_min=0.75, open_left=False, near=None):
+    """접시 안쪽 테두리(_detect). 근접 사진(open_left)에서 못 찾으면 검은 칠의 기준을 넓혀 다시 봄.
+
+    [수정 2026-12-23] 14:13 실물: 접시가 화면 안에 다 있는데 오른쪽 검은 테두리 아래가 빛을 반사해 끊겨 NO_PLATE_AT_GRASP.
+    먼저 예전 기준으로 보므로 예전에 찾던 사진의 결과는 그대로.
+    """
+    d = _detect(img, ink_mask(img), ring_min, open_left, near)
+    for close, dark, top in GLOSS if open_left else ():
+        if d is not None:
+            break
+        hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+        blue = (hsv[..., 0] >= BLUE_H[0]) & (hsv[..., 0] <= BLUE_H[1]) & (hsv[..., 1] > BLUE_S)   # 쟁반의 파란 홈은 칠이 아님
+        d = _detect(img, np.where(blue, 0, ink_mask(img, close, dark, top)).astype(np.uint8), ring_min, open_left, near)
+        # 근접 사진의 접시는 화면 폭의 절반을 넘고 위 테두리가 위쪽 절반에 있음
+        if d and (d['box'][2] - d['box'][0] < 0.55 * img.shape[1] or d['top_y'] > 0.6 * img.shape[0]):
+            d = None
+    return d
+
+
+def _detect(img, m, ring_min, open_left, near):
     """접시 안쪽 테두리. open_left: 왼쪽이 화면 밖인 근접 사진도 받음(위·오른쪽만 잼).
+
+    [수정 2026-12-23] near(px): 접시가 여럿 보일 때 이 자리에 가장 가까운 것(쟁반에 두 개 놓은 뒤 확인용). 없으면 예전과 같음.
 
     Returns:
         dict(top=[기울기, 절편] y(x), left/right=[기울기, 절편] x(y), cx, top_y,
         width, angle_deg, box=[x0, y0, x1, y1]) 또는 None.
     """
     h, w = img.shape[:2]
-    m = ink_mask(img)
     lab, cands = _candidates(m, open_left)
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     best, best_score = None, 0.0
@@ -199,6 +225,8 @@ def detect_plate(img, ring_min=0.75, open_left=False):
         bright = float(np.median(hsv[..., 2][look > 0]))
         sat = float(np.median(hsv[..., 1][look > 0]))
         score = a * ring_ink * (bright > 120) * (sat < 80)
+        if near is not None and score > 0:
+            score = 1.0 / (1.0 + float(np.hypot(x + bw / 2 - near[0], y + bh / 2 - near[1])))
         if ring_ink >= ring_min and score > best_score:
             best, best_score = (i, x, y, bw, bh), score
     if best is None:
@@ -237,6 +265,83 @@ def detect_plate(img, ring_min=0.75, open_left=False):
     return dict(top=ty.tolist(), left=left, right=right.tolist(), cx=cx, top_y=top_y,
                 width=width, angle_deg=float(np.degrees(np.arctan(ty[0]))),
                 box=[int(x), int(y), int(x + bw), int(y + bh)])
+
+
+def _edge_line(pts):
+    """점들의 직선(가운데 점, 방향). 벗어난 점은 네 번 덜어 냄."""
+    for _ in range(4):
+        m = pts.mean(0)
+        u = np.linalg.svd(pts - m, full_matrices=False)[2][0]
+        r = np.abs((pts - m) @ np.array([-u[1], u[0]]))
+        pts = pts[r <= max(1.0, 2.0 * float(np.median(r)))]
+    return m, u
+
+
+def _quad(ink, hole):
+    """접시 안쪽(참·거짓)의 네 모서리 px(왼위, 오른위, 오른아래, 왼아래). 못 재면 None."""
+    cs = cv2.findContours(hole.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
+    p = max(cs, key=len)[:, 0].astype(float)
+    b = cv2.boxPoints(cv2.minAreaRect(p.astype(np.float32))).astype(float)
+    k = b - b.mean(0)
+    b = b[np.argsort(np.arctan2(k[:, 1], k[:, 0]))]      # 화면에서 시계 방향
+    b = np.roll(b, -int(np.argmin(b.sum(1))), 0)
+    lines = []
+    for a, e in zip(b, np.roll(b, -1, 0)):
+        n = np.linalg.norm(e - a)
+        d = (e - a) / n
+        out = np.array([d[1], -d[0]])
+        along, off = (p - a) @ d / n, np.abs((p - a) @ out)
+        q = p[(along > 0.12) & (along < 0.88) & (off < 14)]
+        if len(q) < 30:
+            return None
+        lines.append(_edge_line(_refine(ink, q, tuple(out))))
+    pts = []
+    for (m1, u1), (m2, u2) in zip([lines[3]] + lines[:3], lines):
+        pts.append(m1 + u1 * np.linalg.solve(np.c_[u1, -u2], m2 - m1)[0])
+    return np.array(pts)
+
+
+def _blue_share(hsv, where):
+    """그 자리에서 홈 테두리의 파란색인 비율."""
+    p = hsv[where]
+    return float(((p[:, 0] >= BLUE_H[0]) & (p[:, 0] <= BLUE_H[1]) & (p[:, 1] > BLUE_S) & (p[:, 2] >= BLUE_V)).mean())
+
+
+def plate_quads(img, ring_min=0.75):
+    """[신규 2026-12-23] 사진에 다 보이는 접시마다 안쪽 테두리 네 모서리(화면 위쪽 접시부터).
+
+    접시 두 개가 거의 붙어 있으면 테두리 칠이 빛에 끊겨 하나를 놓침(12-23 13:08 앞 접시) → 끊긴 칠을 잇는 폭을
+    넓혀 가며 찾고, 모서리는 칠의 정도(inkness)로 다시 맞춤.
+
+    Args:
+        img: BGR 사진.
+        ring_min: 둘레가 칠인 비율의 최소.
+
+    Returns:
+        list[np.ndarray]: 접시마다 4x2 px(왼위, 오른위, 오른아래, 왼아래).
+    """
+    ink, hsv, out = inkness(img), cv2.cvtColor(img, cv2.COLOR_BGR2HSV), []
+    # [수정 2026-12-23] 놓은 뒤 사진에서 테두리가 빛에 옅어져 끊기면(run4·7·8) 접시를 못 찾음 → 근접 사진처럼 칠의 기준을 넓혀 다시 봄
+    for close, dark, top in ((5, 0.55, 120), (9, 0.55, 120), (13, 0.55, 120)) + GLOSS[1:]:
+        m = ink_mask(img, close, dark, top)
+        lab, cands = _candidates(m)
+        for i, x, y, bw, bh, a in cands:
+            c = np.array([x + bw / 2, y + bh / 2])
+            if any(np.linalg.norm(q.mean(0) - c) < 40 for q in out):
+                continue
+            hole = lab == i
+            r = max(4, int(0.03 * np.sqrt(a)))
+            ring = cv2.dilate(hole.astype(np.uint8), np.ones((2 * r + 1, 2 * r + 1), np.uint8)) > hole
+            if (float((m[ring] > 0).mean()) < ring_min or np.median(hsv[..., 2][hole]) <= 120
+                    or np.median(hsv[..., 1][hole]) >= 80):
+                continue
+            # 기준을 넓히면 빈 홈의 파란 선도 칠로 보임 → 둘레가 홈의 파란색이면 접시가 아님
+            if top > 120 and _blue_share(hsv, ring) > 0.5:
+                continue
+            q = _quad(ink, hole)
+            if q is not None:
+                out.append(q)
+    return sorted(out, key=lambda q: q[:, 1].mean())
 
 
 def rim_dark(img, d, off=7):
@@ -303,6 +408,14 @@ def grooves(img):
         ang = ((ang + 45) % 90) - 45
         mo = cv2.moments(c)
         mc = (mo['m10'] / mo['m00'], mo['m01'] / mo['m00']) if mo['m00'] else (x + w / 2, y + hh / 2)
+        # [수정 2026-12-23] 쟁반을 옮긴 시험(14:53): 왼쪽 홈의 한 변이 사진 끝에 닿아 테두리가 끊기면 윤곽 넓이가 선 넓이만
+        # 나와 홈으로 세지 못함. 세 변이 다 보여 크기가 거의 정사각형이면 바깥 네모의 넓이·중심을 씀(ok 는 그대로 False)
+        if not inside and area < GROOVE_MIN_AREA and 0.85 < a / max(b, 1) < 1.18:
+            hull = cv2.convexHull(c)
+            full = cv2.contourArea(hull)
+            if full > max(GROOVE_MIN_AREA, 0.85 * a * b) and ink / full < GROOVE_FILL_MAX:
+                area, mo = full, cv2.moments(hull)
+                mc = (mo['m10'] / mo['m00'], mo['m01'] / mo['m00'])
         ok = bool(area > GROOVE_MIN_AREA and inside and 0.7 < a / max(b, 1) < 1.4)
         out.append(dict(ok=ok, area=int(area), c=[round(mc[0], 1), round(mc[1], 1)],
                         wh=[round(a, 1), round(b, 1)], ang=round(ang, 2), box=[x, y, w, hh],
