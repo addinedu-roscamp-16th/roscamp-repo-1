@@ -105,6 +105,26 @@ def summarize(path):
             f'{r["event"]}={r["result"]}' for r in rows
             if r['event'].startswith('SET_')) or '-'),
     ]
+    # [수정 2026-12-23] 작업 지시 99: 서빙 묶기 기록이 있을 때만 한 줄.
+    # 출발 사유(BUNDLE_GO 의 result)별 건수와 조리대에서 기다린 시간
+    gos = [r for r in rows if r['event'] == 'BUNDLE_GO']
+    stuck = sum(1 for r in rows if r['event'] == 'ALERT'
+                and r['reason'].startswith('BUNDLE_STUCK'))
+    if gos or c('BUNDLE_WAIT') or c('BUNDLE_JOIN'):
+        why = {}
+        for r in gos:
+            why[r['result']] = why.get(r['result'], 0) + 1
+        waited = [float(r['reason'].split('waited=')[1]) for r in gos
+                  if 'waited=' in r['reason']]
+        lines.append(
+            f'서빙 묶기: 붙임 {c("BUNDLE_JOIN")} / 대기 시작 '
+            f'{c("BUNDLE_WAIT")} / 출발 '
+            + (', '.join(f'{k} {v}' for k, v in sorted(why.items()))
+               or '-')
+            + f' / 가져옴 {c("BUNDLE_TAKE")} / 뺌 {c("BUNDLE_DROP")}'
+            f' / 기다림 (s) {f(waited)}'
+            # [수정 2026-12-23] 작업 지시 99 보충 2: 막힘 알람 건수
+            + f' / 막힘 알람 {stuck}')
     return '\n'.join(lines)
 
 

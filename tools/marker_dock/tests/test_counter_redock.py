@@ -25,6 +25,9 @@ class Robot:
 
     def __init__(self):
         self.stop_dist, self.target = 0.03, adc.COUNTER_ID
+        # [수정 2026-12-23] 작업 지시 98(T-157): 조리대 모드가 align_tol 도
+        # 바꿔서 원본 노드에 있는 값을 대역에도 둠
+        self.align_tol, self.shifts, self.offset = 0.025, 0, None
         self.state, self.odom = 'SETTLE', (0.0, 0.0, 0.0)
         self.cmd_v = self.cmd_w = self.front_offset = self.t_start = 0.0
         self.points, self.sweep, self.travelled = None, [], None

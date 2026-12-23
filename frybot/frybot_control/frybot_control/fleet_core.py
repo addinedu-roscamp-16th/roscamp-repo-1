@@ -127,6 +127,9 @@ ESTOP_STUCK_SEC = 20.0
 # [수정 2026-12-05] 작업 지시 29 Q-2: 상태 보고가 이 시간(초) 넘게 없으면
 # 끊김(온라인 해제). 끊김 판정과 이동 거절 문구가 함께 씀
 STATUS_TIMEOUT_SEC = 1.0
+# [수정 2026-12-23] 작업 지시 99: 서빙 묶기에서 조리가 끝난 뒤 매장이
+# 그 접시의 서빙을 요청하기까지 기다리는 여유(초)
+BUNDLE_SERVE_GRACE = 10.0
 
 
 # [수정 2026-12-05] 작업 지시 29 Q-3: 로봇 id 끝의 숫자 전체
@@ -205,6 +208,12 @@ class Task:
     # [수정 2026-12-17] 작업 지시 72: 조리가 끝나기 전에 만든 SERVE 가 기다리는
     # COOK 임무 id('' = 음식이 이미 준비됨)
     cook_id: str = ''
+    # [수정 2026-12-23] 작업 지시 99: 쟁반 칸(1부터, 0 = 정하지 않음.
+    # tray_capacity
+    # 2 이상일 때만 LOAD·UNLOAD 의 params_json 에 실음)과 묶기 대기를 끝낸
+    # 이유('' = 아직 판단 전. full timeout none left canceled 등)
+    tray_slot: int = 0
+    bundle_end: str = ''
 
 
 @dataclass
@@ -368,6 +377,18 @@ class Robot:
     # 오면 지움. estop_stuck 은 상한을 넘겨 알람을 낸 동안(화면 알람)
     estop_stale: list = None
     estop_stuck: bool = False
+    # [수정 2026-12-23] 작업 지시 99: 서빙 묶기. riders 는 task 와 함께
+    # 쟁반에 실린 같은 주문의 다른 SERVE(실린 순서), bundle_since 는 조리대에서
+    # 남은 접시를 기다리기 시작한 시각(None = 기다리지 않음), bundle_kick 은
+    # 앞 임무를 놓은 뒤 팔 작업 결과가 오면 다음 임무를 이어 갈지
+    riders: list = field(default_factory=list)
+    bundle_since: float = None
+    bundle_kick: bool = False
+    # [수정 2026-12-23] 작업 지시 99 보충 2:
+    # 기다림이 스스로 풀리지 않는 이유(COOK_SUSPENDED,
+    # NO_SLOT, '' = 없음)와 그 알람 이력을 남겼는지
+    bundle_stuck: str = ''
+    bundle_alarmed: bool = False
 
 
 class CookJob:
@@ -505,6 +526,12 @@ class FleetCore:
             각이 이 안이면 돌지 않음(도, 작업 지시 93).
         front_alarm_sec: 로봇이 FRONT_BLOCKED(앞이 막혀 섬)를 이 시간(초)
             넘게 보고하면 관리자 알람. 0 이면 내지 않음(작업 지시 76).
+        tray_capacity: 한 로봇이 한 번에 싣는 접시 수. 2 이상이면 같은
+            주문(order_id)·같은 받는 곳의 남은 접시를 조리대에서 기다렸다가
+            함께 싣고 출발(서빙 묶기). 1 이면 예전과 같음(작업 지시 99).
+            보충 2(2026-12-23): bundle_wait_sec 삭제. 사용자 결정
+            "무조건 음식을 다 실어야 출발". 같은 주문의 남은 접시가 모두
+            실리거나 취소될 때까지 기다림. 같은 주문은 연달아 조리.
 
     [수정 2026-12-11] 작업 지시 47 C-10(T-109): 인자 cook_cell 삭제. 볶음밥은
     늘 양팔 조리 셀 공정.
@@ -536,7 +563,15 @@ class FleetCore:
                  serve_lead_sec=0.0, front_alarm_sec=0.0,
                  restart_voice_sec=0.0, incident_file='',
                  greet_wait_sec=10.0, greet_turn_tol_deg=25.0,
-                 serving_arm_always_online=True):
+                 serving_arm_always_online=True,
+                 tray_capacity=1):
+        # [수정 2026-12-23] 작업 지시 99 보충 2:
+        # 인자 bundle_wait_sec(보충 1 기본 300초)
+        # 삭제. 사용자 결정으로 시간 제한 없이 다 실어야 출발
+        # [수정 2026-12-23] 작업 지시 99: 한 로봇이 한 번에 싣는 접시 수
+        # (1 = 묶지 않음, 예전과 같음)와 같은 주문의 남은 접시를 기다리는
+        # 최대 시간(초)
+        self.tray_capacity = max(1, int(tray_capacity))
         # [수정 2026-12-17] 작업 지시 78(T-139): 정지를 풀 때 재출발 음성이
         # 시작되기를 기다리는 최대 시간(초, 0 = 음성 없이 바로)
         self.restart_voice_sec = restart_voice_sec
@@ -875,6 +910,7 @@ class FleetCore:
         # [수정 2026-12-11] 작업 지시 47 B(R10-06, T-108): 배터리 기록
         self._log_battery()
         self._early_serve_tick()  # [수정 2026-12-17] 작업 지시 72
+        self._bundle_tick()  # [수정 2026-12-23] 작업 지시 99
         self._restart_tick()  # [수정 2026-12-17] 작업 지시 78(T-139)
         self.inc.tick()
         self._schedule()  # 대기 임무 배정·재배정
@@ -1405,6 +1441,9 @@ class FleetCore:
         """임무 t 를 로봇 r 에 배정하고 첫 단계를 시작한다."""
         t.robot_id, t.state, t.assigned_at, t.pi = r.id, 'IN_PROGRESS', self.now, 0
         t.hold_left = -1.0  # [수정 2026-12-16] 작업 지시 66
+        # [수정 2026-12-23] 작업 지시 99: 새로 맡으면 쟁반 칸·묶기 판단을 새로
+        t.tray_slot, t.bundle_end = 0, ''
+        r.bundle_since = None
         # [수정 2026-12-17] 작업 지시 72: 전 로봇의 대기 단계를 지움
         self.cq.strip(t)
         r.task, r.returning = t, False
@@ -1448,6 +1487,8 @@ class FleetCore:
                      # [수정 2026-12-17] 작업 지시 72: 조리대 차례를 가졌거나
                      # 줄에 선 로봇은 바꾸지 않음
                      and not self.cq.busy(t.robot_id)
+                     # [수정 2026-12-23] 작업 지시 99: 묶인 로봇은 바꾸지 않음
+                     and not self.robots[t.robot_id].riders
                      and t.rebalanced < 2 and self.now - t.assigned_at >= 6.0]
             if open_:
                 robots = free + [self.robots[t.robot_id] for t in open_]
@@ -1522,8 +1563,11 @@ class FleetCore:
         Returns:
             임무 목록.
         """
+        # [수정 2026-12-23] 작업 지시 99: 같은 주문을 싣는 로봇에게
+        # 남길 접시는 뺌
         pend = [t for t in self.tasks.values()
-                if t.state == 'PENDING' and t.type in AMR_TASKS]
+                if t.state == 'PENDING' and t.type in AMR_TASKS
+                and not self._bundle_reserved(t)]
         now_ = [t for t in pend if self.food_ready(t)]
         early = [t for t in pend if not self.food_ready(t)
                  and self.tasks[t.cook_id].state == 'IN_PROGRESS']
@@ -1555,6 +1599,443 @@ class FleetCore:
                 t.robot_id, t.state, t.pi = '', 'PENDING', 0
                 self._release(r, t.id, 'cook_suspended')
 
+    # ------------------------------------------------------------ serve bundle
+    # [수정 2026-12-23] 작업 지시 99: 아래는 신규(서빙 묶기). 같은 주문의 두
+    # 접시를 한 로봇이 함께 싣고 간다. 임무는 접시마다 하나 그대로이고, 로봇의
+    # 지금 임무(r.task) 말고 함께 실은 임무를 r.riders 에 둔다
+    def _pickup_of(self, t: Task) -> str:
+        """서빙·조리 임무의 음식 받는 곳 노드('' = 모르는 메뉴)."""
+        m = MENU.get(t.menu)
+        return self.graph.resolve(m['pickup']) if m else ''
+
+    def _tray(self, r: Robot) -> list:
+        """로봇 쟁반의 서빙 임무(지금 임무 + 함께 실은 임무)."""
+        return ([r.task] if r.task else []) + r.riders
+
+    def _free_slot(self, r: Robot) -> int:
+        """함께 실은 임무가 쓰지 않는 가장 작은 쟁반 칸(1부터)."""
+        used, k = {x.tray_slot for x in r.riders}, 1
+        while k in used:
+            k += 1
+        return k
+
+    @staticmethod
+    def _table_leg(t: Task) -> bool:
+        """적재(LOADED)를 마치고 테이블로 가는 이동 단계인지."""
+        return (t.type == 'SERVE' and t.carrying
+                and 0 < t.pi < len(t.phases)
+                and t.phases[t.pi][0] == 'move'
+                and t.phases[t.pi - 1] == ('event', 'LOADED'))
+
+    def _rider_host(self, t: Task) -> Robot | None:
+        """함께 실은 임무로 t 를 가진 로봇(None = 아님)."""
+        r = self.robots.get(t.robot_id)
+        return r if r is not None and t in r.riders else None
+
+    def _bundle_reserved(self, k: Task) -> bool:
+        """대기 서빙 k 를 같은 주문을 싣는(싣으러 가는) 로봇에게 남길지.
+
+        배정기에서 빼서 다른 로봇이 같은 주문의 접시를 따로 가져가지 않게
+        한다. 그 로봇이 정지·끊김·보류 중이거나 이미 출발했거나 쟁반이
+        찼으면 남기지 않는다.
+
+        Args:
+            k: 대기(PENDING) 임무.
+
+        Returns:
+            배정기에서 뺄 임무면 True.
+        """
+        if self.tray_capacity <= 1 or k.type != 'SERVE' or not k.order_id:
+            return False
+        pick = self._pickup_of(k)
+        for r in self.robots.values():
+            t = r.task
+            if (t is None or t.type != 'SERVE' or t.order_id != k.order_id
+                    or t.state != 'IN_PROGRESS' or not r.online or r.estop
+                    or t.bundle_end or self._pickup_of(t) != pick
+                    or len(self._tray(r)) >= self.tray_capacity):
+                continue
+            if t.carrying and not self._table_leg(t):
+                continue
+            return True
+        return False
+
+    def _bundle_takeable(self, k: Task) -> bool:
+        """다른 로봇이 맡았지만 아직 싣지 않아 가져올 수 있는 서빙인지."""
+        o = self.robots.get(k.robot_id)
+        return (o is not None and o.task is k and not o.riders
+                and not k.carrying and not o.arm_busy)
+
+    def _bundle_left(self, r: Robot, t: Task, pick: str) -> tuple:
+        """같은 주문에서 아직 싣지 않은 접시를 찾는다.
+
+        Args:
+            r: 기다리는 로봇.
+            t: 그 로봇의 지금 임무.
+            pick: 음식 받는 곳 노드.
+
+        Returns:
+            (바로 실을 수 있는 SERVE 목록, 기다릴 SERVE·COOK 목록, 이유
+            목록). 이유는 serve_canceled, cook_canceled(기다릴 것이 없으면
+            출발 사유), cook_suspended(보충 2부터 기다리며 알람).
+        """
+        ready, waiting, notes = [], [], []
+        tray = self._tray(r)
+        mine = {x.id for x in tray}
+        items = {x.item_id for x in tray}
+        for k in list(self.tasks.values()):
+            if (k.type != 'SERVE' or k.order_id != t.order_id
+                    or k.id in mine or self._pickup_of(k) != pick):
+                continue
+            items.add(k.item_id)
+            if k.state == 'CANCELED':
+                notes.append('serve_canceled')
+                continue
+            if k.state != 'PENDING' and not (
+                    k.state == 'IN_PROGRESS' and self._bundle_takeable(k)):
+                continue
+            cook = self.tasks.get(k.cook_id)
+            if self.food_ready(k):
+                ready.append(k)
+            # [수정 2026-12-23] 작업 지시 99 보충 2:
+            # 조리 보류도 출발하지 않고 기다림(알람)
+            elif cook.state in ('IN_PROGRESS', 'SUSPENDED'):
+                waiting.append(k)
+                if cook.state == 'SUSPENDED':
+                    notes.append('cook_suspended')
+            else:
+                notes.append(f'cook_{cook.state.lower()}')
+        for c in self.tasks.values():
+            if (c.type != 'COOK' or c.order_id != t.order_id
+                    or not c.item_id or c.item_id in items
+                    or self._pickup_of(c) != pick):
+                continue
+            # 조리가 막 끝났으면 매장이 서빙을 요청하는 동안 기다림
+            if c.state == 'IN_PROGRESS' or (
+                    c.state == 'DONE'
+                    and self.now - c.finished_at < BUNDLE_SERVE_GRACE):
+                waiting.append(c)
+            # [수정 2026-12-23] 작업 지시 99 보충 2:
+            # 보류는 기다림(알람), 취소만 출발 사유
+            elif c.state == 'SUSPENDED':
+                waiting.append(c)
+                notes.append('cook_suspended')
+            elif c.state == 'CANCELED':
+                notes.append('cook_canceled')
+        return ready, waiting, notes
+
+    def _bundle_hold(self, r: Robot) -> bool:
+        """적재 뒤 출발 전에 같은 주문의 남은 접시를 기다리거나 붙인다.
+
+        Args:
+            r: 로봇(r.task 진행 중).
+
+        Returns:
+            로봇을 세워 두었거나(기다림) 다음 접시를 싣기 시작했으면 True,
+            출발해도 되면 False.
+        """
+        t = r.task
+        if (self.tray_capacity <= 1 or t.bundle_end or not t.order_id
+                or not self._table_leg(t)):
+            return False
+        if r.node != self._pickup_of(t) or r.heading:
+            return self._bundle_close(r, 'left')
+        first = r.bundle_since is None
+        if first:
+            r.bundle_since = self.now
+        alone = len(self._tray(r)) == 1
+        if not alone and len(self._tray(r)) >= self.tray_capacity:
+            return self._bundle_close(r, 'full')
+        # [수정 2026-12-23] 작업 지시 99 보충 2:
+        # 시간 초과 출발(timeout) 삭제. 사용자 결정
+        # "무조건 음식을 다 실어야 출발"
+        ready, waiting, notes = self._bundle_left(r, t, self._pickup_of(t))
+        if ready:
+            r.bundle_stuck = ''
+            self._bundle_join(r, ready[0])
+            return True
+        if waiting:
+            # [수정 2026-12-23] 작업 지시 99 보충 2:
+            # 스스로 풀리지 않는 기다림은 알람
+            r.bundle_stuck = ('COOK_SUSPENDED' if 'cook_suspended' in notes
+                              else 'NO_SLOT' if self._bundle_no_slot(waiting)
+                              else '')
+            if first:
+                self.io.log('BUNDLE_WAIT', robot_id=r.id, task_id=t.id,
+                            order_id=t.order_id, zone_id=r.node,
+                            result=f'cap={self.tray_capacity}',
+                            reason='left=' + ','.join(x.id for x in waiting))
+            return True
+        why = '+'.join(sorted(set(notes))) or 'none'
+        return self._bundle_close(r, why, quiet=first and alone)
+
+    def _bundle_close(self, r: Robot, why: str, quiet: bool = False) -> bool:
+        """묶기 대기를 끝낸다(쟁반의 임무 모두 다시 기다리지 않음).
+
+        Args:
+            r: 로봇.
+            why: 끝낸 이유(full, none, left, cook_canceled 등. 보충 2부터
+                timeout·cook_suspended 없음).
+            quiet: 기다리지도 붙이지도 않았으면 기록하지 않음.
+
+        Returns:
+            늘 False(출발해도 됨).
+        """
+        tray = self._tray(r)
+        for x in tray:
+            x.bundle_end = x.bundle_end or why
+        if not quiet:
+            since = self.now if r.bundle_since is None else r.bundle_since
+            self.io.log('BUNDLE_GO', robot_id=r.id, task_id=r.task.id,
+                        order_id=r.task.order_id, zone_id=r.node, result=why,
+                        reason=f'tasks={",".join(x.id for x in tray)} '
+                        f'waited={self.now - since:.1f}')
+        r.bundle_since = None
+        # [수정 2026-12-23] 작업 지시 99 보충 2: 알람 상태도 지움
+        r.bundle_stuck, r.bundle_alarmed = '', False
+        return False
+
+    def _bundle_take(self, k: Task) -> None:
+        """아직 싣지 않은 서빙 k 를 맡은 다른 로봇에게서 거둔다."""
+        o = self.robots[k.robot_id]
+        self.io.log('BUNDLE_TAKE', task_id=k.id, robot_id=o.id,
+                    order_id=k.order_id, zone_id=o.node, reason='bundled')
+        o.task = None
+        if o.route:
+            self._stop_route(o)
+        self._block_clear(o, 'bundled')
+        self.cq.strip(k)
+        k.robot_id, k.state, k.pi = '', 'PENDING', 0
+        self._release(o, k.id, 'bundled')
+
+    def _bundle_join(self, r: Robot, k: Task) -> None:
+        """조리대에 선 로봇 r 에 같은 주문의 서빙 k 를 붙여 싣기 시작한다.
+
+        실은 임무는 riders 로 옮기고 k 를 지금 임무로 한다. k 의 첫 이동은
+        이미 그 자리라 건너뛰고 LOAD(다음 쟁반 칸)부터 한다.
+
+        Args:
+            r: 조리대에 선 로봇.
+            k: 대기 중이거나 다른 로봇이 아직 싣지 않은 SERVE.
+        """
+        if k.state == 'IN_PROGRESS':
+            self._bundle_take(k)
+        r.riders.append(r.task)
+        k.robot_id, k.state, k.assigned_at, k.pi = (
+            r.id, 'IN_PROGRESS', self.now, 0)
+        k.hold_left, k.bundle_end = -1.0, ''
+        self.cq.strip(k)
+        k.tray_slot = self._free_slot(r)
+        r.task = k
+        self.io.log('TASK_ASSIGN', task_id=k.id, robot_id=r.id,
+                    visit_id=k.visit_id, order_id=k.order_id, result='bundle',
+                    reason=f'wait={self.now - k.created:.1f}')
+        self.io.log('BUNDLE_JOIN', task_id=k.id, robot_id=r.id,
+                    order_id=k.order_id, zone_id=r.node,
+                    result=f'slot={k.tray_slot}',
+                    reason=f'with={",".join(x.id for x in r.riders)} '
+                    f'waited={self.now - r.bundle_since:.1f}')
+        self._event(k, 'ASSIGNED')
+        self._run_phase(r)
+
+    def _bundle_pass(self, r: Robot, old: Task, nxt: Task) -> None:
+        """다음 임무 nxt 를 지금 임무로 하고 old 의 테이블 쪽 노드를 맞춘다."""
+        j = next((i for i in range(1, len(old.phases))
+                  if old.phases[i - 1] == ('event', 'LOADED')), None)
+        if j is not None and self._table_leg(nxt):
+            nxt.phases[nxt.pi] = old.phases[j]
+        nxt.serving_sent = nxt.serving_sent or old.serving_sent
+        r.task = nxt
+
+    def _bundle_next(self, r: Robot, done: Task) -> None:
+        """테이블에서 한 접시를 전달한 뒤 함께 실은 다음 접시로 넘어간다."""
+        nxt = r.riders.pop(0)
+        self._bundle_pass(r, done, nxt)
+        self.io.log('BUNDLE_NEXT', task_id=nxt.id, robot_id=r.id,
+                    order_id=nxt.order_id, zone_id=r.node,
+                    result=f'slot={nxt.tray_slot}',
+                    reason=f'after={done.id} left={len(r.riders)}')
+
+    def _bundle_drop(self, r: Robot, t: Task, why: str) -> bool:
+        """쟁반의 임무 하나를 뺀다(취소·REASSIGN). 남은 접시는 이어 간다.
+
+        실은 채 취소된 접시는 예전처럼 쟁반에 남는다(사람이 내림). 지금
+        임무를 빼면 함께 실은 다음 임무가 지금 임무가 되고, 테이블로 가던
+        중이면 경로를 그대로 잇는다.
+
+        Args:
+            r: 로봇.
+            t: 뺄 임무.
+            why: 기록용(canceled, reassigned).
+
+        Returns:
+            묶인 임무라 여기서 처리했으면 True(로봇을 놓지 않음).
+        """
+        if t in r.riders:
+            r.riders.remove(t)
+            keep, swap, moving = r.task, False, False
+        elif r.task is t and r.riders:
+            keep, swap = r.riders.pop(0), True
+            moving = bool(r.route) and self._table_leg(t)
+            self._bundle_pass(r, t, keep)
+        else:
+            return False
+        for x in self._tray(r):
+            x.bundle_end = x.bundle_end or why
+        r.bundle_since = None
+        self.io.log('BUNDLE_DROP', task_id=t.id, robot_id=r.id,
+                    order_id=t.order_id, zone_id=r.node, result=why,
+                    reason=f'carrying={t.carrying} keep={keep.id}')
+        # 함께 실은 임무만 뺐거나, 정지·보류 중이거나, 테이블로 가던 경로를
+        # 그대로 이을 때는 더 할 일이 없음
+        if not swap or r.estop or keep.state != 'IN_PROGRESS' or moving:
+            return True
+        if r.arm_busy:
+            r.bundle_kick = True  # 놓은 임무의 팔 작업 결과 뒤에 이어 감
+            return True
+        if r.route:
+            self._stop_route(r)
+        self._run_phase(r)
+        return True
+
+    # [수정 2026-12-23] 작업 지시 99 보충 2: 신규. 받는 곳 칸 맞물림 막기
+    def _bundle_slot_hold(self) -> dict:
+        """묶기로 기다리는 로봇 몫으로 남겨 둘 받는 곳 칸.
+
+        첫 접시를 싣고 조리대에 선 로봇이 있으면, 같은 주문의 남은 접시 중
+        아직 칸을 잡지 못한 조리(진행·보류)에 쟁반 빈자리만큼 칸을 남긴다.
+        다른 주문 접시가 칸을 다 채우면 남은 접시를 내놓지 못하고, 다른
+        로봇은 조리대가 막혀 그 접시를 가져가지 못해 서로 기다리기 때문.
+
+        Returns:
+            받는 곳 이름(slots 키) -> 그 칸을 쓸 COOK 임무 id 집합.
+        """
+        out = {}
+        if self.tray_capacity <= 1:
+            return out
+        jobs = {j.task.id: j for j in self.cook_jobs}
+        for r in self.robots.values():
+            t = r.task
+            if (not t or t.state not in ('IN_PROGRESS', 'SUSPENDED')
+                    or not t.order_id or t.bundle_end
+                    or not self._table_leg(t)
+                    or r.node != self._pickup_of(t)):
+                continue
+            need = self.tray_capacity - len(self._tray(r))
+            spot = MENU[t.menu]['pickup']
+            for c in sorted(self.tasks.values(), key=lambda x: x.created):
+                j = jobs.get(c.id)
+                if need <= 0:
+                    break
+                if (c.type == 'COOK' and c.order_id == t.order_id and j
+                        and not j.slots and not j.placed
+                        and c.state in ('IN_PROGRESS', 'SUSPENDED')
+                        and MENU.get(c.menu, {}).get('pickup') == spot):
+                    out.setdefault(spot, set()).add(c.id)
+                    need -= 1
+        return out
+
+    def _slot_held(self, t: Task, slots: list, hold: dict) -> bool:
+        """조리 t 가 남겨 둔 칸을 쓰게 되는지(그러면 잡지 않음).
+
+        Args:
+            t: 칸을 잡으려는 COOK.
+            slots: 잡으려는 받는 곳 이름.
+            hold: _bundle_slot_hold 결과.
+
+        Returns:
+            남은 빈칸이 다른 조리 몫으로 남겨 둔 것뿐이면 True.
+        """
+        for s in slots:
+            mine = hold.get(s, set())
+            if t.id not in mine and self.slot_cap - self.slots[s] <= len(
+                    mine):
+                return True
+        return False
+
+    def _bundle_no_slot(self, waiting: list) -> bool:
+        """기다리는 접시의 조리가 받는 곳 칸이 없어 시작하지 못하는지.
+
+        Args:
+            waiting: _bundle_left 의 기다릴 SERVE·COOK 목록.
+
+        Returns:
+            칸을 아직 못 잡은 조리가 있고 그 받는 곳 칸이 다 찼으면 True.
+        """
+        jobs = {j.task.id: j for j in self.cook_jobs}
+        for k in waiting:
+            c = k if k.type == 'COOK' else self.tasks.get(k.cook_id)
+            j = jobs.get(c.id) if c else None
+            spot = MENU.get(c.menu, {}).get('pickup') if c else None
+            if (j and not j.slots and not j.placed and spot
+                    and self.slots[spot] >= self.slot_cap):
+                return True
+        return False
+
+    # [수정 2026-12-23] 작업 지시 99 보충 2 덧붙임: 신규. 같은 주문 연달아 조리
+    def _cook_in_a_row(self) -> bool:
+        """같은 주문을 연달아 조리하는 규칙을 쓸지(이 한 곳만 바꾸면 됨).
+
+        Returns:
+            묶기를 켰으면(tray_capacity > 1) True. 사장 해석 2026-12-23.
+        """
+        return self.tray_capacity > 1
+
+    def _cook_lead(self):
+        """지금 연달아 조리 중인 주문(먼저 들어온 순).
+
+        조리를 시작한(공정이 넘어갔거나 끝난) 접시가 있고, 아직 시작하지
+        않은 진행 중 접시가 남은 주문. 보류·취소된 접시는 세지 않는다
+        (보류가 풀리면 다시 열린 주문이 됨).
+
+        Returns:
+            열린 주문 중 가장 먼저 들어온 order_id, 없으면 None.
+        """
+        if not self._cook_in_a_row():
+            return None
+        jobs = {j.task.id: j for j in self.cook_jobs}
+        first, started, left = {}, set(), set()
+        for c in self.tasks.values():
+            if c.type != 'COOK' or not c.order_id:
+                continue
+            j = jobs.get(c.id)
+            first[c.order_id] = min(first.get(c.order_id, c.created),
+                                    c.created)
+            if c.state == 'DONE' or (j and j.pc > 0):
+                started.add(c.order_id)
+            elif c.state == 'IN_PROGRESS' and j and j.pc == 0:
+                left.add(c.order_id)
+        open_ = started & left
+        if not open_:
+            return None
+        return min(open_, key=lambda o: (first[o], str(o)))
+
+    def _cook_blocked(self, t: Task, lead) -> bool:
+        """조리 t 의 시작을 다른 주문 때문에 미룰지.
+
+        Args:
+            t: 시작하려는 COOK.
+            lead: _cook_lead 결과.
+
+        Returns:
+            연달아 조리 중인 다른 주문이 있으면 True.
+        """
+        return lead is not None and t.order_id != lead
+
+    def _bundle_tick(self) -> None:
+        """조리대에서 남은 접시를 기다리는 로봇을 다시 판단한다."""
+        if self.tray_capacity <= 1:
+            return
+        for r in self.robots.values():
+            t = r.task
+            if (r.bundle_since is None or t is None
+                    or t.state != 'IN_PROGRESS' or not r.online or r.estop
+                    or r.arm_busy or r.route or t.bundle_end
+                    or not self._table_leg(t)):
+                continue
+            if not self._bundle_hold(r):
+                self._run_phase(r)
+
     def _run_phase_again(self, r: Robot) -> None:
         """기다리던 단계를 빼고 조리대로 가는 단계를 다시 판단한다."""
         self.cq.strip(r.task)
@@ -1577,6 +2058,12 @@ class FleetCore:
                 self._event(t, 'DONE')
                 self.io.log('TASK_DONE', task_id=t.id, robot_id=r.id, visit_id=t.visit_id, order_id=t.order_id,
                             result='OK', reason=f'dur={t.finished_at - t.created:.1f}')
+                # [수정 2026-12-23] 작업 지시 99: 함께 실은 다음 접시가 있으면
+                # 그 자리에서 이어서 전달
+                if r.riders:
+                    self._bundle_next(r, t)
+                    t = r.task
+                    continue
                 r.task = None
                 # [수정 2026-12-11] 작업 지시 47 A(R09-24, T-107): 임무가
                 # 끝난 순간 재배정 비교를 한 번 더(다음 tick 의 _schedule 이
@@ -1589,6 +2076,10 @@ class FleetCore:
                     self._return_home(r, t.id)
                 else:
                     self._go_home(r)
+                return
+            # [수정 2026-12-23] 작업 지시 99: 적재 뒤 테이블로 떠나기 전에 같은
+            # 주문의 남은 접시를 기다리거나 붙임
+            if t.phases[t.pi][0] == 'move' and self._bundle_hold(r):
                 return
             # [수정 2026-12-17] 작업 지시 72: 조리대로 가기 전에 차례를 봄
             if t.phases[t.pi][0] == 'move':
@@ -1629,7 +2120,14 @@ class FleetCore:
                 return
             if ph[0] == 'arm':                    # only after the stop at the node is confirmed (no route active)
                 r.arm_busy, r.arm_until = ph[1], self.now + ph[2]
-                self.io.arm_job(r.id, t.id, ph[1], ph[2], {'table_id': t.table_id, 'menu': t.menu})
+                params = {'table_id': t.table_id, 'menu': t.menu}
+                # [수정 2026-12-23] 작업 지시 99: 묶기를 켜면 쟁반
+                # 칸(1부터)을 실음
+                if self.tray_capacity > 1 and ph[1] in ('LOAD', 'UNLOAD'):
+                    if not t.tray_slot:
+                        t.tray_slot = self._free_slot(r)
+                    params['tray_slot'] = t.tray_slot
+                self.io.arm_job(r.id, t.id, ph[1], ph[2], params)
                 self.io.log('ARM_START', task_id=t.id, robot_id=r.id, zone_id=r.node, result=ph[1])
                 return
             # [수정 2026-12-16] 작업 지시 66: 화면을 보여 주는 동안 섬. 보류
@@ -3247,6 +3745,12 @@ class FleetCore:
                 and t.state == 'IN_PROGRESS' and not r.pending_goal):
             t.serving_sent = True
             self._event(t, 'SERVING')
+            # [수정 2026-12-23] 작업 지시 99: 함께 실은 접시도 테이블 이동 시작
+            for x in r.riders:
+                if x.carrying and not x.serving_sent \
+                        and x.state == 'IN_PROGRESS':
+                    x.serving_sent = True
+                    self._event(x, 'SERVING')
         last = reached == len(r.route) - 1
         self.clear.reached(r)  # [수정 2026-12-21] 작업 지시 94
         if last:
@@ -3523,6 +4027,12 @@ class FleetCore:
             r.arm_busy = ''
             t = r.task
             if not t or t.id != task_id or t.state != 'IN_PROGRESS':
+                # [수정 2026-12-23] 작업 지시 99: 놓은(취소한) 임무의 팔 작업이
+                # 끝나면 함께 실은 다음 접시를 이어 감
+                if r.bundle_kick:
+                    r.bundle_kick = False
+                    if t and t.state == 'IN_PROGRESS' and not r.estop:
+                        self._run_phase(r)
                 return
             if not success:
                 self._suspend(t, reason or 'ARM_FAIL')
@@ -3745,6 +4255,10 @@ class FleetCore:
             # [수정 2026-12-17] T-133: 도킹 프로그램 꺼짐 / 마커 도킹 실패
             'MARKER_DOCK_OFF': r.dock_fault == 'MARKER_DOCK_OFF',
             'MARKER_DOCK_FAILED': r.dock_fault in DOCK_FAULTS[1:],
+            # [수정 2026-12-23] 작업 지시 99 보충 2:
+            # 묶기 기다림이 스스로 풀리지 않음
+            'BUNDLE_STUCK': bool(r.bundle_stuck
+                                 and r.bundle_since is not None),
         }
         for kind, on in active.items():
             if on:
@@ -3759,6 +4273,15 @@ class FleetCore:
                         zone_id=r.heading or r.node, result='ADMIN_NOTIFIED',
                         reason=f'FRONT_BLOCKED at={r.node} '
                                f'for={self.front_alarm_sec:g}s')
+        # [수정 2026-12-23] 작업 지시 99 보충 2:
+        # 묶기 막힘 알람 이력은 한 번만(출발하면 다시)
+        if active['BUNDLE_STUCK'] and not r.bundle_alarmed:
+            r.bundle_alarmed = True
+            self.io.log('ALERT', robot_id=r.id,
+                        task_id=r.task.id if r.task else '',
+                        order_id=r.task.order_id if r.task else '',
+                        zone_id=r.node, result='ADMIN_NOTIFIED',
+                        reason=f'BUNDLE_STUCK {r.bundle_stuck}')
         # [수정 2026-11-27] T-66: 위험 알람 이력은 내려갈 때 한 번만. 기준
         # 근처에서 오르내려도 다시 남기지 않고, 해제 기준(battery_resume,
         # 30 %) 이상으로 충전된 뒤 다시 내려가면 또 남김
@@ -3862,6 +4385,11 @@ class FleetCore:
         # [수정 2026-12-11] 작업 지시 48 A(T-111): 정지 결과도 새로 셈
         r.estop_stale, r.estop_stuck = None, False
         self._event(t, 'RESUMED')
+        # [수정 2026-12-23] 작업 지시 99: 함께 실은 접시도 재개
+        for x in r.riders:
+            if x.state == 'SUSPENDED':
+                x.state, x.reason = 'IN_PROGRESS', ''
+                self._event(x, 'RESUMED')
         self._run_phase(r)
 
     # [수정 2026-12-11] 작업 지시 48 B(R05-07, T-112): 신규
@@ -3991,6 +4519,14 @@ class FleetCore:
         self.io.log('TASK_SUSPEND', task_id=t.id, robot_id=t.robot_id, visit_id=t.visit_id, order_id=t.order_id,
                     result='FAIL', reason=reason)
         self._event(t, 'SUSPENDED', reason)
+        # [수정 2026-12-23] 작업 지시 99: 지금 임무를 보류하면 함께 실은
+        # 접시도 같은 사유로 보류(RETRY_TASK·RESUME 이 함께 재개)
+        r = self.robots.get(t.robot_id)
+        if r is not None and r.task is t:
+            for x in r.riders:
+                if x.state == 'IN_PROGRESS' or (
+                        x.state == 'SUSPENDED' and x.reason != reason):
+                    self._suspend(x, reason)
 
     def _move_to_vertex(self, robot_id, destination):
         """관리자 이동 명령(MOVE_TO_VERTEX, 실측 지도 전용).
@@ -4457,6 +4993,11 @@ class FleetCore:
                 return out[-1]
             if cmd == 'RETRY_TASK':  # target: 보류된 임무 id
                 t = self.tasks[target]
+                # [수정 2026-12-23] 작업 지시 99: 함께 실은 접시는 그 로봇의
+                # 지금 임무로 재개(함께 재개됨)
+                host = self._rider_host(t)
+                if host is not None:
+                    t = host.task
                 # [수정 2026-12-14] 작업 지시 53(T-121): 길 막힘 알람 중인
                 # 임무(IN_PROGRESS)는 기다리지 않고 바로 처음부터 다시 시도
                 br = self.robots.get(t.robot_id)
@@ -4531,6 +5072,10 @@ class FleetCore:
                     return False, ('손님이 이미 자리에 도착함: 재시도'
                                    '(RETRY_TASK)나 취소(CANCEL_TASK)를 하세요.')
                 old = self.robots.get(t.robot_id)
+                # [수정 2026-12-23] 작업 지시 99: 묶인 로봇은 남은
+                # 접시를 이어 감
+                if old and self._bundle_drop(old, t, 'reassigned'):
+                    old = None
                 if old:
                     old.task = None
                     # [수정 2026-12-14] 작업 지시 53(T-121)
@@ -4551,6 +5096,10 @@ class FleetCore:
                 r = self.robots.get(t.robot_id)
                 t.state = 'CANCELED'
                 self._event(t, 'CANCELED', arg)
+                # [수정 2026-12-23] 작업 지시 99: 묶인 임무 하나만 취소하면 남은
+                # 접시는 이어 감(실은 채 취소한 접시는 예전처럼 쟁반에 남음)
+                if r and self._bundle_drop(r, t, 'canceled'):
+                    return True, 'task canceled'
                 if r and r.task is t:
                     r.task = None
                     self._block_clear(r, 'canceled')  # [수정 2026-12-14] T-121
@@ -4764,8 +5313,18 @@ class FleetCore:
         Returns:
             CookJob 목록(cook_jobs 의 복사본).
         """
+        # [수정 2026-12-23] 작업 지시 99 보충 2:
+        # 묶기 대기 로봇 몫 칸을 쓸 조리를 맨 앞
+        held = set().union(*self._bundle_slot_hold().values())
+
         def rank(j: CookJob) -> int:
-            if j.busy or j.pc >= len(j.ops) or j.ops[j.pc][0] != 'acq':
+            # [수정 2026-12-23] 줄 서기(line) 공정도 칸 몫 순위를 봄
+            if j.busy or j.pc >= len(j.ops) or j.ops[j.pc][0] not in (
+                    'acq', 'line'):
+                return 2
+            if j.task.id in held:
+                return -1
+            if j.ops[j.pc][0] == 'line':
                 return 2
             arms = j.ops[j.pc][1] & {'ARM_A', 'ARM_B'}
             if arms == {'ARM_A', 'ARM_B'}:
@@ -4813,6 +5372,10 @@ class FleetCore:
         # [수정 2026-12-05] 작업 지시 35 C: 복귀 결과가 너무 늦으면 실패
         self._recover_tick()
         # [수정 2026-12-11] 작업 지시 47 C-9(T-109): 오른팔만 잡는 공정 먼저
+        # [수정 2026-12-23] 작업 지시 99 보충 2:
+        # 묶기 대기 로봇 몫 칸, 연달아 조리할 주문
+        hold = self._bundle_slot_hold()
+        lead = self._cook_lead()
         for j in self._cook_order():
             t = j.task
             # [수정 2026-12-01] 작업 지시 24 F1: 취소된 COOK 의 팔 작업이
@@ -4888,6 +5451,12 @@ class FleetCore:
                     if any(self.res_owner[a] not in (None, t.id) for a in arms) or \
                        any(self.slots[s] >= self.slot_cap for s in slots):
                         break
+                    # [수정 2026-12-23] 작업 지시 99 보충 2:
+                    # 기다리는 로봇 몫 칸을 남기고,
+                    # 덧붙임: 다른 주문이 끼어들지 않음(묶기 켬일 때만)
+                    if (self._slot_held(t, slots, hold)
+                            or (j.pc == 0 and self._cook_blocked(t, lead))):
+                        break
                     # [수정 2026-12-05] 작업 지시 35 C: 복귀 중인 팔은 잡지 않음
                     if any(RECOVER_RES[x] in arms for x in self._recovering()):
                         break
@@ -4908,6 +5477,12 @@ class FleetCore:
                     slots = [x[5:] for x in op[1] if x.startswith('SLOT:')]
                     if (any(self.slots[s] >= self.slot_cap for s in slots)
                             or self._held_by_other(op[1])):
+                        break
+                    # [수정 2026-12-23] 작업 지시 99 보충 2: 줄 서기(line)도
+                    # 자원 잡기(acq)와 같이 기다리는 로봇 몫 칸을 남기고
+                    # 다른 주문이 끼어들지 않게 함(병합 뒤 검사가 빠졌음)
+                    if (self._slot_held(t, slots, hold)
+                            or self._cook_blocked(t, lead)):
                         break
                     for s in slots:
                         self.slots[s] += 1
@@ -4952,7 +5527,15 @@ class FleetCore:
                     # 취소되면 접시가 있을 수 있음 → PLACE_HANDOFF 와 같이 칸 유지
                     if op[2] in ('PLACE_HANDOFF', 'COOK_FRIED_CHICKEN'):
                         j.placed = True
-                    j.deadline = self.now + max(
+                    # [수정 2026-12-23] 마스터 주문 큐에서 앞 조리를 기다리는
+                    # 시간이 제한 시간에 들어가 줄 선 조리가 시작도 전에
+                    # ARM_TIMEOUT 으로 보류됐음(튀김 2 뒤 볶음밥). 같은 팔에
+                    # 먼저 보낸 조리가 있으면 그 제한 시각부터 잼.
+                    # 전: self.now + max(...)
+                    ahead = [o.deadline for o in self.cook_jobs
+                             if o is not j and o.busy and o.arm == arm_id
+                             and o.deadline]
+                    j.deadline = max([self.now] + ahead) + max(
                         COOK_ARM_TIMEOUT_MIN,
                         COOK_ARM_TIMEOUT_FACTOR * op[3])
                     # 셀 작업은 마스터가 튀김 대기까지 담당한다.
@@ -5176,6 +5759,15 @@ class FleetCore:
                                          else None),
                         'battery_frozen': r.batt_frozen is not None,
                         'task': r.task.id if r.task else '', 'task_type': r.task.type if r.task else '',
+                        # [수정 2026-12-23] 작업 지시 99: 쟁반의
+                        # 임무(지금 임무 + 함께 실은 임무), 조리대에서
+                        # 남은 접시를 기다린 시간(초, None = 아님)
+                        'tray': [x.id for x in self._tray(r)],
+                        'bundle_wait': (
+                            round(self.now - r.bundle_since, 1)
+                            if r.bundle_since is not None else None),
+                        # [수정 2026-12-23] 작업 지시 99 보충 2
+                        'bundle_stuck': r.bundle_stuck,
                         'carrying': bool(r.task and r.task.carrying), 'plan_version': r.plan_version,
                         'blocked_by': r.blocked_by if r.wait_since is not None else '', 'online': r.online,
                         'route': [s.node for s in r.route[max(r.idx, 0):]] if r.route else [],
@@ -5186,7 +5778,11 @@ class FleetCore:
                         'dist': round(r.dist, 2)} for r in self.robots.values()],
             'tasks': [{'id': t.id, 'type': t.type, 'state': t.state, 'robot': t.robot_id, 'table': t.table_id,
                        'menu': t.menu, 'visit': t.visit_id, 'order': t.order_id, 'item': t.item_id,
-                       'reason': t.reason, 'age': round(self.now - t.created, 1), 'carrying': t.carrying}
+                       'reason': t.reason,
+                       'age': round(self.now - t.created, 1),
+                       'carrying': t.carrying,
+                       # [수정 2026-12-23] 작업 지시 99: 쟁반 칸
+                       'tray_slot': t.tray_slot}
                       for t in list(self.tasks.values())[-40:]],
             'locks': dict(self.locks),
             # [수정 2026-12-17] 작업 지시 78(T-139): 사고 로봇과 막은 구역

@@ -362,6 +362,36 @@ class _ServingStep:
         pass
 
 
+# [수정 2026-12-23] 작업 지시 99: 서빙 묶기의 쟁반 칸 고르기(신규)
+def serving_steps(jobs: dict, job: str, params: dict) -> list | None:
+    """서빙 작업 하나의 이름 동작 목록을 쟁반 칸에 맞춰 고른다.
+
+    관제가 params_json 에 tray_slot(1부터)을 실으면, 2 이상은 serving.jobs 의
+    '작업/slotN' 목록을 쓴다. 그 칸의 동작이 없으면 첫 칸 동작으로 대신하지
+    않는다(접시 위에 접시를 놓게 됨). 움직이지 않는 작업(UNLOAD 등 빈
+    목록)은 칸과 관계없이 그대로 성공.
+
+    Args:
+        jobs: serving.jobs(작업 이름 → 이름 동작 목록).
+        job: 받은 서빙 작업 이름(jobs 에 있음).
+        params: params_json 을 읽은 dict.
+
+    Returns:
+        실행할 이름 동작 목록. 그 칸의 동작이 없거나 tray_slot 이 1 이상
+        정수가 아니면 None(NO_POSE 로 거절).
+    """
+    raw = params.get('tray_slot', 1)
+    base = jobs[job]
+    if type(raw) is not int or raw < 1:
+        return None
+    if raw == 1:
+        return list(base)
+    key = f'{job}/slot{raw}'
+    if key in jobs:
+        return list(jobs[key])
+    return [] if not base else None
+
+
 def _serving_config(arm_id: str, spec) -> dict | None:
     """팔 구역의 serving(서빙 팔 겸용) 값을 읽고 검사한다.
 
@@ -1952,11 +1982,22 @@ class CookArmDriver(Node):
             결과(성공 여부, 사유: 마지막 동작의 사유, 실패면 '동작: 사유').
         """
         g = gh.request
-        steps = self.serving['jobs'][g.job]
         # 수락한 본인만 잠금을 가져감(만료된 수락은 실행하지 않음, _job 과 같음)
         if not self._take_lock(g):
             gh.abort()
             return ArmJob.Result(success=False, reason='REJECTED')
+        # [수정 2026-12-23] 작업 지시 99: 쟁반 칸(tray_slot)에 맞는 동작.
+        # 그 칸의 동작이 설정에 없으면 움직이지 않고 NO_POSE
+        steps = serving_steps(self.serving['jobs'], g.job,
+                              job_params.load_or_empty(g.params_json))
+        if steps is None:
+            self.busy.release()
+            gh.abort()
+            self.get_logger().warning(
+                f'서빙 {g.job} ({g.task_id}): NO_POSE (쟁반 칸 '
+                f'{job_params.load_or_empty(g.params_json).get("tray_slot")}'
+                ' 동작이 설정 serving.jobs 에 없음)')
+            return ArmJob.Result(success=False, reason='NO_POSE')
         if not steps:
             # 움직이지 않는 작업(UNLOAD): 바로 성공
             self.busy.release()

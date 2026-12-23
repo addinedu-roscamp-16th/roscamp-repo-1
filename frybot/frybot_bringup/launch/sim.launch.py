@@ -401,6 +401,11 @@ def measured_nodes(map_id, robots, g, st):
                               g('greet_turn_tol_deg')),
                           # [수정 2026-12-17] 작업 지시 72: 먼저 보내기
                           'serve_lead_sec': float(g('serve_lead_sec')),
+                          # [수정 2026-12-23] 작업 지시 99: 서빙 묶기
+                          'tray_capacity': int(g('tray_capacity')),
+                          # [수정 2026-12-23] 작업 지시 99 보충 2:
+                          # bundle_wait_sec 삭제(사용자 결정
+                          # "무조건 음식을 다 실어야 출발", 보충 1 기본 300초)
                           # [수정 2026-12-17] 작업 지시 76: 사람 감속·정지
                           'front_alarm_sec': (
                               10.0 if g('person_stop') == 'true' else 0.0),
@@ -670,6 +675,11 @@ def setup(context):
                               g('greet_turn_tol_deg')),
                           # [수정 2026-12-17] 작업 지시 72: 먼저 보내기
                           'serve_lead_sec': float(g('serve_lead_sec')),
+                          # [수정 2026-12-23] 작업 지시 99: 서빙 묶기
+                          'tray_capacity': int(g('tray_capacity')),
+                          # [수정 2026-12-23] 작업 지시 99 보충 2:
+                          # bundle_wait_sec 삭제(사용자 결정
+                          # "무조건 음식을 다 실어야 출발", 보충 1 기본 300초)
                           # [수정 2026-12-17] 작업 지시 76: 사람 감속·정지
                           'front_alarm_sec': (
                               10.0 if g('person_stop') == 'true' else 0.0),
@@ -791,6 +801,13 @@ def generate_launch_description():
             # 로봇을 조리대 옆으로 보낼지. 0 = 완성된 뒤(기본). 켜면 SERVE 의
             # 생성·배정 시각이 완성 시각보다 앞서게 됨(팀 DB 협의 필요)
             ('serve_lead_sec', '0.0'),
+            # [수정 2026-12-23] 작업 지시 99: 같은 주문의 접시를 한 로봇이 몇
+            # 개까지 함께 싣는지(1 = 묶지 않음, 기본)
+            # [수정 2026-12-23] 작업 지시 99 보충 2:
+            # bundle_wait_sec 삭제(사용자 결정
+            # "무조건 음식을 다 실어야 출발", 보충 1 기본 300초)
+            # [수정 2026-12-23] 사용자 결정: 기본 1 -> 2(묶기 켬)
+            ('tray_capacity', '2'),
             # [수정 2026-12-17] 작업 지시 78(T-139): 사고 잠금을 저장할 파일.
             # '' = 저장 안 함(시뮬의 사고가 실기기 잠금으로 남지 않게)
             ('incident_file', ''),

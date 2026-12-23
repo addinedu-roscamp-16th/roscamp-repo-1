@@ -66,6 +66,11 @@ INTENDED = 'intended'  # 의도된 대기(_stand_kind 반환값)
 UNPLANNED = 'unplanned'  # 계획에 없는 정지
 # [수정 2026-11-18] W10: 실행 모델이 구간마다 출발 전에 쓰는 시간
 START_DELAY = 'start_delay'  # 구간 출발 지연(30초 판정 제외)
+# [수정 2026-12-23] 작업 지시 99: 서빙 묶기로 조리대에서 같은 주문의 남은
+# 접시를 기다림(정지 판정 제외, bundle_wait_max·bundle_wait_sum 으로 셈)
+BUNDLE_WAIT = 'bundle_wait'
+# [수정 2026-12-23] 작업 지시 99 보충 2: 긴 묶기 대기 기준(초)
+BUNDLE_LONG_SEC = 600.0
 
 
 @dataclasses.dataclass
@@ -188,6 +193,14 @@ class MockFleet(FleetIO):
         self.min_sep = 9.9  # 초기값은 충분히 큰 거리(m)
         self.close_time = 0.0
         self.stall30 = 0
+        # [수정 2026-12-23] 작업 지시 99: 묶기 횟수(BUNDLE_JOIN), 조리대에서
+        # 남은 접시를 기다린 최대·합계 시간(초)
+        self.bundled = 0
+        self.bundle_wait_max = 0.0
+        self.bundle_wait_sum = 0.0
+        # [수정 2026-12-23] 작업 지시 99 보충 2: 대기 제한이 없어져 긴 묶기
+        # 대기(BUNDLE_LONG_SEC 초과)를 따로 셈(정상으로 숨기지 않게)
+        self.bundle_wait_long = 0
         # [수정 2026-11-18] W7: 계획에 없는 정지 30초(판정), 의도된 대기 30초
         # (참고), 가장 길게 이어진 의도된 대기(초)
         self.unplanned30 = 0
@@ -328,6 +341,8 @@ class MockFleet(FleetIO):
         self._track_eta(event, rid, row)
         if event == 'TASK_SUSPEND':
             self.suspended += 1
+        if event == 'BUNDLE_JOIN':  # [수정 2026-12-23] 작업 지시 99
+            self.bundled += 1
         # [수정 2026-11-18] W11: 계획 대기의 상대(분석용)
         if event == 'PLAN_WAIT' and rid:
             self._last_plan_wait[rid] = row['reason']
@@ -507,6 +522,15 @@ class MockFleet(FleetIO):
             prev_kind, held = self._stand.get(bot.id, ('', 0.0))
             held = held if prev_kind == kind else 0.0
             self._stand[bot.id] = (kind, held + self.dt)
+            # [수정 2026-12-23] 작업 지시 99: 묶기 대기는 따로 세고 판정 제외
+            if kind == BUNDLE_WAIT:
+                self.bundle_wait_sum += self.dt
+                self.bundle_wait_max = max(self.bundle_wait_max,
+                                           held + self.dt)
+                # [수정 2026-12-23] 작업 지시 99 보충 2: 긴 대기 한 번 셈
+                if held < BUNDLE_LONG_SEC <= held + self.dt:
+                    self.bundle_wait_long += 1
+                continue
             if kind == INTENDED:
                 self.intended_wait_max = max(self.intended_wait_max,
                                              held + self.dt)
@@ -538,6 +562,9 @@ class MockFleet(FleetIO):
         """
         if r.arm_busy:
             return INTENDED
+        # [수정 2026-12-23] 작업 지시 99: 조리대에서 남은 접시를 기다림
+        if r.bundle_since is not None and not r.route:
+            return BUNDLE_WAIT
         # [수정 2026-12-16] 작업 지시 66: 안내 화면을 보이며 서 있는 단계
         if r.task is not None and r.task.hold_left >= 0:
             return INTENDED

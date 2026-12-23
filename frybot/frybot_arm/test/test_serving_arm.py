@@ -251,3 +251,50 @@ def test_success_then_failure_logs_both(node):
     node.results['MOTION_REST'] = 'ARM_TIMEOUT'
     res, gh = _serve(node, 'REST')
     assert res.reason == 'MOTION_REST: ARM_TIMEOUT' and gh.ended == 'abort'
+
+
+# [수정 2026-12-23] 작업 지시 99: 서빙 묶기의 쟁반 칸(tray_slot)
+def _serve_slot(n, job, slot):
+    """tray_slot 을 실은 서빙 목표를 보낸다."""
+    gh = _GH(job)
+    gh.request.params_json = json.dumps({'table_id': 2, 'tray_slot': slot})
+    assert n._serving_goal(gh.request) == GoalResponse.ACCEPT
+    return n._serving_job(gh), gh
+
+
+def test_load_slot2_without_pose_is_refused(node):
+    """두 번째 칸 동작이 설정에 없으면 움직이지 않고 NO_POSE."""
+    res, gh = _serve_slot(node, 'LOAD', 2)
+    assert not res.success and res.reason == 'NO_POSE'
+    assert gh.ended == 'abort' and node.calls == []
+    assert not node.busy.locked() and node.serving_cur is None
+
+
+def test_load_slot2_uses_its_own_steps(node):
+    """'LOAD/slot2' 가 있으면 그 동작(첫 칸 동작이 아님)."""
+    node.serving['jobs']['LOAD/slot2'] = ['MOTION_REST']
+    res, _ = _serve_slot(node, 'LOAD', 2)
+    assert res.success and node.calls == ['MOTION_REST']
+
+
+@pytest.mark.parametrize('slot', [1, None])
+def test_load_slot1_or_no_slot_is_unchanged(node, slot):
+    """칸 1 이나 칸이 없으면 예전 LOAD 그대로."""
+    if slot is None:
+        res, _ = _serve(node, 'LOAD')
+    else:
+        res, _ = _serve_slot(node, 'LOAD', slot)
+    assert res.success and node.calls == LOAD
+
+
+def test_unload_slot2_does_not_move(node):
+    """움직이지 않는 작업은 칸과 관계없이 성공."""
+    res, _ = _serve_slot(node, 'UNLOAD', 2)
+    assert res.success and node.calls == []
+
+
+@pytest.mark.parametrize('slot', [0, -1, '2', 2.0, True])
+def test_bad_slot_is_refused(node, slot):
+    """칸이 1 이상 정수가 아니면 움직이지 않고 NO_POSE."""
+    res, _ = _serve_slot(node, 'LOAD', slot)
+    assert res.reason == 'NO_POSE' and node.calls == []
