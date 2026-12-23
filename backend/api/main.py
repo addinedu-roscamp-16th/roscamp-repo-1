@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 import pymysql
 from fastapi import FastAPI, HTTPException, Query
 import dashboard
+import fleet_stop
 import provenance
 import logging
 import threading
@@ -21,6 +22,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 app = FastAPI(title='FryBot API')
+app.include_router(fleet_stop.app.router)
 # intent_matcher menu key -> menu.name in DB (SR-009 seed: 치킨, 볶음밥)
 MENU_KEY_TO_NAME = {'chicken': '치킨', 'fried_rice': '볶음밥'}
 

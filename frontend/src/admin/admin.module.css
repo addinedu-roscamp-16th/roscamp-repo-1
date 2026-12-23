@@ -1098,3 +1098,24 @@
   font-size: 12px;
   color: var(--sub);
 }
+
+.fleetControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--sub);
+}
+.fleetControls button {
+  border-radius: 7px;
+  font-weight: 700;
+  padding: 9px 14px;
+  color: white;
+  cursor: pointer;
+}
+.fleetControls .stopAll { background: #bd2036; border: 1px solid #ff7683; }
+.fleetControls .resumeAll { background: #253247; border: 1px solid #8ab8ff; }
+.fleetControls button:hover:not(:disabled) { filter: brightness(1.18); }
+.fleetControls button:disabled { opacity: .58; cursor: not-allowed; }
+.kept { max-width: 148px; overflow: hidden; text-overflow: ellipsis; color: #ffd385; }
