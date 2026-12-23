@@ -287,7 +287,7 @@ class MockFleet(FleetIO):
         """경로 취소."""
         self.bots[robot_id].route = None
 
-    def cancel_arm(self, arm_id):
+    def cancel_arm(self, arm_id, task_id=''):
         """팔 작업 취소(모의 팔은 시간만 재므로 할 일 없음)."""
 
     def arm_job(self, arm_id, task_id, job, duration, params):
@@ -300,7 +300,11 @@ class MockFleet(FleetIO):
             duration: 작업 시간(초).
             params: 작업 인자(모의에서는 쓰지 않음).
         """
-        self.arm.append((self.t + duration, arm_id, task_id))
+        # [수정 2026-12-23] 셀 조리는 한 번에 하나: 마스터 큐처럼 앞 조리가 끝난 뒤 이어서 함
+        start = self.t
+        if arm_id == 'cook_cell':
+            start = max([start] + [x[0] for x in self.arm if x[1] == arm_id])
+        self.arm.append((start + duration, arm_id, task_id))
 
     def task_event(self, ev):
         """임무 이벤트를 모아 둠."""

@@ -768,15 +768,14 @@ def find_cook_arm(ssh: Ssh) -> str:
     """등록부에 cook_arm 이 없을 때 팔 Pi 의 eth0 MAC 으로 어느 팔인지 알아낸다.
 
     Returns:
-        cook_arm_a | cook_arm_b. 접속하지 못했거나 모르는 장비면 빈 문자열.
+        cook_arm_a | cook_arm_b | jetcobot_aa1f(접시 이송 팔, [수정 2026-12-22]). 접속하지 못했거나 모르는 장비면 빈 문자열.
     """
     from frybot_arm.core.joint_motion import DEVICE_MAC
     try:
         out = ssh.run('cat /sys/class/net/eth0/address', timeout=15).stdout
     except subprocess.TimeoutExpired:
         return ''
-    return next((arm for arm, mac in DEVICE_MAC.items()
-                 if arm in ('cook_arm_a', 'cook_arm_b') and mac in out.split()), '')
+    return next((arm for arm, mac in DEVICE_MAC.items() if mac in out.split()), '')
 
 
 ARM_CTL = 'systemctl --user --no-ask-password --no-pager'
@@ -820,13 +819,16 @@ def arm_up(name: str, cfg: dict, a) -> int:
     Returns:
         종료 코드. 0 정지 요청으로 끝남, 1 켜지 못했거나 구동부가 꺼짐, 2 설정 오류.
     """
-    if cfg.get('role') != 'cooking':
-        print(f'[{name}] 조리 팔(role: cooking)이 아닙니다', flush=True)
+    # [수정 2026-12-22] 사용자 요청: 접시 이송 팔(role serving, aa1f)도 조리 팔처럼 켬
+    allowed = {'cooking': ('cook_arm_a', 'cook_arm_b'),
+               'serving': ('jetcobot_aa1f',)}.get(cfg.get('role', ''), ())
+    if not allowed:
+        print(f'[{name}] 구동부를 켤 수 있는 팔(role: cooking·serving)이 아닙니다', flush=True)
         return 2
     ssh = Ssh(name, cfg)
     cook = a.cook_arm or str(cfg.get('cook_arm', '')) or find_cook_arm(ssh)
-    if cook not in ('cook_arm_a', 'cook_arm_b'):
-        print(f'[{name}] {cfg["host"]} 가 어느 조리 팔인지 알 수 없습니다: 팔 전원·주소·계정을 '
+    if cook not in allowed:
+        print(f'[{name}] {cfg["host"]} 가 어느 팔인지 알 수 없습니다: 팔 전원·주소·계정을 '
               '확인하거나 등록부에 cook_arm 을 적으세요', flush=True)
         ssh.close()
         return 2

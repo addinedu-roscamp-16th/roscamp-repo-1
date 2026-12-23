@@ -23,7 +23,7 @@ class _IO:
     def arm_job(self, arm_id, task_id, job, duration, params):
         self.jobs.append((arm_id, job))
 
-    def cancel_arm(self, arm_id):
+    def cancel_arm(self, arm_id, task_id=""):
         self.cancels.append(arm_id)
 
     def log(self, event, **fields):
@@ -126,34 +126,21 @@ def test_recover_rejected_while_other_arm_works():
     assert not ok and 'cook_arm_b 작업 중' in msg
 
 
-def test_fried_takes_right_arm_before_waiting_fried_rice():
-    """오른팔이 풀리면 먼저 들어온 볶음밥보다 튀김이 오른팔을 잡음."""
+# [수정 2026-12-22] 사용자: 온 순서대로(FIFO). 튀김을 볶음밥보다 먼저 보내던 규칙(C-9)은 셀 조리에 쓰지 않음.
+@pytest.mark.parametrize('menus', [('FRIED_RICE', 'FRIED'), ('FRIED', 'FRIED_RICE')])
+def test_cell_orders_are_sent_in_arrival_order(menus):
+    """양념(셀 아님)이 오른팔을 쥔 동안은 둘 다 기다리고, 놓으면 온 순서대로 마스터에 보냄."""
     core, io = _core()
-    core.res_owner['ARM_A'] = 'OTHER'
-    rice = core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
-    fried = core.submit_task('COOK', menu='FRIED', table_id=2)
+    core.submit_task('COOK', menu='SEASONED', table_id=1)
     core.tick(1.0)
-    assert io.jobs == []
-    order = [j.task.id for j in core._cook_order()]
-    assert order.index(fried) < order.index(rice)
-    core.res_owner['ARM_A'] = None
+    assert io.jobs == [('cook_arm_a', 'LOAD_BASKET')]
+    ids = [core.submit_task('COOK', menu=m, table_id=2) for m in menus]
     core.tick(1.1)
-    assert core.res_owner['ARM_A'] == fried
-    assert io.jobs[0] == ('cook_cell', 'COOK_FRIED_CHICKEN')   # [수정 2026-12-21] 셀 작업 하나
-    assert core.res_owner['ARM_B'] is None   # 볶음밥은 아직 대기
-
-
-def test_fried_rice_first_after_waiting_too_long():
-    """두 팔 공정이 COOK_TWO_ARM_MAX_WAIT 넘게 기다렸으면 그쪽이 먼저."""
-    core, io = _core()
-    core.res_owner['ARM_A'] = 'OTHER'
-    rice = core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
-    core.tick(1.0)
-    fried = core.submit_task('COOK', menu='FRIED', table_id=2)
-    core.tick(1.0 + fleet_core.COOK_TWO_ARM_MAX_WAIT + 1.0)
-    order = [j.task.id for j in core._cook_order()]
-    assert order.index(rice) < order.index(fried)
-    core.res_owner['ARM_A'] = None
-    core.tick(1.0 + fleet_core.COOK_TWO_ARM_MAX_WAIT + 1.1)
-    assert core.res_owner['ARM_A'] == rice
-    assert io.jobs[0] == ('cook_cell', 'COOK_FRIED_RICE')
+    assert len(io.jobs) == 1
+    core.cook_jobs[0].task.state = 'CANCELED'
+    core.cook_jobs[0].busy = False
+    core.tick(1.2)
+    core.tick(1.3)
+    first = {'FRIED_RICE': 'COOK_FRIED_RICE', 'FRIED': 'COOK_FRIED_CHICKEN'}
+    assert io.jobs[1:] == [('cook_cell', first[m]) for m in menus]
+    assert core.res_owner['ARM_A'] == ids[0]

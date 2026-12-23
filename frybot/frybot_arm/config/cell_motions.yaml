@@ -70,16 +70,22 @@ jobs:
       # [수정 2026-12-22] 사용자: 웍질을 3묶음 고정 대신 주걱 잡기가 끝날 때까지 되풀이
       # (묶음 사이 2초, 하던 묶음은 마침). 원래: [TWICE, {wait: 2.0}, TWICE, {wait: 2.0}, TWICE]
       - name: plate_toss
-        cook_arm_a: [MOTION_PICK_PLATE, MOTION_PLACE_PLATE, MOTION_PICK_TURNER]
-        cook_arm_b: [{repeat: MOTION_WOK_TOSS_SOLO_TWICE, until: MOTION_PICK_TURNER, wait: 2.0}]
+        cook_arm_a: [MOTION_PICK_PLATE, MOTION_PLACE_PLATE]
+        cook_arm_b: [{repeat: MOTION_WOK_TOSS_SOLO_TWICE, until: MOTION_PLACE_PLATE, wait: 2.0}]
+      # [수정 2026-12-23] 주걱 잡기를 다음 구간으로 나눔: 마스터가 이 사이에 큐를 보고 기다리는 튀김을
+      # 먼저 함(COOK_FRIED_CHICKEN_TOSS). 이 구간이 시작된 뒤 온 튀김은 볶음밥 다음
+      - name: turner_toss
+        cook_arm_a: [MOTION_PICK_TURNER]
+        # 맨 앞 WOK_STANDBY: 이미 그 자세면 바로 끝남(웍질은 그 자세에서만 됨)
+        cook_arm_b: [MOTION_WOK_STANDBY, {repeat: MOTION_WOK_TOSS_SOLO_TWICE, until: MOTION_PICK_TURNER, wait: 2.0}]
       - name: pour                  # 주걱 들고 POSE_8 대기 + 하던 웍질이 끝난 뒤
         cook_arm_b: [MOTION_WOK_TO_PLATE]
       - name: serve                 # 웍은 기운 채(POSE_56)
         cook_arm_a: [MOTION_SERVE_RICE]
       - name: tools                 # 기운 웍은 HOME 금지, WOK_RETURN 으로만
         cook_arm_a: [MOTION_PLACE_TURNER]
-        # [수정 2026-12-22] 사용자: 주걱 꽂기가 출발하고 1초 뒤에 웍 복귀(원래 동시 출발)
-        cook_arm_b: [{after: MOTION_PLACE_TURNER, wait: 1.0}, MOTION_WOK_RETURN]
+        # [수정 2026-12-22] 사용자: 주걱 놓으러 갈 때 충돌이 나서 출발 3초 뒤에 웍 복귀(전 1초, 원래 동시 출발)
+        cook_arm_b: [{after: MOTION_PLACE_TURNER, wait: 3.0}, MOTION_WOK_RETURN]
       - name: push
         cook_arm_a: [MOTION_MOVE_FOOD_PLATE]
         # [수정 2026-12-21] aa1f 는 조리 순서에서 뺌: AMR 이 픽업에 도착하면 관제가 보내는 서빙
@@ -88,6 +94,13 @@ jobs:
       - name: handoff
         cook_arm_a: [MOTION_CELL_RETURN]
         # 원래: jetcobot_aa1f: [MOTION_TRANSFER_PLATE, MOTION_REST]
+
+  # 볶음밥 사이에 끼운 튀김(관제는 COOK_FRIED_CHICKEN 을 보내고 마스터가 이것으로 바꿈): aa85 는 튀김 전체, aab4 는 끝날 때까지 웍질
+  COOK_FRIED_CHICKEN_TOSS:
+    phases:
+      - name: fry
+        cook_arm_a: [{wait: 600.0, param: fry_time}, MOTION_COOK_FRIED_CHICKEN, MOTION_CELL_RETURN]
+        cook_arm_b: [{repeat: MOTION_WOK_TOSS_SOLO_TWICE, until: MOTION_CELL_RETURN, wait: 2.0}]
 
   # 치킨튀기기1215_02의 aa85 교시 31단계. 구버전 fried_chicken.json은 비교용으로 보존.
   # [수정 2026-12-21] 사용자 지시: 관제가 메시지 1개(셀 작업 COOK_FRIED_CHICKEN)를 보내면
@@ -98,7 +111,7 @@ jobs:
   #   handoff: aa85 초기자세(MOTION_CELL_RETURN). aa1f 이송은 서빙 LOAD 에서 실행.
   # 시작 조건(사람): 바구니가 왼쪽 튀김기 칸, 익은 색 모형 조각, 접시 받침에 접시, 인계 자리 빔,
   # AMR 쟁반 빈 파란 칸(쟁반 하나에 홈 하나: 볶음밥 뒤라면 쟁반을 비움).
-  # 대기 동안에도 aa85 를 잡음(볶음밥과 동시 진행은 아직 안 됨, 마스터 C-5 규칙 그대로)
+  # 대기 동안에도 aa85 를 잡음(다른 조리는 마스터의 주문 큐에서 기다림)
   # 예전 자세 파일 항목(file·mode steps·robot jetcobot_aa85)은 아래 주석으로 남김
   #   file: motions/fried_chicken_1215_02.json / mode: steps / robot: jetcobot_aa85
   #   arms: {robot1: cook_arm_a}

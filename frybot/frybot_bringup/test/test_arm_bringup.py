@@ -150,6 +150,10 @@ def test_launch_actions_only_for_cooking_arms(pi, monkeypatch, tmp_path):
     acts = remote.cooking_arm_bringup(pi[2])
     names = [''.join(s.text for s in a.cmd[1]) for a in acts if isinstance(a, ExecuteProcess)]
     assert names == ['noname', 'right', 'wok']
+    # [수정 2026-12-22] 접시 이송 팔은 쓰는 로봇에 올린 것만
+    acts = remote.serving_arm_bringup(['pinky1'], pi[2])
+    assert [''.join(s.text for s in a.cmd[1]) for a in acts] == ['tray']
+    assert remote.serving_arm_bringup(['pinky9'], pi[2]) == []
     empty = tmp_path / 'none.yaml'
     empty.write_text('robots: {}\n')
     assert [type(a) for a in remote.cooking_arm_bringup(str(empty))] == [LogInfo]

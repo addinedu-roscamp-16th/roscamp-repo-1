@@ -105,6 +105,7 @@ def old_rice():
 
 def master(job):
     m = ArmMasterController.__new__(ArmMasterController)
+    m._plan = {}
     m._motions = tool_motion.load_config(str(CONFIG / 'cell_motions.yaml'))
     if job == 'COOK_FRIED_RICE':     # [수정 2026-12-19] 옛 자세 단위 볶음밥으로 검사
         m._motions[job] = old_rice()

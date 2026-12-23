@@ -8,6 +8,7 @@ aab4_wok.py 를 합침). 양팔 웍질(WOK_COOP)은 아래 wok_toss.
 from hashlib import sha256
 import json
 import os
+import time
 from pathlib import Path
 
 import yaml
@@ -117,6 +118,11 @@ SETTINGS_NAME = 'wok_toss.yaml'
 WOK_DIR_ENV = 'FRYBOT_WOK_DIR'
 
 
+# 오류 번호가 안 읽힐 때(보드 응답 없음) 다시 읽는 한도와, 재생을 멈춰 세우는 기준(초)
+READ_AGAIN_SEC, READ_AGAIN_MAX = 8.0, 6
+PLAY_HOLD_SEC = 0.1
+
+
 def _share(rel: str) -> Path:
     """설치본 share/frybot_arm/<rel>, 없으면 소스 옆 파일."""
     try:
@@ -210,12 +216,21 @@ def motion_settings(name: str, path=None) -> dict:
             'repeat': repeat, 'trajectory': str(traj), 'sha256': digest}
 
 
-def _read_twice(read):
-    """오류 코드 읽기가 응답 없음(정수 아님·음수)이면 한 번 더 읽는다."""
+def _read_again(read, canceled, note=None):
+    """응답 없음(정수 아님·음수)일 때만 정해진 시간 안에서 다시 읽게 감싼다.
+
+    읽힌 오류 번호는 첫 번에 그대로 돌려준다. SDK 가 한 번에 3회(약 1.5초) 묻는다.
+    READ_AGAIN_SEC 안에 안 읽히거나 취소되면 마지막 값(-1)을 돌려줘 실패하게 한다.
+    """
     def wrapped():
-        code = read()
-        if type(code) is not int or code < 0:
-            code = read()
+        began, count, code = time.monotonic(), 1, read()
+        while type(code) is not int or code < 0:
+            if (count >= READ_AGAIN_MAX or canceled()
+                    or time.monotonic() - began >= READ_AGAIN_SEC):
+                break
+            code, count = read(), count + 1
+        if count > 1 and note is not None:
+            note(count=count, seconds=round(time.monotonic() - began, 3), code=code)
         return code
     return wrapped
 
@@ -256,21 +271,26 @@ def toss_play(runner, canceled, feedback, seg) -> str:
 
 def _stream(runner, canceled, feedback, seg) -> str:
     """궤적을 재생하고 끝 자세에서 멈춘 것까지 확인한다(웍질·붓기·복귀 공용)."""
-    b = runner.b
+    # [수정 2026-12-22] 12-22 21:24 웍질 중 보드가 몇 초 답하지 않아 실패. 다시 읽는 동안
+    # 새 자세를 보내지 않고(팔은 마지막 자세 유지), 읽히면 멈춘 곳에서 이어 감(play_hold)
+    b, hold = runner.b, getattr(runner, 'play_hold', 0.0)
     read = b.get_error_information
-    b.get_error_information = _read_twice(read)   # 재생 중에만
+    b.get_error_information = _read_again(
+        read, canceled, lambda **kw: runner.record_stage('error_read_again', **kw))
+    runner.play_hold = PLAY_HOLD_SEC
     try:
         reason = runner._play(seg, canceled, feedback)
+        if reason == 'OK':   # 끝 자세에 닿고 멈출 때까지 + 머무름(팀 자세 단계와 같게)
+            reason = runner._settle(list(seg.angles[-1]), canceled, runner.cfg['speed'])
+        if reason == 'OK' and runner._pause(END_DWELL, canceled):
+            reason = 'CANCELED'
+        if reason == 'OK':
+            reason = _jm.error_reason(_jm.read_error(runner)) or 'OK'
     finally:
         b.get_error_information = read
-    if reason == 'OK':   # 끝 자세에 닿고 멈출 때까지 + 머무름(팀 자세 단계와 같게)
-        reason = runner._settle(list(seg.angles[-1]), canceled, runner.cfg['speed'])
-    if reason == 'OK' and runner._pause(END_DWELL, canceled):
-        reason = 'CANCELED'
-    if reason == 'OK':
-        with runner.lock:
-            code = _read_twice(b.get_error_information)()
-        reason = _jm.error_reason(code) or 'OK'
+        runner.play_hold = hold
+    if reason.startswith('STATE_UNCONFIRMED error=') and canceled():
+        return 'CANCELED'    # 다시 읽던 중 취소(팔은 이미 세움)
     return reason
 
 

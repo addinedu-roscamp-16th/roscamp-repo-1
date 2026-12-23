@@ -24,7 +24,7 @@ class _IO:
         """팔 작업 요청을 모은다."""
         self.jobs.append((arm_id, task_id, job))
 
-    def cancel_arm(self, arm_id):
+    def cancel_arm(self, arm_id, task_id=""):
         """팔 작업 취소를 모은다."""
         self.cancels.append(arm_id)
 

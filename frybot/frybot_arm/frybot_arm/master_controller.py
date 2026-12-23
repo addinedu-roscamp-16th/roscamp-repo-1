@@ -77,6 +77,7 @@ from frybot_arm import ARM_IDS
 from frybot_arm import MASTER_ACTION
 # [수정 2026-12-10] 젯코봇 도구 동작(config/cell_motions.yaml)
 from frybot_arm.core import action_wait
+from frybot_arm.core import cook_order
 from frybot_arm import job_params
 from frybot_arm.core import joint_motion
 from frybot_arm.core import ros_compat
@@ -216,7 +217,10 @@ class ArmMasterController(Node):
         # 없음). Master 가 자기 하위 작업을 보낼 때는 팔 액션으로 바로 가서
         # 여기를 거치지 않음. 결과를 돌려주기 전에 지움
         self._busy = {}
-        self._unconfirmed = set()
+        # [수정 2026-12-22] 사용자 지시: 종료 미확인 잠금(_unconfirmed) 삭제. 푸는 길이 없어 신호가 잠깐 끊기면
+        # 마스터를 다시 켤 때까지 새 작업을 거절했음. 새 작업 전에는 전처럼 각 팔에 준비 확인(READY)을 물음
+        self._order = cook_order.CookOrder()   # 조리 주문 큐(FIFO, 볶음밥 사이에 튀김 끼우기)
+        self._plan = {}                        # 볶음밥 사이에 끼운 튀김 → 실제로 할 동작 이름
         self._pending = {}
         self._busy_lock = threading.Lock()
         self.create_timer(.5, self._expire_pending, callback_group=cb)
@@ -385,7 +389,11 @@ class ArmMasterController(Node):
         """바깥 작업이 쓰는 팔(셀 작업이면 도구 동작의 팔, 아니면 두 팔)."""
         if goal.arm_id != CELL_ID:
             return [goal.arm_id]
-        m = self._motions.get(goal.job)
+        return self._job_arms(self._plan.get(id(goal), goal.job))
+
+    def _job_arms(self, job: str) -> list:
+        """셀 동작이 쓰는 팔."""
+        m = self._motions.get(job)
         if not m:
             return sorted(self._arms)
         # 협동 궤적(mode traj)은 arms, 자세 단위(mode steps, 볶음밥 22)는
@@ -406,9 +414,19 @@ class ArmMasterController(Node):
         """
         arms = self._goal_arms(goal)
         with self._busy_lock:
-            if self._unconfirmed.intersection(arms):
-                self.get_logger().warning(f'{goal.job} 거절: 하위 목표 종료 미확인 {arms}')
+            # [수정 2026-12-23] 사용자: 관제는 주문 한 건을 한 번만 보냄. 앞 조리가 있으면 거절하지 않고 큐에
+            # 세우고, 차례가 되면 _execute 가 시작함(전에는 WAIT 로 답하고 관제가 다시 물었음)
+            cook = goal.arm_id == CELL_ID and goal.job in cook_order.JOBS
+            # 같은 임무가 이미 기다리거나 조리 중이면 거절(두 번 조리하지 않음)
+            if cook and self._order.has(goal.task_id):
+                self.get_logger().warning(f'{goal.job}({goal.task_id}) rejected: already queued or running')
                 return GoalResponse.REJECT
+            if cook and not self._order.idle():
+                self._order.add(id(goal), goal.job, goal.task_id)
+                self._pending[id(goal)] = (goal, time.monotonic())
+                self.get_logger().info(
+                    f'{goal.job}({goal.task_id}) 주문 큐 {len(self._order.waiting())}번째')
+                return GoalResponse.ACCEPT
             used = {a: self._busy[a] for a in arms if a in self._busy}
             if used:
                 self.get_logger().warning(
@@ -416,10 +434,73 @@ class ArmMasterController(Node):
                     + ', '.join(f'{a} <- {w}' for a, w in used.items()))
                 return GoalResponse.REJECT
             self._pending[id(goal)] = (goal, time.monotonic())
-            for a in arms:
-                self._busy[a] = (f'{goal.arm_id}/{goal.job}'
-                                 f'({goal.task_id or "-"})')
+            if cook:
+                self._order.add(id(goal), goal.job, goal.task_id)
+                self._order.begin(id(goal))
+            self._mark_busy(goal, arms)
         return GoalResponse.ACCEPT
+
+    def _mark_busy(self, goal: ArmJob.Goal, arms: list) -> None:
+        """쓰는 팔에 작업 이름을 적는다(잠금은 부르는 쪽이 잡음)."""
+        for a in arms:
+            self._busy[a] = f'{goal.arm_id}/{goal.job}({goal.task_id or "-"})'
+
+    # [수정 2026-12-23] 신규
+    def _wait_turn(self, gh: ServerGoalHandle) -> str:
+        """큐에 선 조리의 차례를 기다린다.
+
+        Args:
+            gh: 큐에 선 조리의 목표 핸들.
+
+        Returns:
+            '' 면 시작해도 됨(팔 표시까지 마침, 볶음밥 사이에 끼운 튀김이면 _plan 에 적음). 아니면 멈출 사유
+            (취소·정지·종료, 앞 조리가 멈춤)이고 큐에서 빠짐.
+        """
+        goal, key = gh.request, id(gh.request)
+        while True:
+            reason = self._stop_reason(gh)
+            with self._busy_lock:
+                if not reason and key in self._order.halted:
+                    reason = cook_order.PREV_FAILED     # 앞 조리가 멈춤: 저절로 이어 가지 않음
+                if reason:
+                    self._order.leave(key)
+                    return reason
+                if self._order.inserted == key:     # 볶음밥이 두 팔을 쥔 채 자리를 내줌
+                    self._plan[key] = cook_order.FRY_TOSS
+                    return ''
+                arms = self._goal_arms(goal)
+                # 팔이 바깥 작업(대기 자세 복귀 등) 중이면 끝날 때까지 기다림
+                if self._order.ready(key) and not any(a in self._busy for a in arms):
+                    self._order.begin(key)
+                    self._mark_busy(goal, arms)
+                    return ''
+            time.sleep(_POLL_SEC)
+
+    # [수정 2026-12-23] 신규
+    def _fry_first(self, gh: ServerGoalHandle) -> str:
+        """볶음밥이 주걱을 잡기 직전에 큐를 본다. 튀김이 있으면 먼저 하게 하고 끝나기를 기다린다.
+
+        Args:
+            gh: 볶음밥의 목표 핸들.
+
+        Returns:
+            'OK' 면 이어서 주걱을 잡음. 끼운 튀김이 실패하면 aa85 가 바구니나 접시를 들고 있을 수 있어
+            FRY_FAILED, 그 밖에는 취소·정지 사유.
+        """
+        while True:
+            reason = self._stop_reason(gh)
+            if reason:
+                return reason
+            with self._busy_lock:
+                fry = self._order.give_fry()
+            if fry is None:
+                return 'OK'
+            self.get_logger().info(f'{gh.request.job}: 주걱 잡기 전, 큐의 튀김을 먼저 함')
+            # 볶음밥이 취소돼도 튀김이 끝날 때까지 기다림(두 팔 표시를 볶음밥이 쥐고 있음)
+            while self._order.inserted == fry:
+                time.sleep(_POLL_SEC)
+            if not self._order.insert_ok:
+                return self._stop_reason(gh) or cook_order.FRY_FAILED
 
     def _expire_pending(self):
         # 수락 응답 전송 자체가 실패하면 rclpy는 execute 콜백을 호출하지 않는다.
@@ -427,19 +508,22 @@ class ArmMasterController(Node):
             for key, (goal, accepted) in list(self._pending.items()):
                 if time.monotonic() - accepted > self._accept_sec:
                     del self._pending[key]
-                    for arm in self._goal_arms(goal):
-                        self._busy.pop(arm, None)
+                    if key in self._order.waiting() or key == self._order.inserted:
+                        self._order.leave(key)      # 큐에서 기다리던 주문: 팔 표시는 앞 조리의 것
+                    else:
+                        self._order.leave(key)
+                        for arm in self._goal_arms(goal):
+                            self._busy.pop(arm, None)
                     self.get_logger().warning(f'{goal.job} 실행 전 수락 만료')
 
-    def _unresolved(self, arm):
-        with self._busy_lock:
-            self._unconfirmed.add(arm)
-
-    def _release(self, goal: ArmJob.Goal) -> None:
+    def _release(self, goal: ArmJob.Goal, ok: bool = False) -> None:
         """작업이 쓰던 팔 표시를 지운다(결과를 돌려주기 전)."""
         with self._busy_lock:
-            for a in self._goal_arms(goal):
-                self._busy.pop(a, None)
+            # 볶음밥 사이에 끼운 튀김이면 팔 표시는 볶음밥의 것이라 그대로 둠
+            if self._plan.pop(id(goal), None) is None:
+                for a in self._goal_arms(goal):
+                    self._busy.pop(a, None)
+            self._order.end(id(goal), ok)
 
     # [수정 2026-12-11] 작업 지시 47 C-5(T-109): 본문은 _run_goal, 여기서는
     # 끝난 뒤(결과를 돌려주기 전) 팔 표시를 지움
@@ -454,14 +538,26 @@ class ArmMasterController(Node):
         """
         with self._busy_lock:
             claim = self._pending.pop(id(gh.request), None)
+            queued = (id(gh.request) in self._order.waiting()
+                      or id(gh.request) == self._order.inserted)
         if claim is None:
             return self._finish(gh, gh.request.job, 'REJECTED')
+        if queued:      # [수정 2026-12-23] 큐에 선 조리: 차례가 될 때까지 쥐고 있음
+            reason = self._wait_turn(gh)
+            if reason:
+                result = self._finish(gh, gh.request.job, reason)
+                if reason == 'CANCELED':
+                    result.reason = cook_order.NOT_STARTED
+                return result
+        ok = False
         try:
-            if time.monotonic() - claim[1] > self._accept_sec:
+            if not queued and time.monotonic() - claim[1] > self._accept_sec:
                 return self._finish(gh, gh.request.job, 'ARM_TIMEOUT')
-            return self._run_goal(gh)
+            result = self._run_goal(gh)
+            ok = bool(getattr(result, 'success', False))
+            return result
         finally:
-            self._release(gh.request)
+            self._release(gh.request, ok)
 
     def _run_goal(self, gh: ServerGoalHandle) -> ArmJob.Result:
         """작업을 해당 팔에 넘기고 끝날 때까지 기다린다.
@@ -516,7 +612,7 @@ class ArmMasterController(Node):
         return action_wait.dispatch(
             self._arms, requests, stop or (lambda: self._stop_reason(gh)), self.get_logger(),
             server_wait=self._server_wait, accept_sec=self._accept_sec,
-            result_sec=timeout or self._result_sec, uncertain=self._unresolved, pulse=pulse,
+            result_sec=timeout or self._result_sec, pulse=pulse,
             on_fail=on_fail)
 
     def _check_arms(self, gh, motion):
@@ -623,8 +719,11 @@ class ArmMasterController(Node):
         """
         goal = gh.request
         # [수정 2026-12-02] 셀 동작: 동작 파일의 두 팔 궤적
-        if goal.job in self._motions:
-            m = self._motions[goal.job]
+        plan = self._plan.get(id(goal), goal.job)     # 볶음밥 사이의 튀김이면 웍질을 함께 하는 동작
+        if plan in self._motions:
+            m = self._motions[plan]
+            if plan != goal.job:
+                self.get_logger().info(f'{goal.job}: 볶음밥 주걱 잡기 전에 끼움({plan})')
             # [수정 2026-12-19] 이름 동작 순서(볶음밥): 팔별 목록 + 구간 끝 합류.
             # 마스터 J6 사전 검사는 하지 않음(사용자 결정: 세 팔 READY 확인 + 각
             # 동작의 자체 진입 검사). 치킨·옛 자세 단위 경로는 아래 그대로
@@ -704,6 +803,9 @@ class ArmMasterController(Node):
         # (관제가 speed 를 보내도 넘기지 않음: 속도는 각 팔의 설정)
         up = job_params.load_or_empty(goal.params_json)
         base = {k: up[k] for k in NAMED_PASS_KEYS if k in up}
+        if goal.job == cook_order.FRY and 'fry_time' in base:
+            # [수정 2026-12-23] 큐에서 기다리는 동안 이미 튀겨진 시간을 뺌
+            base['fry_time'] = max(0.1, base['fry_time'] - self._order.fried_sec(id(goal)))
         def seconds(item):
             return wait_sec(item, base) if item[0] == 'wait' else item[-1]
 
@@ -715,6 +817,13 @@ class ArmMasterController(Node):
             f'arms {", ".join(tool_motion.named_arms(m))}')
         started = time.monotonic()
         for (name, lanes), ph_len in zip(m['phases'], lens):
+            # [수정 2026-12-23] 볶음밥은 주걱을 잡기 직전에 큐를 보고 튀김이 있으면 먼저 함
+            if goal.job == cook_order.RICE and any(
+                    i[0] == 'motion' and i[1] == cook_order.TURNER
+                    for lane in lanes.values() for i in lane):
+                reason = self._fry_first(gh)
+                if reason != 'OK':
+                    return reason
             t0 = time.monotonic()
             self.get_logger().info(f'{goal.job}/{name} start: ' + '; '.join(
                 f'{arm}=' + ' > '.join(f'wait{seconds(i):g}' if i[0] == 'wait' else item_text(i)
@@ -971,7 +1080,7 @@ class ArmMasterController(Node):
         if self._stop_t is None:
             self._stop_t = time.monotonic()
         with self._busy_lock:
-            idle = not self._busy
+            idle = not self._busy and self._order.idle()
         return idle or time.monotonic() - self._stop_t >= SHUTDOWN_GRACE_SEC
 
     # [수정 2026-12-05] 작업 지시 28 10.2 2번: 신규
@@ -1061,7 +1170,8 @@ def main() -> None:
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = ArmMasterController()
     # 팔마다 실행 중인 작업이 스레드 하나를 잡고 있음
-    executor = MultiThreadedExecutor(num_threads=8)
+    # [수정 2026-12-23] 8 → 16: 큐에서 기다리는 주문마다 스레드 하나를 씀(관제가 보내는 조리는 최대 6건)
+    executor = MultiThreadedExecutor(num_threads=16)
     executor.add_node(node)
 
     def on_signal(signum, _frame) -> None:

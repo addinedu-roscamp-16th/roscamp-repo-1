@@ -44,6 +44,9 @@ from pathlib import Path
 LIMITS_DEG = ((-168, 168), (-135, 135), (-150, 150), (-145, 145),
               (-155, 160), (-180, 180))
 FIRST_SPEED = 20      # 동작의 첫 이동 속도 상한(젯코봇 도구 '첫 자세는 20')
+# [수정 2026-12-22] 사용자: aa85 이동 1.7배(첫 이동 상한도 함께). 표에 없는 팔은 그대로.
+# 궤적 동작(aa85_live)은 이 값을 읽어 따로 곱함
+JOB_SPEED_X = {'cook_arm_a': 1.7}
 # [수정 2026-12-18] 이미 도착한 moveJ 를 보내지 않는 팔(execute 참고). aab4 만(사용자 결정)
 SKIP_ARRIVED_ARMS = ('cook_arm_b',)
 # [수정 2026-12-21] aa85 ARM_OFFLINE(12-19 HOME, 전송 직후 첫 관절 조회 0.528 s > 0.5 s):
@@ -416,7 +419,8 @@ def execute(runner, arm_id: str, name: str, canceled, feedback,
                                             actual_deg=list(here), max_error_deg=round(off, 2))
                         feedback(label, (i + 1) / n)
                         continue
-            sp = min(speed, FIRST_SPEED) if first else speed
+            x = JOB_SPEED_X.get(arm_id, 1.0)   # [수정 2026-12-22]
+            sp = min(100, round((min(speed, FIRST_SPEED) if first else speed) * x))
             first = False
             # [수정 2026-12-21] 고른 동작만 첫 조회 지연(FIRST_READ_DELAY_JOBS)
             if (arm_id, name) in FIRST_READ_DELAY_JOBS:

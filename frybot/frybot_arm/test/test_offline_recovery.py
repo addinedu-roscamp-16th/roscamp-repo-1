@@ -252,6 +252,7 @@ JOBS = tool_motion.load_config(str(CONFIG/'cell_motions.yaml'))
 def test_master_to_sdk(clock, job, case):
     # Master, Action Future, 하위 목표 콜백과 드라이버는 그대로 실행한다.
     m = master_controller.ArmMasterController.__new__(master_controller.ArmMasterController)
+    m._plan = {}
     m._motions = JOBS
     m.stopping = threading.Event()
     m._j6_lock = threading.Lock()
@@ -438,7 +439,6 @@ def test_master_shutdown_cancels_accepted_step_once(clock):
     m._fms = SimpleNamespace(reason=lambda: '')
     m.stopping = threading.Event()
     m._busy_lock = threading.Lock()
-    m._unconfirmed = set()
     m.get_logger = Mock()
     m._server_wait = m._accept_sec = m._result_sec = 1.
     client = Mock()
@@ -459,7 +459,6 @@ def test_master_shutdown_cancels_accepted_step_once(clock):
     gh = SimpleNamespace(is_cancel_requested=False)
     req = ArmJob.Goal(job='COOK_FRIED_RICE', arm_id=A)
     assert m._dispatch(gh, {A: (req, None)}) == (master_controller.SHUTDOWN_REASON, {})
-    assert not m._unconfirmed
     child.cancel_goal_async.assert_called_once()
     assert m._on_goal(req) == GoalResponse.REJECT
     client.send_goal_async.assert_called_once()

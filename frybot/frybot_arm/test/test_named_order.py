@@ -13,6 +13,7 @@ import pytest
 
 from frybot_arm import tool_motion
 from frybot_arm.core import joint_motion
+from frybot_arm.core.cook_order import CookOrder
 from frybot_arm.master_controller import ArmMasterController
 
 CONFIG = Path(__file__).resolve().parents[1] / 'config'
@@ -94,6 +95,7 @@ def master(arms, motion=None, params=''):
     m._motions = {'COOK_FRIED_RICE': motion or rice()}
     m._arms = dict.fromkeys([A, B, F])
     m.stopping = threading.Event()
+    m._plan, m._order, m._busy_lock = {}, CookOrder(), threading.Lock()
     m._ready_sec = 1.0
     m._fms = SimpleNamespace(reason=lambda: '')
     logs = []
@@ -124,13 +126,16 @@ def test_config_is_confirmed_order():
         # [수정 2026-12-21] aa1f 는 조리 순서에서 뺌(서빙 LOAD 로 이송, test_serving_arm)
         ('prep', {B: [('motion', 'MOTION_WOK_STANDBY')]}),
         ('plate_toss', {
-            A: [('motion', 'MOTION_PICK_PLATE'), ('motion', 'MOTION_PLACE_PLATE'),
-                ('motion', 'MOTION_PICK_TURNER')],
-            B: [('repeat', TOSS, TURNER, 2.0, 10.4)]}),
+            A: [('motion', 'MOTION_PICK_PLATE'), ('motion', 'MOTION_PLACE_PLATE')],
+            B: [('repeat', TOSS, 'MOTION_PLACE_PLATE', 2.0, 10.4)]}),
+        # [수정 2026-12-23] 이 앞에서 마스터가 큐를 보고 기다리는 튀김을 끼움(test_cook_line.py)
+        ('turner_toss', {
+            A: [('motion', TURNER)],
+            B: [('motion', 'MOTION_WOK_STANDBY'), ('repeat', TOSS, TURNER, 2.0, 10.4)]}),
         ('pour', {B: [('motion', 'MOTION_WOK_TO_PLATE')]}),
         ('serve', {A: [('motion', 'MOTION_SERVE_RICE')]}),
         ('tools', {A: [('motion', 'MOTION_PLACE_TURNER')],
-                   B: [('after', 'MOTION_PLACE_TURNER', 1.0), ('motion', 'MOTION_WOK_RETURN')]}),
+                   B: [('after', 'MOTION_PLACE_TURNER', 3.0), ('motion', 'MOTION_WOK_RETURN')]}),
         ('push', {A: [('motion', 'MOTION_MOVE_FOOD_PLATE')]}),
         ('handoff', {A: [('motion', 'MOTION_CELL_RETURN')]})]
     assert tool_motion.named_arms(m) == [A, B]
@@ -145,7 +150,7 @@ def test_full_order_runs_in_confirmed_order():
     # 시작 전 두 팔 READY, 그 뒤에만 동작([수정 2026-12-21] aa1f 는 조리 순서에서 뺌)
     assert arms.log[0][1:] == ('ready', [A, B])
     assert sorted(arms.jobs()) == sorted(
-        ['MOTION_WOK_STANDBY', 'MOTION_PICK_PLATE', 'MOTION_PLACE_PLATE', 'MOTION_PICK_TURNER']
+        ['MOTION_WOK_STANDBY'] * 2 + ['MOTION_PICK_PLATE', 'MOTION_PLACE_PLATE', 'MOTION_PICK_TURNER']
         + [TOSS] * arms.jobs().count(TOSS)
         + ['MOTION_WOK_TO_PLATE', 'MOTION_SERVE_RICE', 'MOTION_PLACE_TURNER', 'MOTION_WOK_RETURN',
            'MOTION_MOVE_FOOD_PLATE', 'MOTION_CELL_RETURN'])
@@ -155,7 +160,11 @@ def test_full_order_runs_in_confirmed_order():
     # 웍질 사이 대기는 앞 웍질이 끝난 뒤부터
     tosses = arms.jobs().count(TOSS)
     assert tosses >= 2
+    again = arms.first('start', 'MOTION_WOK_STANDBY', 2)      # 여기부터 주걱 구간
+    assert again > arms.first('end', 'MOTION_PLACE_PLATE') and arms.first('start', TURNER) >= again - .03
     for n in range(1, tosses):
+        if arms.first('end', TOSS, n) < again < arms.first('start', TOSS, n + 1):
+            continue
         gap = (arms.first('start', 'MOTION_WOK_TOSS_SOLO_TWICE', n + 1)
                - arms.first('end', 'MOTION_WOK_TOSS_SOLO_TWICE', n))
         assert WAIT <= gap < WAIT + .15
@@ -222,7 +231,8 @@ def test_toss_repeats_until_turner_then_finishes_current():
 def test_toss_runs_once_even_if_turner_is_already_done():
     arms = Arms(delays={TOSS: .4})
     m, gh, _ = master(arms)
-    assert m._execute_cell(gh).success and arms.jobs().count(TOSS) == 1
+    # [수정 2026-12-23] 접시 구간과 주걱 구간에서 한 번씩
+    assert m._execute_cell(gh).success and arms.jobs().count(TOSS) == 2
 
 
 def test_wok_return_counts_from_real_departure():
@@ -297,7 +307,7 @@ def test_cancel_during_wait():
     result = m._execute_cell(gh)
     assert result.reason == 'CANCELED' and done == ['canceled']
     assert time.monotonic() - t0 < 2.0
-    assert arms.jobs().count('MOTION_WOK_TOSS_SOLO_TWICE') == 1
+    assert arms.jobs().count('MOTION_WOK_TOSS_SOLO_TWICE') <= 2
     assert 'MOTION_WOK_TO_PLATE' not in arms.jobs()
 
 

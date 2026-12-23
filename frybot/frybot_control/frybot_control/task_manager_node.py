@@ -162,7 +162,9 @@ class TaskManager(Node, FleetIO):
                                            'cook_cell')})
         self.nav_goal = {}  # 로봇 -> (plan_version, 수락된 목표 핸들)
         self.nav_sent, self.nav_void = {}, set()     # newest plan version sent per robot / goals canceled before acceptance
-        self.arm_goal = {}  # 팔 이름 -> 진행 중인 팔 작업 목표 핸들
+        # [수정 2026-12-22] 볶음밥이 도는 동안 튀김이 cook_cell 에 차례를 물으므로 (팔, 임무)마다 따로 둠.
+        # 팔 이름만 쓰면 묻는 목표가 도는 목표를 지워 비상 정지 때 취소를 못 보냄
+        self.arm_goal = {}  # (팔 이름, 임무) -> 진행 중인 팔 작업 목표 핸들
         # 출력 토픽: 생존 신호(5 Hz), 통행 허가, 임무 이벤트, 화면 상태,
         # 실행 로그
         self.pub_beat = self.create_publisher(FleetHeartbeat, '/fms/heartbeat', 10)
@@ -281,16 +283,16 @@ class TaskManager(Node, FleetIO):
         if sent is not None and sent != pv:          # the newest goal has no handle yet: cancel it once it is accepted
             self.nav_void.add((rid, sent))
 
-    def cancel_arm(self, arm_id):
+    def cancel_arm(self, arm_id, task_id=''):
         """진행 중인 팔 작업을 취소한다(FleetIO). 수락 전이면 아무것도 안 한다.
 
         Args:
             arm_id: 팔 이름(로봇 이름 또는 cook_arm_a, cook_arm_b,
                 cook_cell).
+            task_id: 그 임무의 작업만(비우면 그 팔의 모든 작업).
         """
-        gh = self.arm_goal.pop(arm_id, None)
-        if gh is not None:
-            gh.cancel_goal_async()
+        for key in [k for k in self.arm_goal if k[0] == arm_id and task_id in ('', k[1])]:
+            self.arm_goal.pop(key).cancel_goal_async()
 
     def _heartbeat(self):
         """Liveness + emergency-stop channel: robots stop when this goes silent, and hold while they are listed."""
@@ -325,12 +327,12 @@ class TaskManager(Node, FleetIO):
             if not gh.accepted:
                 self.core.on_arm_result(arm_id, task_id, False, 'REJECTED')
                 return
-            self.arm_goal[arm_id] = gh
+            self.arm_goal[arm_id, task_id] = gh
 
             # 결과가 사유 없이 실패면 CANCELED 로 봄
             def done(f2):
-                if self.arm_goal.get(arm_id) is gh:
-                    del self.arm_goal[arm_id]
+                if self.arm_goal.get((arm_id, task_id)) is gh:
+                    del self.arm_goal[arm_id, task_id]
                 r = f2.result().result
                 self.core.on_arm_result(arm_id, task_id, r.success, r.reason or ('' if r.success else 'CANCELED'))
             gh.get_result_async().add_done_callback(done)

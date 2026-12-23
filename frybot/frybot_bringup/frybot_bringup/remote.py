@@ -94,6 +94,33 @@ def cooking_arm_bringup(robots_file: str = '') -> list:
     names = [n for n, cfg in sorted(arms.items()) if cfg.get('role') == 'cooking']
     if not names:
         return [LogInfo(msg='등록부에 조리 팔(role: cooking)이 없어 구동부를 켜지 않음')]
+    return _arm_processes(names, robots_file)
+
+
+# [수정 2026-12-22] 신규(사용자 요청): 접시 이송 팔(aa1f)도 관제가 켬
+def serving_arm_bringup(robots: list, robots_file: str = '') -> list:
+    """쓰는 로봇에 올린 서빙 팔(등록부 mount)마다 구동부를 켜는 프로세스를 만든다.
+
+    팔을 움직이지는 않는다. 명령은 AMR 이 전달하고 관제는 켜기만 한다.
+
+    Args:
+        robots: 이번에 쓰는 로봇 이름.
+        robots_file: 런치의 robots_file 인자. 비우면 기본 위치.
+
+    Returns:
+        런치 동작 목록. 해당하는 팔이 없으면 빈 목록.
+    """
+    try:
+        arms = load_arms(robots_file)
+    except (OSError, ValueError):
+        return []
+    return _arm_processes([n for n, cfg in sorted(arms.items())
+                           if cfg.get('role', 'serving') == 'serving'
+                           and set(robots) & set(cfg.get('mounts', ()))], robots_file)
+
+
+def _arm_processes(names: list, robots_file: str) -> list:
+    """팔마다 robot_remote --arm-driver 프로세스 하나."""
     exe = os.path.join(get_package_prefix('frybot_bringup'), 'lib', 'frybot_bringup', 'robot_remote')
     extra = ['--robots-file', robots_file] if robots_file else []
     # 끌 때 정지를 3번(회당 25초)까지 시도할 시간

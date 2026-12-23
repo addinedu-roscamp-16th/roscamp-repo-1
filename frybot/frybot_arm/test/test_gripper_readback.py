@@ -58,15 +58,38 @@ def test_unconfirmed_never_passes(values, moving):
     mc.send_angles.assert_not_called()
 
 
-# [수정 2026-12-17] 닫기·중간 위치는 정지 뒤 위치를 한 번 읽어 기록만 한다.
-@pytest.mark.parametrize('target', [0, 50, 99])
-def test_unacknowledged_grasp_is_not_confirmed(target):
-    runner, mc = make_runner((target, target))
-    assert run_step(runner, target) == f'GRIPPER_UNCONFIRMED close target={target}'
-    mc.get_gripper_value.assert_called_once()
-    mc.stop.assert_called_once()
-    assert mc.method_calls.index(call.stop()) < mc.method_calls.index(call.get_gripper_value())
+# [수정 2026-12-22] 닫기 확인 없앰(사용자 결정): 실물 닫기도 정지 없이 OK, 읽은 위치는 기록만.
+@pytest.mark.parametrize('target', [0, 35, 99])
+@pytest.mark.parametrize('reply', [1, -1])
+def test_close_passes_without_stop(target, reply):
+    runner, mc = make_runner((target, target), reply=reply)
+    assert run_step(runner, target) == 'OK'
+    mc.set_gripper_value.assert_called_once()
+    mc.stop.assert_not_called()
+    assert not getattr(runner, 'stop_pending', False)   # 정지 확인 기능이 있는 구동부(aa85)에서도 막히지 않음
     assert runner.trace[-1]['close_reading'] == 'reached'
+
+
+def test_close_on_object_is_recorded_only():
+    runner, mc = make_runner((40,))
+    assert run_step(runner, 0) == 'OK'
+    assert runner.trace[-1]['close_reading'] == 'short'
+
+
+@pytest.mark.parametrize('kind', ['write_failed', 'not_written'])
+def test_close_write_failure_still_fails(monkeypatch, kind):
+    monkeypatch.setattr(driver, 'sdk_call', _fake_sdk_call(kind))
+    runner, mc = make_runner()
+    assert run_step(runner, 0).startswith('GRIPPER_UNCONFIRMED')
+    mc.stop.assert_called_once()
+
+
+@pytest.mark.parametrize('at', [2, 3])
+def test_close_servo_fault_still_stops(at):
+    runner, mc = make_runner()
+    mc.get_error_information.side_effect = [0] * at + [19] * 5
+    assert run_step(runner, 35).startswith('COLLISION_PROTECTION error=19')
+    mc.stop.assert_called_once()
 
 
 def test_cancel_in_last_error_query():
@@ -89,7 +112,7 @@ def test_confirmed_reply_still_reads_position():
 
 
 # [수정 2026-12-17] 12-17 재현: 정상 응답 + 위치가 목표 반대편이면 OK 였음.
-@pytest.mark.parametrize('target,stuck', [(100, 0), (100, 50), (0, 100)])
+@pytest.mark.parametrize('target,stuck', [(100, 0), (100, 50)])
 def test_ok_reply_with_opposite_position_fails(target, stuck):
     runner, mc = make_runner((stuck,) * 6, (0,) * 6, reply=1)
     assert run_step(runner, target).startswith('GRIPPER_UNCONFIRMED')
@@ -128,15 +151,6 @@ def test_open_write_failure_is_not_read_back(monkeypatch, kind):
     assert run_step(runner).startswith('GRIPPER_UNCONFIRMED')
     mc.get_gripper_value.assert_not_called()
     mc.stop.assert_called_once()
-
-
-@pytest.mark.parametrize('reply', [1, -1])
-def test_close_never_confirmed_on_real_backend(reply):
-    runner, mc = make_runner((40,), reply=reply)
-    assert run_step(runner, 0) == 'GRIPPER_UNCONFIRMED close target=0'
-    mc.set_gripper_value.assert_called_once()
-    mc.stop.assert_called_once()
-    assert runner.trace[-1]['close_reading'] == 'short'
 
 
 def test_fake_backend_keeps_simulated_close():
