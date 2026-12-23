@@ -116,24 +116,44 @@ def test_cook_arm_error_does_not_block_amr():
     assert core._available(r)
 
 
-# [수정 2026-12-11] 작업 지시 48 E(T-115): test_wok_toss_frees_arm_a_for_fried
-# (5단계의 웍질 동안 오른팔 A 가 비는지)를 도구 동작에 맞춰 바꿈: 볶음밥이
-# 두 팔을 끝까지 잡아 튀김은 끝난 뒤 오른팔을 씀
-def test_fried_waits_until_fried_rice_frees_arm_a():
-    """볶음밥(도구 동작) 동안 튀김 COOK 은 기다리고, 끝나면 오른팔을 잡음."""
+# [수정 2026-12-23] 사용자: 순서와 튀김 끼우기는 마스터의 주문 큐가 정함. 관제는 들어온 대로 한 번씩만 보냄
+# (순서 자체의 시험은 test_cook_line.py)
+def test_orders_are_sent_once_each():
+    """볶음밥이 도는 동안 온 튀김도 바로 한 번 보내고, 결과가 올 때까지 다시 보내지 않음."""
     core, io = _core()
+    core.cook_scale = 20.0
     t1 = core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
     _step(core, 1.0)
-    assert io.jobs == [('cook_cell', 'COOK_FRIED_RICE')]
+    assert core.cook_jobs[0].deadline == pytest.approx(core.now + 300.0)
     t2 = core.submit_task('COOK', menu='FRIED', table_id=2)
-    _step(core, 1.1)
-    assert core.res_owner['ARM_A'] == t1 and len(io.jobs) == 1
+    for k in range(60):
+        _step(core, 1.1 + k)
+    want = [('cook_cell', 'COOK_FRIED_RICE'), ('cook_cell', 'COOK_FRIED_CHICKEN')]
+    assert io.jobs == want and io.last_params['fry_time'] == 30.0
+    core.on_arm_result('cook_cell', t2, True, 'OK')
     core.on_arm_result('cook_cell', t1, True, 'OK')
+    _step(core, 62.0)
+    assert io.jobs == want
+    assert {t.state for t in core.tasks.values()} == {'DONE'}
+
+
+def test_not_started_order_returns_its_slot():
+    """마스터 큐에서 기다리다 끝난 튀김: 취소면 받는 곳 칸을 돌려주고, 앞 조리가 멈춘 것이면 보류."""
+    core, io = _core()
+    core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
+    f1, f2 = (core.submit_task('COOK', menu='FRIED', table_id=2) for _ in range(2))
+    core.slot_cap = 3
+    _step(core, 1.0)
+    assert core.slots['FRY_PICKUP'] == 2
+    core.command('CANCEL_TASK', f1)
+    core.on_arm_result('cook_cell', f1, False, 'NOT_STARTED')
+    core.on_arm_result('cook_cell', f2, False, 'PREV_FAILED')
+    _step(core, 1.1)
+    assert core.slots['FRY_PICKUP'] == 1
+    assert (core.tasks[f2].state, core.tasks[f2].reason) == ('SUSPENDED', 'PREV_FAILED')
+    core.command('CANCEL_TASK', f2)
     _step(core, 1.2)
-    _step(core, 1.3)
-    assert core.res_owner['ARM_A'] == t2
-    # [수정 2026-12-21] 튀김은 셀 작업 하나
-    assert ('cook_cell', 'COOK_FRIED_CHICKEN') in io.jobs
+    assert core.slots['FRY_PICKUP'] == 0
 
 
 @pytest.mark.parametrize('scale, wait', [(1.0, 600.0), (20.0, 30.0)])

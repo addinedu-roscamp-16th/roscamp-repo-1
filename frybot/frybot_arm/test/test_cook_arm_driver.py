@@ -396,15 +396,15 @@ def _go(runner, name, arm='cook_arm_a', speed=40, canceled=lambda: False):
 
 
 def test_named_home_from_far_pose_two_stage():
-    """HOME: 홈 근처가 아니어도 됨. 1) J1·J6 유지·속도 20 2) 홈, 끝은 POSE_1."""
+    """HOME: 홈 근처가 아니어도 됨. 1) J1·J6 유지·속도 34(20 x 1.7, [수정 2026-12-22]) 2) 홈, 끝은 POSE_1."""
     runner, fake = _named()
     assert _go(runner, 'home') == 'OK'
     s = _sends(fake)
     assert len(s) == 2
     first, second = s[0][1], s[1][1]
     assert first[0] == FAR[0] and first[5] == FAR[5]          # J1·J6 그대로
-    assert first[1:5] == aa85_motions.POSE_1[1:5] and s[0][2] == 20
-    assert second == aa85_motions.POSE_1 and s[1][2] == 40
+    assert first[1:5] == aa85_motions.POSE_1[1:5] and s[0][2] == 34
+    assert second == aa85_motions.POSE_1 and s[1][2] == 68
     assert ('focus_all_servos',) in fake.log
     assert fake.log.index(('focus_all_servos',)) < fake.log.index(s[0])
     assert max(abs(a - b) for a, b in
@@ -563,7 +563,7 @@ def test_node_servo_release_blocks_until_focus(named_node):
     res, gh = _motion(named_node, 'MOTION_HOME', {'speed': 30})
     assert res.success and gh.ended == 'succeed', res.reason
     assert [e[2] for e in named_node.backend.log
-            if e[0] == 'send_angles'] == [20, 30]
+            if e[0] == 'send_angles'] == [34, 51]   # [수정 2026-12-22] 20·30 x 1.7
     assert not named_node.busy.locked()
 
 

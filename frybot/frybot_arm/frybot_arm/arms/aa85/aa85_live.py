@@ -18,7 +18,7 @@
 재생: cook_arm_driver.JobRunner._play(팀 궤적 재생, fresh mode 1, 20 Hz, 0.12 초 선행, SDK 속도 50) —
   PC 실험 서버(experiments/moveit_traj/armd.sh traj)와 같은 값.
 검사(joint_motion.execute 와 같음): 움직이기 전에 전체 경로의 관절 한계·J6 경계, 준비 상태(오류 코드·전원·
-  서보 연결), 이동 뒤 오류 코드. 그리퍼 닫기: 구동부 grip_step 은 실물 닫기를 늘 GRIPPER_UNCONFIRMED 로
+  서보 연결), 이동 뒤 오류 코드. 그리퍼 닫기: [수정 2026-12-22] 구동부가 확인 없이 OK 를 줌. 전에는 실물 닫기를 늘 GRIPPER_UNCONFIRMED 로
   돌려줌(빈 닫힘과 파지를 구분할 근거 없음) → 닫힌 값을 읽어 기록하고, held=(하한, 상한)을 주면 그 범위일
   때만 계속(아니면 NOT_HELD).
 기록: FRYBOT_AA85_STATE(기본 ~/.local/state/frybot/aa85)의 motion.jsonl.
@@ -38,7 +38,11 @@ STATE = Path(os.environ.get('FRYBOT_AA85_STATE', str(Path.home() / '.local/state
 BASE_SPEED = 40          # 요청 speed 가 이 값이면 속도 배수 1.0
 FIRST_SCALE = 0.5        # 동작의 첫 이동 상한(팀 규칙: 첫 이동 SDK 속도 20 = 40 의 절반)
 NEAR_SCALE = 0.5
+# [수정 2026-12-22] 사용자: 접시·주걱을 잡거나 놓는 순간(slow=True)만 빼고 모든 이동을 1.7배로.
+# 첫 이동 상한도 이 이동들은 0.5 x 1.7 = 0.85. 1.7배를 곱해 속도 한도(aa85_smooth.SCALE_RANGE)를 넘는 이동(털기 2배)은 그대로
+MOVE_X = joint_motion.JOB_SPEED_X['cook_arm_a']
 PLAY_HINT = {'speed': 50, 'lead': 0.12, 'hz': 20}
+FOLLOW_MIN_SCALE = 0.8   # [추가 2026-12-23] 이 배수 이상인 공중 이동만 속도를 맞춘 재생(_play follow)
 LINE_STEP_MM, LINE_STEP_DEG = 5.0, 2.0   # 직선 이동 IK 점 간격
 LINE_TOL_MM, LINE_TOL_DEG = 1.0, 1.0     # 직선 위 점의 IK 허용 오차
 
@@ -110,8 +114,8 @@ class Live:
         return q, 'moveJ'
 
     # ---- 동작 파일에서 부르는 것 ----
-    def moveJ(self, goal, only=None, via=False, speed=1.0, near=False, back=0.0, up=0.0, line=False):
-        """관절 이동(위 모듈 설명)."""
+    def moveJ(self, goal, only=None, via=False, speed=1.0, near=False, back=0.0, up=0.0, line=False, slow=False):
+        """관절 이동(위 모듈 설명). slow=True: MOVE_X 를 곱하지 않음(접시·주걱을 잡거나 놓는 순간)."""
         self._check()
         q, name = self.target(goal, only, back, up)
         sc = float(speed) * (NEAR_SCALE if near else 1.0)
@@ -119,12 +123,12 @@ class Live:
             if via:
                 raise Stop('BAD_MOTION: line 과 via 를 같이 쓸 수 없음')
             self.flush()
-            return self._line([round(float(v), 2) for v in q], sc, name)
-        self.pending.append(([round(float(v), 2) for v in q], sc, name))
+            return self._line([round(float(v), 2) for v in q], sc, name, slow)
+        self.pending.append(([round(float(v), 2) for v in q], sc, name, slow))
         if not via:
             self.flush()
 
-    def _line(self, goal, sc, name):
+    def _line(self, goal, sc, name, slow=False):
         """지금 자리 -> goal 을 TCP 직선으로(moveJ line=True)."""
         from frybot_arm.arms.aa85 import aa85_basket as ab   # aa85_basket 이 이 모듈을 씀(순환 방지)
         cur = self._read()
@@ -151,9 +155,9 @@ class Live:
         knots.append(list(goal))
         if worst[0] > LINE_TOL_MM or worst[1] > LINE_TOL_DEG:
             raise Stop(f'LINE_IK {name} {worst[0]:.1f}mm {worst[1]:.1f}deg')
-        self._go(knots, sc, f'line:{name}', along=True)
+        self._go(knots, sc, f'line:{name}', along=True, slow=slow)
 
-    def _go(self, pts, sc, names, along=False):
+    def _go(self, pts, sc, names, along=False, slow=False):
         """지금 자리에서 pts(관절값 목록)를 지나 끝에서 정지. along=True: 촘촘한 점을 그대로 따라감(직선)."""
         self._check()
         cur = self._read()
@@ -161,9 +165,11 @@ class Live:
             pts = [cur] + [list(p) for p in pts]
         elif np.abs(np.array(pts[0]) - cur).max() > 1.5:
             raise Stop(f'START_CHANGED ({names})')
-        scale = self.scale * sc
+        # [수정 2026-12-22] 이동 1.7배(잡는·놓는 순간과, 곱하면 한도를 넘는 이동은 그대로)
+        x = 1.0 if slow or sc * MOVE_X > aa85_smooth.SCALE_RANGE[1] else MOVE_X
+        scale = self.scale * sc * x
         if self.first:
-            scale = min(scale, FIRST_SCALE)
+            scale = min(scale, FIRST_SCALE * x)
         prev = pts[0]
         for q in pts[1:]:
             try:
@@ -184,7 +190,11 @@ class Live:
             reason = 'OK'
         else:
             seg = team_motion.Segment(times=times, angles=angles, grips=[], grip0=None,
-                                      windows=[[0.0, times[-1]]], hint=dict(PLAY_HINT))
+                                      windows=[[0.0, times[-1]]],
+                                      # [수정 2026-12-23] 공중 이동만 속도를 맞춰 보냄. 직선(along)·잡기·
+                                      # 놓기(slow)와 느린 꽂기(FOLLOW_MIN_SCALE 아래)는 예전 그대로
+                                      hint=dict(PLAY_HINT, follow=(not along and not slow
+                                                                   and scale >= FOLLOW_MIN_SCALE)))
             reason = self.r._play(seg, self.canceled,
                                   lambda _stage, p: self.fb(label, float(p)))
         if reason == 'OK':
@@ -206,7 +216,8 @@ class Live:
         if not self.pending:
             return
         pend, self.pending = self.pending, []
-        self._go([p[0] for p in pend], min(p[1] for p in pend), '>'.join(p[2] for p in pend))
+        self._go([p[0] for p in pend], min(p[1] for p in pend), '>'.join(p[2] for p in pend),
+                 slow=any(p[3] for p in pend))
 
     def hold(self, seconds):
         """그 자리에서 seconds 초(앞의 via 는 먼저 끝까지 감)."""
@@ -232,11 +243,11 @@ class Live:
         self.fb(f'{self.n}:gripper', 0.0)
         reason = self.r.grip_step(value, joint_motion.GRIP_SEC, self.canceled)
         g = None
-        # 닫기·중간 값(접시 35 등)은 실물에서 늘 미확인 -> 읽은 값으로 판단
-        if value != joint_motion.GRIP_OPEN and reason.startswith('GRIPPER_UNCONFIRMED close'):
+        # [수정 2026-12-22] 닫기는 구동부가 확인 없이 OK 를 줌(사용자 결정). 읽은 값은 기록하고, held 를 준 닫기만 봄
+        if value != joint_motion.GRIP_OPEN and reason == 'OK':
             s = joint_motion.gripper_state(self.r, self.canceled)
             g = s.get('value') if s.get('valid') else None
-            if g is None:
+            if held is not None and g is None:
                 reason = 'GRIPPER_UNREADABLE'
             elif held is not None and not held[0] <= g <= held[1]:
                 reason = f'NOT_HELD gripper={g}'

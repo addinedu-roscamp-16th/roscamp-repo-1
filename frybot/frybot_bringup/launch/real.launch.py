@@ -152,6 +152,7 @@ from launch_ros.actions import Node
 # [수정 2026-12-01] 작업 지시 20: cooking_arm_hosts 추가
 # [수정 2026-12-22] cooking_arm_bringup 추가
 from frybot_bringup.remote import (cooking_arm_bringup, cooking_arm_hosts,
+                                   serving_arm_bringup,  # [수정 2026-12-22]
                                    fleet_rviz_config,
                                    pick_robots, registered,
                                    registry_notice, remote_bringup,
@@ -323,6 +324,10 @@ def setup(context):
             nodes += cooking_arm_bringup(g('robots_file'))
         else:
             nodes.append(LogInfo(msg='조리 팔 구동부는 팔 Pi 에서 기동하세요'))
+    # [수정 2026-12-22] 쓰는 로봇에 올린 접시 이송 팔(aa1f)의 구동부도 켬(사용자 요청).
+    # 접시 싣기 명령은 AMR 이 도착한 뒤 관제 -> AMR -> 팔 로 감
+    if g('arm_drivers') == 'true' and g('remote') != 'false':
+        nodes += serving_arm_bringup(robots, g('robots_file'))
     # [수정 2026-11-18] T-30: remote 인데 등록부가 없으면 안내 로그
     if g('remote') != 'false':
         nodes += registry_notice(g('robots_file'))

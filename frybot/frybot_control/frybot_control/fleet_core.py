@@ -85,7 +85,12 @@ FRY_UNSCALED_SEC = 600.0
 COOK_TWO_ARM_MAX_WAIT = 120.0
 # [수정 2026-12-11] 작업 지시 47 C-1(T-109): 도구 동작 셀 작업(Master 의
 # config/cell_motions.yaml). 재시도는 두 팔이 대기 자세(base)일 때만 받음
-TOOL_CELL_JOBS = ('COOK_FRIED_RICE', 'COOK_FRIED_CHICKEN')
+# [수정 2026-12-23] 사용자: 볶음밥도 튀김도 한 건을 한 번만 보냄. 순서와 튀김 끼우기는 마스터의 주문 큐가 정함
+# (frybot_arm core/cook_order.py). COOK_NOT_STARTED = 큐에서 기다리다 끝남(팔은 움직인 적 없음):
+# NOT_STARTED 취소됨, PREV_FAILED 앞 조리가 멈춰 시작하지 않음(보류, 사람이 재시도·취소)
+RICE_JOB, FRY_JOB = 'COOK_FRIED_RICE', 'COOK_FRIED_CHICKEN'
+COOK_NOT_STARTED = ('NOT_STARTED', 'PREV_FAILED')
+TOOL_CELL_JOBS = (RICE_JOB, FRY_JOB)
 # 조리 팔 대기 자세(도, frybot_arm/config/cook_arm_poses.yaml 의 base)와
 # 닿음 기준(같은 파일 tolerance_deg, 모든 관절 오차 미만). task_manager 가
 # 설치된 자세 파일 값으로 덮어씀. 관절값 보고가 이보다 오래되면 판정 못 함
@@ -154,7 +159,7 @@ class FleetIO:
     def cancel_route(self, robot_id): ...
     # 팔 작업 취소(일시 중단·비상 정지 때 서빙 팔, COOK 취소·시간 초과 때
     # 조리 팔)
-    def cancel_arm(self, arm_id): ...
+    def cancel_arm(self, arm_id, task_id=''): ...
     # 팔 작업 요청. arm_id: 로봇 id(서빙 팔) 또는 cook_arm_a/b·cook_cell,
     # duration: 예상 시간(초), params: params_json 으로 갈 dict
     def arm_job(self, arm_id, task_id, job, duration, params): ...
@@ -3528,6 +3533,9 @@ class FleetCore:
         for j in self.cook_jobs:                              # cooking arms
             if j.task.id == task_id and j.busy:
                 j.busy = False
+                # [수정 2026-12-23] 마스터 큐에서 기다리다 끝남: 접시를 놓은 적이 없어 받는 곳 칸을 돌려줌
+                if reason in COOK_NOT_STARTED:
+                    j.placed = False
                 # [수정 2026-12-01] 작업 지시 24 F1: 취소한 COOK 의 결과는
                 # 팔을 놓는 신호로만 씀(SUSPENDED 로 덮지 않음)
                 if j.task.state == 'CANCELED':
@@ -4235,7 +4243,7 @@ class FleetCore:
                 if t.state != 'IN_PROGRESS':
                     continue
                 if j.busy:
-                    self.io.cancel_arm(j.arm)
+                    self.io.cancel_arm(j.arm, t.id)
                     arms.append(j.arm)
                     # [수정 2026-12-05] 작업 지시 32 R05-07: 정지(취소) 결과를
                     # 기다리는 시작 시각(COOK_CANCEL_WAIT 넘으면 팔을 놓음)
@@ -4569,7 +4577,7 @@ class FleetCore:
     def _recipe(self, menu):
         """메뉴의 조리 공정 목록을 만든다(시간은 cook_time_scale 로 나눔).
 
-        공정: ('acq', 자원) 한꺼번에 잡기, ('rel', 자원) 놓기,
+        공정: ('acq', 자원) 한꺼번에 잡기, ('line', 자원) 마스터의 주문 큐에 서기(받는 곳 칸만 기다림), ('rel', 자원) 놓기,
         ('arm', 'A'|'B'|'CELL', 작업, 초), ('timer', 초, 이름), ('doneness',)
         익힘 판정, ('ready', 받는 곳). 'SLOT:' 자원은 받는 곳 한 칸.
         """
@@ -4584,8 +4592,9 @@ class FleetCore:
         #   ('arm', 'A', 'PLATE', 3.0), ('arm', 'A', 'PLACE_HANDOFF', 2.0),
         #   ('rel', {'ARM_A', 'FRYER'}), ('ready', 'FRY_PICKUP')]
         if menu == 'FRIED':
-            return [('acq', {'ARM_A', 'FRYER', 'SLOT:FRY_PICKUP'}),
-                    ('arm', 'CELL', 'COOK_FRIED_CHICKEN', FRY_CELL_SEC),
+            # [수정 2026-12-22] 사용자: 볶음밥과의 순서는 마스터가 정함 → 관제는 ARM_A 를 기다리지 않고 보냄
+            return [('line', {'ARM_A', 'FRYER', 'SLOT:FRY_PICKUP'}),
+                    ('arm', 'CELL', FRY_JOB, FRY_CELL_SEC),
                     ('rel', {'ARM_A', 'FRYER'}), ('ready', 'FRY_PICKUP')]
         if menu == 'SEASONED':
             return fry + [('acq', {'ARM_A', 'ARM_B', 'WOK', 'SLOT:WOK_PICKUP'}), ('arm', 'A', 'LIFT_DRAIN', 3.0),
@@ -4610,9 +4619,10 @@ class FleetCore:
         #   팔 작업 시간 제한(3배 = 300초)에만 씀
         # [수정 2026-12-11] 작업 지시 47 C-10(T-109): cook_cell 조건 삭제(늘
         # 셀 공정). 계획 시간은 cell_cook_sec(기본 100초, 모의 fast 15초)
+        # [수정 2026-12-23] 사용자: 볶음밥은 한 건을 한 번만 보냄(12-22 에 둘로 나눴던 것을 되돌림)
         if menu == 'FRIED_RICE':
-            return [('acq', {'ARM_A', 'ARM_B', 'WOK', 'SLOT:WOK_PICKUP'}),
-                    ('arm', 'CELL', 'COOK_FRIED_RICE', self.cell_cook_sec),
+            return [('line', {'ARM_A', 'ARM_B', 'WOK', 'SLOT:WOK_PICKUP'}),
+                    ('arm', 'CELL', RICE_JOB, self.cell_cook_sec),
                     ('rel', {'ARM_A', 'ARM_B', 'WOK'}),
                     ('ready', 'WOK_PICKUP')]
         # [수정 2026-12-11] 작업 지시 48 E(T-115): 예전 5단계 볶음밥 공정
@@ -4765,6 +4775,12 @@ class FleetCore:
             return 1 if arms == {'ARM_A'} else 2
         return sorted(self.cook_jobs, key=rank)
 
+    # [수정 2026-12-22] 신규
+    def _held_by_other(self, names) -> bool:
+        """names 의 자원을 마스터의 주문 큐에 서지 않는 조리(양념)가 쥐고 있는지."""
+        ids = {j.task.id for j in self.cook_jobs if j.ops[0][0] != 'line'}
+        return any(self.res_owner.get(x) in ids for x in names)
+
     # [수정 2026-12-17] 작업 지시 72: 신규
     def _cook_left(self, j: CookJob) -> float:
         """조리가 끝날 때까지 남은 예상 시간(초). 시작 전이면 INF.
@@ -4806,7 +4822,7 @@ class FleetCore:
             if t.state == 'CANCELED' and j.busy:
                 if j.cancel_at is None:
                     j.cancel_at = self.now
-                    self.io.cancel_arm(j.arm)
+                    self.io.cancel_arm(j.arm, t.id)
                     self.io.log('COOK_CANCEL', task_id=t.id,
                                 order_id=t.order_id, robot_id=j.arm,
                                 result=j.label)
@@ -4831,7 +4847,7 @@ class FleetCore:
             # 시각까지 오지 않으면 취소하고 보류(SUSPENDED, 관리자 알람)
             if (t.state == 'IN_PROGRESS' and j.busy and j.deadline
                     and self.now > j.deadline):
-                self.io.cancel_arm(j.arm)
+                self.io.cancel_arm(j.arm, t.id)
                 j.busy = False
                 t.state, t.reason = 'SUSPENDED', 'ARM_TIMEOUT'
                 self.io.log('COOK_TIMEOUT', task_id=t.id,
@@ -4865,6 +4881,10 @@ class FleetCore:
                     # [수정 2026-12-11] 작업 지시 47 C-9(T-109): 기다린 시각
                     if j.acq_wait is None:
                         j.acq_wait = self.now
+                    # [수정 2026-12-22] 줄 선 셀 조리가 있으면 끝날 때까지 자원을 잡지 않음
+                    if any(o is not j and o.pc > 0 and o.ops[0][0] == 'line'
+                           for o in self.cook_jobs):
+                        break
                     if any(self.res_owner[a] not in (None, t.id) for a in arms) or \
                        any(self.slots[s] >= self.slot_cap for s in slots):
                         break
@@ -4882,6 +4902,19 @@ class FleetCore:
                         j.label = 'COOKING'
                         self._event(t, 'COOKING')
                     j.pc += 1
+                elif op[0] == 'line':
+                    # [수정 2026-12-22] 사용자: 조리 순서는 마스터가 온 순서대로 정함 → 셀 조리끼리는 팔·조리기를
+                    # 기다리지 않고 보냄. 받는 곳 칸과, 셀이 아닌 조리(양념)가 쥔 자원만 기다림
+                    slots = [x[5:] for x in op[1] if x.startswith('SLOT:')]
+                    if (any(self.slots[s] >= self.slot_cap for s in slots)
+                            or self._held_by_other(op[1])):
+                        break
+                    for s in slots:
+                        self.slots[s] += 1
+                    j.slots.extend(slots)
+                    j.label = 'COOKING'
+                    self._event(t, 'COOKING')
+                    j.pc += 1
                 elif op[0] == 'rel':  # 자원 놓기
                     self._cook_release(j, op[1])
                     j.pc += 1
@@ -4892,6 +4925,19 @@ class FleetCore:
                             else (COOK_ARM_IDS[op[1]],))
                     if set(want) & set(self._recovering()):
                         break
+                    # [수정 2026-12-22] 멈춘 다른 셀 조리가 있으면 사람이 정리(재시도·취소)할 때까지 보내지 않음
+                    # (전에는 ARM_A 를 쥐고 있어 막혔음). 취소를 보내고 멈춘 답을 기다리는 중이어도 같음
+                    if op[1] == 'CELL' and any(
+                            o is not j and o.task.state != 'IN_PROGRESS'
+                            and o.pc < len(o.ops) and o.ops[o.pc][:2] == ('arm', 'CELL')
+                            for o in self.cook_jobs):
+                        break
+                    if j.ops[0][0] == 'line':
+                        if self._held_by_other(j.ops[0][1]):
+                            break
+                        for x in j.ops[0][1]:      # 빈 자원에 이름을 적음(화면·팔 복귀 판단용)
+                            if self.res_owner.get(x, '') is None:
+                                self.res_owner[x] = t.id
                     j.busy, j.label = True, op[2]
                     j.op_at = self.now  # [수정 2026-12-17] 작업 지시 72
                     params = {'cook_task_id': t.id, 'menu': t.menu}

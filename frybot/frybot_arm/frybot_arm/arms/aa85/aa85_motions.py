@@ -10,7 +10,8 @@ PC 에서 짧게: python3 -m frybot_arm.arms.aa85.aa85_motions home --speed 20
 
 [수정 2026-12-18] 실행기를 aa85_live(부드러운 이동)로 바꿈(TRACKS). 위 검사는 같고, 이동은 한 자세씩
 멈추는 대신 최소저크 궤적을 흘려보냄. moveJ 옵션: via=True(멈추지 않고 지나감), speed=배수(1.0 기본,
-요청 speed 40 = 최고 20 도/초), near=True(0.5 배). robot.hold(초). 자세한 것은 aa85_live.py 머리말.
+요청 speed 40 = 최고 20 도/초), near=True(0.5 배).
+[수정 2026-12-22] 사용자: 접시·주걱을 잡거나 놓는 순간(slow=True)만 빼고 모든 이동 1.7배(aa85_live.MOVE_X). robot.hold(초). 자세한 것은 aa85_live.py 머리말.
 """
 POSE_1 = [0.43, 0.17, -0.26, -0.43, -0.26, -0.08]  # 원래 POSE_5
 POSE_2 = [16.61, 30.23, -65.65, -48.86, -3.16, 19.24]  # 원래 POSE_8
@@ -99,9 +100,9 @@ def place_plate(robot):
     robot.moveJ(POSE_2, via=True)  # 09 접시 운반(경유점)
     robot.moveJ(POSE_3)  # 10 배치 위치 접근
     robot.hold(0.5)  # 홈 위에서 잠깐 멈춤
-    robot.moveJ(POSE_4)  # 11 접시 놓기 직전
+    robot.moveJ(POSE_4, slow=True)  # 11 접시 놓기 직전
     robot.gripper_open()  # 12 접시 해제
-    robot.moveJ(POSE_3)  # 놓은 뒤 위로
+    robot.moveJ(POSE_3, slow=True)  # 놓은 뒤 위로
 
 
 # ros2 action send_goal /cook_arm_a/arm_job frybot_interfaces/action/ArmJob "{arm_id: cook_arm_a, job: MOTION_PICK_TURNER}" --feedback
@@ -111,9 +112,9 @@ def pick_turner(robot):
     # [수정 2026-12-18] 사용자: 주걱 받침의 태그 23 을 보고, 받침이 옮겨진 만큼 잡기 직전·잡기 자세를 옮겨서 감(바구니와 같은 방식)
     robot.see_turner()
     robot.moveJ(POSE_6)  # 16 잡기 직전
-    robot.moveJ(POSE_7)  # 17 잡기
+    robot.moveJ(POSE_7, slow=True)  # 17 잡기
     robot.gripper_close()  # 18 뒤집개 잡기
-    robot.moveJ(POSE_8)  # 19 도구 이탈
+    robot.moveJ(POSE_8, slow=True)  # 19 도구 이탈
 
 
 # ros2 action send_goal /cook_arm_a/arm_job frybot_interfaces/action/ArmJob "{arm_id: cook_arm_a, job: MOTION_SERVE_RICE}" --feedback
@@ -143,16 +144,16 @@ def move_food_plate(robot):
     robot.moveJ(POSE_16)  # 38
     # [수정 2026-12-19] 사용자: 39·40(원래 자세 9·45, 12-17 옮기기 전 값)을 접시 놓기에서 다시 맞춘 자세로(같은 접시 자리)
     robot.moveJ(POSE_3)  # 39 접시 위
-    robot.moveJ(POSE_4)  # 40 접시 잡기 높이
+    robot.moveJ(POSE_4, slow=True)  # 40 접시 잡기 높이
     robot.gripper_close()  # 41 음식이 담긴 접시 잡기
-    robot.moveJ(POSE_3)  # [수정 2026-12-19] 잡은 뒤 홈에서 똑바로 위로(사용자 승인, 옆으로 끌림 방지)
+    robot.moveJ(POSE_3, slow=True)  # [수정 2026-12-19] 잡은 뒤 홈에서 똑바로 위로(사용자 승인, 옆으로 끌림 방지)
     # [수정 2026-12-19] 사용자: 42~47(원래 자세 46·47·52·50)을 튀김 접시 놓기(cook_fried_chicken 26~31)와 같은 자세로(같은 자리에 놓음)
     robot.moveJ(FRY_15)  # 42 접시 수평(그리퍼 수직)
-    robot.moveJ(FRY_16, line=True)  # 43 직선으로
+    robot.moveJ(FRY_16, line=True, slow=True)  # 43 직선으로
     robot.gripper_open()  # 44 접시 해제
-    robot.moveJ(FRY_17)  # 45
+    robot.moveJ(FRY_17, slow=True)  # 45
     robot.gripper_close()  # 46 그리퍼 닫기 6
-    robot.moveJ(FRY_18, line=True)  # 47 직선으로 밀기
+    robot.moveJ(FRY_18, line=True, slow=True)  # 47 직선으로 밀기
 
 
 # ros2 action send_goal /cook_arm_a/arm_job frybot_interfaces/action/ArmJob "{arm_id: cook_arm_a, job: MOTION_CELL_RETURN}" --feedback
@@ -180,11 +181,13 @@ def cook_fried_chicken(robot):
     robot.moveJ(FRY_6, speed=2.0)  # 09 털기(두 배 빠르게, 12-18 사용자 확인)
     robot.moveJ(FRY_5, speed=2.0)  # 10 털기
     robot.moveJ(FRY_7)  # 11 털기 끝(손 수평)
+    # [수정 2026-12-23] 바구니를 든 공중 경유(FRY_9·12)는 서지 않고 지나감. 튀김기에서
+    # 빠지는 FRY_8, 붓는 FRY_10·11, 내려놓기 앞 FRY_13 은 그대로 섬
     robot.moveJ(FRY_8)  # 12 튀김기 밖으로
-    robot.moveJ(FRY_9)  # 13
+    robot.moveJ(FRY_9, via=True)  # 13
     robot.moveJ(FRY_10)  # 14
     robot.moveJ(FRY_11, speed=0.7)  # 15(0.7 배, 12-18 사용자 확인)
-    robot.moveJ(FRY_12)  # 16
+    robot.moveJ(FRY_12, via=True)  # 16
     robot.moveJ(FRY_13)  # 17
     robot.moveJ(FRY_14)  # 18 오른쪽 튀김기 칸 위
     robot.gripper_open()  # 19 그리퍼 열기(바구니 놓기)
@@ -195,11 +198,11 @@ def cook_fried_chicken(robot):
     # 원래(고정값): 교시 자세 23 -> 24 -> 닫기·열기·닫기 -> 23
     robot.pick_plate_camera(home=POSE_1)  # 20~25 접시 관측 -> 테두리 보고 홈 찾기 -> 맞추며 내려가 잡기 -> 30 mm 들기
     robot.moveJ(FRY_15)  # 26 접시 수평(그리퍼 수직)
-    robot.moveJ(FRY_16, line=True)  # 27 직선으로
+    robot.moveJ(FRY_16, line=True, slow=True)  # 27 직선으로
     robot.gripper_open()  # 28 그리퍼 열기 4
-    robot.moveJ(FRY_17)  # 29
+    robot.moveJ(FRY_17, slow=True)  # 29
     robot.gripper_close()  # 30 그리퍼 닫기 4
-    robot.moveJ(FRY_18, line=True)  # 31 직선으로 밀기
+    robot.moveJ(FRY_18, line=True, slow=True)  # 31 직선으로 밀기
 
 
 # ros2 action send_goal /cook_arm_a/arm_job frybot_interfaces/action/ArmJob "{arm_id: cook_arm_a, job: MOTION_FRIED_PLATE_HANDOFF}" --feedback
@@ -213,11 +216,11 @@ def fried_plate_handoff(robot):
     """
     robot.pick_plate_camera(home=POSE_1)  # 20~25 접시 관측 -> 테두리 보고 홈 찾기 -> 맞추며 내려가 잡기 -> 30 mm 들기
     robot.moveJ(FRY_15)  # 26 접시 수평(그리퍼 수직)
-    robot.moveJ(FRY_16, line=True)  # 27 직선으로
+    robot.moveJ(FRY_16, line=True, slow=True)  # 27 직선으로
     robot.gripper_open()  # 28 그리퍼 열기 4
-    robot.moveJ(FRY_17)  # 29
+    robot.moveJ(FRY_17, slow=True)  # 29
     robot.gripper_close()  # 30 그리퍼 닫기 4
-    robot.moveJ(FRY_18, line=True)  # 31 직선으로 밀기
+    robot.moveJ(FRY_18, line=True, slow=True)  # 31 직선으로 밀기
 
 
 # 동작 이름 → 실행 함수. ros2 의 job 이름은 MOTION_ + 대문자(예: MOTION_PICK_PLATE)
