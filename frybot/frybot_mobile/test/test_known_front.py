@@ -214,7 +214,8 @@ class _Step:
         c.lidar_yaw, c.front_half_w, c.front_overhang = math.pi, 0.065, OVER
         c.person_slow_d, c.person_stop_d = 0.30, 0.10
         c.person_go_d, c.person_clear_d = 0.13, 0.35
-        c.person_lost, c.track_stale, c.track = 1.0, 1.5, None
+        # [수정 2026-12-23] 작업 지시 97: guest_track_stale 기본값 1.5 -> 3.0
+        c.person_lost, c.track_stale, c.track = 1.0, 3.0, None
         c.person_mode, c.person_at, c.person_since = '', 0.0, 0.0
         c.known, c.known_since = known, None
         c.front_wanted = 1e9

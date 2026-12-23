@@ -134,6 +134,10 @@ DRIVE_LEAD = 0.3
 # 안으로 맞아야 사람 정지를 새로 시작함(Nav2 rotate_to_heading_min_angle 과
 # 같은 값. 더 틀어져 있으면 제자리 회전 중)
 PERSON_ALIGN = 0.4
+# [수정 2026-12-23] 작업 지시 97(T-156): 안내 중 다음 노드로 가려고 제자리에서
+# 이 각도(rad) 이상 돌아야 하면, 그 회전과 다음 노드 도착까지 손님 확인을
+# 미룸(회전하면 손님이 카메라 밖으로 나감)
+GUEST_TURN_SKIP = math.radians(45.0)
 
 
 def wrap(a):
@@ -256,8 +260,10 @@ class MobileController(Node):
         # /sim/world_state 의 손님 좌표를 직접 읽어 실기기에서는 확인이 없었음.
         # guest_track_required: 추적 값이 한 번도 오지 않아도 이탈로 볼지
         # guest_track_stale: 이 시간(초)보다 오래된 값은 "놓침"으로 봄
+        # [수정 2026-12-23] 작업 지시 97(T-156): 1.5 -> 3.0(사장 결정). 영상
+        # 끊김이 최대 2.2초라 잠깐 서는 것을 막음. 정말 놓치면 최대 3초 늦게 섬
         self.track_required = p('guest_track_required', False).value
-        self.track_stale = p('guest_track_stale', 1.5).value
+        self.track_stale = p('guest_track_stale', 3.0).value
         # [수정 2026-12-16] 작업 지시 67: false 면 안내 중 동행 확인을 하지
         # 않음(추적 값이 어떻게 오든 계속 감)
         self.follow_check = p('guest_follow_check', True).value
@@ -1136,6 +1142,25 @@ class MobileController(Node):
     # [수정 2026-11-18] P3: _guide_frame(안내 카메라 프레임 대역)은 sim_backend 로
     # 옮김. 실기기 카메라 영상 송신은 아직 없음
 
+    # [수정 2026-12-23] 작업 지시 97(T-156): 신규
+    def _guide_turn(self, tx: float, ty: float) -> float:
+        """안내 구간을 시작할 때 제자리에서 돌 각도를 구한다.
+
+        안내는 손님을 앞에 두고 후진하므로(5 cm 안의 맞춤 구간은 제외)
+        로봇 뒤가 다음 노드를 보게 돈다.
+
+        Args:
+            tx: 다음 노드 x(m).
+            ty: 다음 노드 y(m).
+
+        Returns:
+            돌 각도(rad, 0~pi). 5 cm 안이면 0.
+        """
+        if math.hypot(tx - self.x, ty - self.y) < 0.05:
+            return 0.0
+        err = abs(wrap(math.atan2(ty - self.y, tx - self.x) - self.yaw))
+        return math.pi - err
+
     def _guest_away(self, visit_id: int, limit: float) -> bool:
         """안내 중인 손님이 따라오지 못하고 있는지 판단한다.
 
@@ -1483,6 +1508,9 @@ class MobileController(Node):
         pockets = set()                  # segments into a side spot that the route leaves again the way it came
         # [수정 2026-11-20] 막다른 노드에서 뒤쪽으로 나가는 첫 구간(후진)
         dead_exit = set()
+        # [수정 2026-12-23] 작업 지시 97(T-156): 안내 중 크게 도는 구간(손님
+        # 확인을 미룸), 방향을 본 구간, 미룬 뒤 다음 노드에서 다시 확인한 구간
+        big_turn, turn_seen, rechecked = set(), set(), set()
         # [수정 2026-11-20] T-44: 무진행 감시
         # [odom x, y, yaw, 시작, 마지막 확인, 구간]
         watch = None
@@ -1516,6 +1544,25 @@ class MobileController(Node):
                 continue
             # 마지막 노드에 도착: 루프를 나가 성공으로 끝냄
             if reached >= len(route) - 1:
+                # [수정 2026-12-23] 작업 지시 97(T-156, 가안 1): 확인을 미룬
+                # 구간으로 끝났으면 손님이 다시 보일 때까지(재출발 조건) 섬
+                last = len(route) - 1
+                if last in big_turn and last not in rechecked:
+                    if self._guest_away(goal.visit_id, self.resume_dist):
+                        self._stop()
+                        if self.nav_state != 'PAUSED_GUEST':
+                            self.nav_state = 'PAUSED_GUEST'
+                            lost_since = time.monotonic()
+                            self._fb(gh, pv, reached, 'PAUSED_GUEST')
+                        if time.monotonic() - lost_since > self.guest_timeout:
+                            res.reached_index, res.reason = (reached,
+                                                             'GUEST_LOST')
+                            self.nav_state = 'IDLE'
+                            gh.abort()
+                            return res
+                        time.sleep(dt)
+                        continue
+                    rechecked.add(last)
                 # [수정 2026-12-21] 작업 지시 93: 손님 쪽으로 돌고 끝냄. 정지·
                 # 취소는 반복 처음의 확인이, 관제 끊김은 _md_turn 이 다룸
                 if greet:
@@ -1723,7 +1770,22 @@ class MobileController(Node):
             # [수정 2026-11-17] UR-03: 동행 확인을 추적 토픽 기준으로 바꿈
             # (_guest_away). 멈춤·재출발 거리와 시간 초과는 그대로
             # [수정 2026-12-16] 작업 지시 67: follow_check 가 꺼지면 건너뜀
-            if guide and tgt > 0 and self.follow_check:
+            # [수정 2026-12-23] 작업 지시 97(T-156): 크게 도는 구간은 확인을
+            # 미룸(서지 않고 시간 초과도 세지 않음). 미룬 구간 다음 노드에서는
+            # 한 번 확인이 통과한 뒤에 다음 구간을 봄
+            if (guide and tgt > 0 and self.follow_check
+                    and tgt not in turn_seen
+                    and (tgt - 1 not in big_turn or tgt - 1 in rechecked)):
+                turn_seen.add(tgt)
+                turn = self._guide_turn(route[tgt].x, route[tgt].y)
+                if turn >= GUEST_TURN_SKIP:
+                    big_turn.add(tgt)
+                    self.get_logger().info(
+                        f'{self.rid}: {route[tgt].node_id} 까지 '
+                        f'{math.degrees(turn):.0f}도 돎: 도착할 때까지 손님 '
+                        '확인을 미룸')
+            if (guide and tgt > 0 and self.follow_check
+                    and tgt not in big_turn):
                 limit = self.resume_dist if self.nav_state == 'PAUSED_GUEST' else self.follow_dist
                 if self._guest_away(goal.visit_id, limit):        # SR-007: guest fell behind -> stop and wait
                     self._stop()
@@ -1737,6 +1799,12 @@ class MobileController(Node):
                         self.nav_state = 'IDLE'
                         gh.abort()
                         return res
+                    time.sleep(dt)
+                    continue
+                # [수정 2026-12-23] 작업 지시 97(T-156): 미룬 구간 다음 노드의
+                # 확인이 통과함. 한 주기 쉬고 다음 구간의 회전을 봄
+                if tgt - 1 in big_turn and tgt - 1 not in rechecked:
+                    rechecked.add(tgt - 1)
                     time.sleep(dt)
                     continue
             # [수정 2026-11-20] T-44: 무진행 감시. 위의 대기(허가·관제·위치·

@@ -74,7 +74,8 @@ class _World:
         c.no_progress_sec, c.no_progress_dist = 20.0, 0.03
         c.no_progress_yaw, c.nav2_retries, c.guest_timeout = 0.2, 2, 20.0
         c.follow_check, c.follow_dist, c.resume_dist = True, 0.3, 0.22
-        c.track, c.track_stale, c.track_required = None, 1.5, False
+        # [수정 2026-12-23] 작업 지시 97: guest_track_stale 기본값 1.5 -> 3.0
+        c.track, c.track_stale, c.track_required = None, 3.0, False
         c.track_warned = False
         c.front = None
         c.front_t = c.front_wanted = c.front_since = 0.0

@@ -17,12 +17,20 @@ r"""AI 서버: AMR 카메라 영상에서 사람을 찾아 GUEST_TRACK 을 보�
   가장 앞(상자가 가장 큰) 사람의 추적 번호(track_id)로 고정하고, 그 뒤로는 그
   번호만 손님으로 본다(다른 사람이 가로질러도 무시). 목록에서 빠지면(자리까지
   안내 완료) 고정을 푼다. 추적은 ultralytics 추적기(기본 BoT-SORT + ReID).
+  [수정 2026-12-23] 작업 지시 97(T-156): 고정 직후 점수 0.6 이상 중 가장 큰
+  사람의 색을 임시 기준으로 두고 그와 닮은 사람의 색으로 10장을 채워 기준
+  색(HSV 색 분포)을 고정한 뒤, 번호가 아니라 색으로 손님을 고른다
+  (select_guest_color, 추가 3: 색 경로에서는 추적 번호를 판단에 쓰지 않음).
+  로봇이 돌아 번호가 바뀌어도 같은 색의 사람을 손님으로 본다.
+  --guest-sim(기본 0.5) 미만으로만 닮았으면 손님 없음, 0 이하면 끄고 예전
+  번호 방식. 같은 색의 사람·인형은 구분하지 못한다.
 - 거리: 핀홀 근사 distance = 초점거리(px) x 사람 키(m) / 상자 높이(px).
   사람 키(--person-height)와 화각(--hfov-deg)은 실측 보정 전 값(확인 필요).
   상자가 영상 위·아래 끝에 닿으면(잘림) 거리가 실제보다 크게 나온다.
 - visit_id 는 고정 중이면 그 방문 번호를 보내고, 아니면 보내지 않는다(Central
   Control 이 그 로봇이 맡은 안내 방문으로 채움). 새 프레임이 없으면(카메라
-  끊김) 보내지 않아 로봇이 guest_track_stale 뒤 놓침으로 판단하게 둔다.
+  끊김) 보내지 않아 로봇이 guest_track_stale(기본 3.0초) 뒤 놓침으로 판단하게
+  둔다.
 - 확인 화면: http://127.0.0.1:<view-port>/ (탐지 상자), /detections (JSON).
   같은 포트의 POST /guides 가 고정 명령을 받는다.
 
@@ -51,6 +59,10 @@ import numpy as np
 PERSON_CLASS = 0  # COCO 의 person
 DEFAULT_PORT = 8554  # camera_streamer.launch.py 의 기본 포트
 _EDGE_PX = 2  # 상자가 영상 끝에서 이만큼(px) 안이면 잘린 것으로 봄
+# [수정 2026-12-23] 작업 지시 97(T-156): 색으로 손님 고정. 고정 직후 점수
+# _REF_CONF 이상인 처음 _REF_FRAMES 장으로 기준 색을 만들고 바꾸지 않음
+_REF_FRAMES = 10
+_REF_CONF = 0.6
 _ROTATIONS = {
     'none': None,
     'cw': cv2.ROTATE_90_CLOCKWISE,
@@ -92,6 +104,10 @@ class Camera:
     lock_visit: int = 0
     lock_id: int | None = None
     model: object = None  # 로봇마다 따로 둔 YOLO(추적 상태가 섞이지 않게)
+    # [수정 2026-12-23] 작업 지시 97(T-156): 손님 기준 색(로봇마다)
+    color: 'ColorRef' = dataclasses.field(
+        default_factory=lambda: ColorRef())
+    color_seen: bool = False  # 색 경로에서 마지막으로 손님이 보였는지(로그용)
 
 
 # [수정 2026-11-24] 로봇별 회전 '@회전' 추가(pinky1~3 모두 같은 노드로 처리)
@@ -186,6 +202,155 @@ def select_guest(people: list[dict], lock_visit: int,
         return guest, (guest['id'] if guest is not None else None)
     guest = next((p for p in people if p.get('id') == lock_id), None)
     return guest, lock_id
+
+
+# [수정 2026-12-23] 작업 지시 97(T-156): 신규. 시험판
+# runs/20261223_01_guest_relock_pinky2/tools/run_tracker3.py 의 _hist
+def color_hist(img: np.ndarray, xyxy: list[int]) -> np.ndarray | None:
+    """상자 가운데의 색 분포(HSV 의 H 18칸 x S 8칸, 합 1)를 구한다.
+
+    가장자리 배경이 섞이지 않게 가로 25~75 %, 세로 15~85 % 만 쓴다.
+
+    Args:
+        img: BGR 영상.
+        xyxy: 상자 [x1, y1, x2, y2].
+
+    Returns:
+        18 x 8 float32 히스토그램. 잘라 낸 영역이 비면 None.
+    """
+    x1, y1, x2, y2 = xyxy
+    w, h = x2 - x1, y2 - y1
+    crop = img[max(y1 + int(h * 0.15), 0):max(y1 + int(h * 0.85), 0),
+               max(x1 + int(w * 0.25), 0):max(x1 + int(w * 0.75), 0)]
+    if crop.size == 0:
+        return None
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    hist = cv2.calcHist([hsv], [0, 1], None, [18, 8], [0, 180, 0, 256])
+    return cv2.normalize(hist, None, 1.0, 0.0, cv2.NORM_L1)
+
+
+# [수정 2026-12-23] 작업 지시 97(T-156): 신규
+@dataclasses.dataclass
+class ColorRef:
+    """고정한 손님의 기준 색.
+
+    Attributes:
+        visit: 이 기준 색을 만든 방문 번호.
+        ref: 기준 색(color_hist 형식). 모으기 전이면 None.
+        n: 기준 색에 넣은 프레임 수. _REF_FRAMES 가 되면 더 바꾸지 않음.
+    """
+
+    visit: int = 0
+    ref: np.ndarray | None = None
+    n: int = 0
+
+    @property
+    def ready(self) -> bool:
+        """기준 색이 다 만들어졌는지."""
+        return self.n >= _REF_FRAMES
+
+
+# [수정 2026-12-23] 작업 지시 97(T-156): 신규. 회전 등으로 추적 번호가
+# 바뀌어도 같은 색의 사람을 손님으로 유지(예전에는 번호만 보아 놓쳤음)
+def select_guest_color(people: list[dict], img: np.ndarray, lock_visit: int,
+                       lock_id: int | None, color: ColorRef, sim_min: float,
+                       conf_min: float) -> tuple[dict | None, int | None]:
+    """기준 색으로 이번 프레임의 손님을 고른다.
+
+    [수정 2026-12-23] 작업 지시 97 추가 3: 추적 번호로 판단하지 않는다.
+    첫 장은 점수 _REF_CONF 이상 중 상자가 가장 큰 사람의 색을 임시 기준으로
+    두고, 2~10장은 점수 _REF_CONF 이상 중 임시 기준과 가장 닮은(sim_min
+    이상) 사람의 색만 평균에 넣는다(없으면 장수에 세지 않음). 손님은 매
+    프레임 기준 색과의 상관(cv2.HISTCMP_CORREL)이 sim_min 이상인 사람 중
+    가장 닮은 사람. 돌려주는 고정 번호는 고른 사람의 번호(표시용, 번호가
+    없으면 그대로). color 는 제자리에서 바뀐다.
+
+    Args:
+        people: {'xyxy', 'conf', 'id'} 목록.
+        img: 상자를 잘라 낼 BGR 영상.
+        lock_visit: 안내 중인 방문 번호. 0 이면 고정하지 않음.
+        lock_id: 고정한 추적 번호. None 이면 아직 고정 전.
+        color: 이 카메라의 기준 색. 방문이 바뀌면 새로 만든다.
+        sim_min: 손님으로 볼 닮음 기준. 0 이하면 select_guest 그대로.
+        conf_min: 쓰지 않음(점수는 호출하는 쪽이 --conf 로 이미 거름).
+
+    Returns:
+        (손님 항목 또는 None, 이후 고정 번호). 닮은 사람이 없으면 None 과
+        지금 고정 번호.
+    """
+    if sim_min <= 0 or not lock_visit:
+        if not lock_visit:
+            color.visit, color.ref, color.n = 0, None, 0
+        return select_guest(people, lock_visit, lock_id)
+    if color.visit != lock_visit:
+        color.visit, color.ref, color.n = lock_visit, None, 0
+    # [수정 2026-12-23] 작업 지시 97 추가 3: 번호 대신 색으로 고름(사장 지시).
+    # 시연 뒤 삭제 예정. 기준 색을 모을 때 번호로 같은 사람을 따라가던 것
+    # if not color.ready:
+    #     guest, new_id = select_guest(people, lock_visit, lock_id)
+    #     if guest is not None and guest['conf'] >= _REF_CONF:
+    #         hist = color_hist(img, guest['xyxy'])
+    #         if hist is not None:
+    #             color.ref = hist if color.n == 0 else (
+    #                 (color.ref * color.n + hist) / (color.n + 1))
+    #             color.n += 1
+    #     return guest, new_id
+    hists = [(p, color_hist(img, p['xyxy'])) for p in people]
+    hists = [(p, h) for p, h in hists if h is not None]
+    if not color.ready:
+        strong = [(p, h) for p, h in hists if p['conf'] >= _REF_CONF]
+        if color.n == 0:
+            # 첫 장: 점수 0.6 이상 중 가장 큰 사람의 색을 임시 기준으로
+            first = max(strong, key=lambda c: c[0]['xyxy'][3] - c[0]['xyxy'][1],
+                        default=None)
+            if first is None:
+                guest = pick_guest(people)
+                return guest, (guest.get('id') if guest else lock_id)
+            color.ref, color.n = first[1], 1
+            return first[0], first[0].get('id')
+        # 2~10장: 임시 기준과 가장 닮은(sim_min 이상) 사람만 평균에 넣음
+        add = _most_similar(strong, color.ref, sim_min)
+        if add is not None:
+            color.ref = (color.ref * color.n + add[1]) / (color.n + 1)
+            color.n += 1
+    # [수정 2026-12-23] 작업 지시 97 추가 3: 번호 대신 색으로 고름(사장 지시).
+    # 시연 뒤 삭제 예정. 고정 번호의 사람을 먼저 보던 규칙과 번호·점수 조건
+    # (점수는 호출하는 쪽이 이미 거름: --conf 이상 또는 고정 번호)
+    # keep = best = None
+    # for p in people:
+    #     if p.get('id') is None or p['conf'] < conf_min:
+    #         continue
+    #     ...
+    #     if p['id'] == lock_id:
+    #         keep = (sim, p)
+    # pick = keep or best
+    del conf_min
+    pick = _most_similar(hists, color.ref, sim_min)
+    if pick is None:
+        return None, lock_id
+    return pick[0], (pick[0].get('id') if pick[0].get('id') is not None
+                     else lock_id)
+
+
+# [수정 2026-12-23] 작업 지시 97 추가 3: 신규
+def _most_similar(cands: list[tuple[dict, np.ndarray]], ref: np.ndarray,
+                  sim_min: float) -> tuple[dict, np.ndarray] | None:
+    """기준 색과 가장 닮은(sim_min 이상) 후보를 고른다.
+
+    Args:
+        cands: (사람, color_hist) 목록.
+        ref: 기준 색.
+        sim_min: 닮음 기준.
+
+    Returns:
+        (사람, 히스토그램). 기준 이상이 없으면 None.
+    """
+    best, best_sim = None, sim_min
+    for p, hist in cands:
+        sim = float(cv2.compareHist(ref, hist, cv2.HISTCMP_CORREL))
+        if sim >= best_sim:
+            best, best_sim = (p, hist), sim
+    return best
 
 
 def is_truncated(xyxy: list[int], height_px: int) -> bool:
@@ -439,10 +604,33 @@ class GuestTracker:
                            'id': tid})
         with self.cond:
             lock_visit, lock_id = cam.lock_visit, cam.lock_id
+            color = cam.color
         # 고정한 손님은 점수가 낮아도 유지, 나머지는 --conf 이상만
+        # [수정 2026-12-23] 작업 지시 97 추가 3: 색 경로에서도 둠. 다만 번호가
+        # 바뀐 직후(새 번호가 아직 고정 번호가 아님)에는 이 예외가 듣지 않음
         people = [p for p in people if p['conf'] >= self.args.conf
                   or (lock_id is not None and p['id'] == lock_id)]
-        guest, new_id = select_guest(people, lock_visit, lock_id)
+        # [수정 2026-12-23] 작업 지시 97(T-156): 번호 대신 기준 색으로 고름
+        # (--guest-sim 0 이하면 예전 번호 방식)
+        was_ready = color.ready
+        guest, new_id = select_guest_color(
+            people, img, lock_visit, lock_id, color, self.args.guest_sim,
+            self.args.conf)
+        if color.ready and not was_ready:
+            print(f'[guest_tracker] {cam.robot_id}: visit {lock_visit} '
+                  f'reference color fixed from track {new_id}', flush=True)
+        # [수정 2026-12-23] 작업 지시 97 추가 3: 번호 대신 색으로 고름(사장
+        # 지시). 시연 뒤 삭제 예정. 번호가 바뀐 로그 대신 손님이 보임·없음으로
+        # 바뀔 때만 한 줄
+        # if (lock_id is not None and new_id is not None
+        #         and new_id != lock_id):
+        #     print(f'... relocked by color: track {lock_id} -> {new_id}')
+        if color.ready and (guest is not None) != cam.color_seen:
+            cam.color_seen = guest is not None
+            print(f'[guest_tracker] {cam.robot_id}: visit {lock_visit} '
+                  f"guest {'seen' if guest else 'lost'} by color"
+                  + (f" (track {guest.get('id')})" if guest else ''),
+                  flush=True)
         with self.cond:
             # 그 사이 /guides 로 고정이 바뀌었으면 이번 결과로 덮지 않음
             if cam.lock_visit == lock_visit and cam.lock_id == lock_id:
@@ -540,6 +728,8 @@ class GuestTracker:
                              f'unlock (visit {cam.lock_visit} done)'),
                           flush=True)
                     cam.lock_visit, cam.lock_id = visit, None
+                    # [수정 2026-12-23] 작업 지시 97(T-156): 기준 색도 지움
+                    cam.color, cam.color_seen = ColorRef(), False
             return {c.robot_id: {'visit': c.lock_visit, 'track_id': c.lock_id}
                     for c in self.cameras}
 
@@ -669,6 +859,10 @@ def build_parser() -> argparse.ArgumentParser:
                    # 카메라는 15 fps 이고 추적은 추론 프레임 단위라 실제
                    # 유지 시간은 확인 필요
                    help='놓친 추적을 살려 두는 프레임 수(30 fps 에서 3 s)')
+    # [수정 2026-12-23] 작업 지시 97(T-156): 색으로 손님 고정의 닮음 기준
+    p.add_argument('--guest-sim', type=float, default=0.5,
+                   help='고정 중 손님으로 볼 색 닮음(상관) 기준. 0 이하면 '
+                   '끄고 추적 번호만 봄')
     p.add_argument('--imgsz', type=int, default=640)
     p.add_argument('--rotate', default='180', choices=sorted(_ROTATIONS),
                    help='카메라 장착 방향 보정 기본값(로봇별 @rotate 가 우선)')

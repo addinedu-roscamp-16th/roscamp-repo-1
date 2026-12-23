@@ -33,7 +33,8 @@ def _rig(request, monkeypatch):
     c.front = c.rear = c.last_scan = c.track = None
     c.front_t = c.rear_t = c.last_scan_t = 0.0
     c.front_wanted = c.rear_wanted = c.front_since = c.rear_since = 0.0
-    c.track_stale, c.track_required = 1.5, True
+    # [수정 2026-12-23] 작업 지시 97: guest_track_stale 기본값 1.5 -> 3.0
+    c.track_stale, c.track_required = 3.0, True
     return c, clock, request.param
 
 

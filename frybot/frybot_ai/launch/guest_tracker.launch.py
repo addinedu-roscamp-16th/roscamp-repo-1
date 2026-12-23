@@ -16,6 +16,9 @@
                                    (기본 ~/venv/yolo/bin/python)
   rotate, conf, device, person_height, hfov_deg, central_url, view_port,
   record, tracker, track_buffer    guest_tracker 의 같은 이름 인자
+  guest_sim:=0.5                   [수정 2026-12-23] 작업 지시 97: 고정 중
+                                   손님 색 닮음 기준(--guest-sim). 0 이하면
+                                   끄고 추적 번호만 봄
 
 ultralytics(torch)는 가상 환경에만 있어, ROS 설정을 불러온 셸에서 가상
 환경의 Python 으로 모듈을 직접 실행한다(serving_arm.launch.py 와 같은 방식).
@@ -39,6 +42,8 @@ _ARGS = [
     # [수정 2026-11-24] 손님 고정용 추적기(botsort_reid, botsort, bytetrack)
     ('tracker', 'botsort_reid', '--tracker'),
     ('track_buffer', '90', '--track-buffer'),
+    # [수정 2026-12-23] 작업 지시 97(T-156): 색으로 손님 고정
+    ('guest_sim', '0.5', '--guest-sim'),
     ('rotate', '180', '--rotate'),
     ('hfov_deg', '53.5', '--hfov-deg'),
     ('person_height', '0.17', '--person-height'),

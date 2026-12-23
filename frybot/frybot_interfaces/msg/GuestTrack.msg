@@ -11,6 +11,11 @@
 # AMR 은 robot_id 가 자기 것이고 visit_id 가 안내 중인 손님인 것만 쓴다.
 # 안내 구간에서 visible = false 이거나 distance 가 follow_pause_dist 보다 크면
 # 멈춰서 기다리고(PAUSED_GUEST), guest_timeout 을 넘으면 GUEST_LOST 로 끝낸다.
+# [수정 2026-12-23] 작업 지시 97(T-156): 45도 이상 제자리에서 도는 안내 구간은
+# 다음 노드에 닿을 때까지 이 값을 보지 않고, 마지막 노드였으면 손님이 다시
+# 보일 때까지 선다. guest_track_stale(기본 3.0초)보다 오래된 값은 놓침.
+# AI 서버는 고정 중 추적 번호가 아니라 처음 10장의 기준 색으로 손님을 고른다
+# (visible 의 뜻은 같음, 필드는 그대로).
 builtin_interfaces/Time stamp
 # stamp: Central Control 이 AI 결과를 받아 다시 보낸 시각(ROS 시계)
 # robot_id: 손님을 안내 중인 로봇(AI 결과의 robot_id)
