@@ -30,7 +30,10 @@ POSE_TRAY_OBS = [105.1, 67.2, -126.4, 16.4, 0.4, -121.9]  # 초기(대기)=관�
 # 줄이려고 J6 를 -37 로 바꾼 뒤로는 카메라가 쟁반 밖을 봐 AMR 도착·홈을 못 봤음. 여기서 홈 2초 정지를 기다림.
 # 이 자세의 카메라 화면은 쓰지 않음(MOTION_TRAY_OBS 는 카메라 안 씀). 팔 위치는 그대로.
 TRAY_OBS_GRIP = 100                                              # 초기 자세에서 그리퍼 열기(도착한 뒤)
-POSE_OBS = [29.28, -54.33, -66.99, 37.99, 1.05, -15.4]          # 거치대 접시 관측 자세
+POSE_OBS = [29.28, -54.33, -66.99, 37.99, 1.05, -15.4]          # 거치대 자세 2: 원래 옮기던 자리의 접시를 봄
+# [수정 2026-12-23] 사용자: 접시 두 개가 다 보이는 거치대 자세 1(위 POSE_OBS 가 거치대 자세 2). POSE_OBS 에서 수직 30 mm 위,
+# 화면 위쪽(뒤 접시 쪽)으로 35 mm. 13:08 실물에서 이 명령으로 [22.41, -48.69, -64.16, 24.69, 2.1, -22.67] 에 섬
+POSE_OBS1 = [21.37, -46.21, -63.03, 25.73, 1.57, -23.3]
 
 # [수정 2026-12-18] transfer_plate 속도(2026-12-17 실물에서 정함)
 SPEED = 20          # 기본 이동 SDK 속도(부드러운 재생의 최고 속도)
@@ -45,7 +48,9 @@ PAUSE = 0.6         # 멈춰 기다리는 시간 배수(사용자 2026-12-17: 0.
 ENTRY_TOL = 8.0     # MOTION_TRANSFER_PLATE 시작 자세가 POSE_TRAY_OBS 에서 이만큼(도) 안이어야 함
 
 # [수정 2026-12-21] 사용자: aa1f 는 관측 자세에서 계속 서 있지 말고 0 자세에서 대기(J4 과열). MOTION_REST
-POSE_REST = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]   # 대기(쉬는) 자세: 똑바로 선 0 자세
+# [수정 2026-12-23] 사용자: 쟁반 관측 자세에서 허리만 펴고 곧바로 선 자세를 새 0 자세로(J1·J5·J6 은 POSE_TRAY_OBS 그대로).
+# 예전 [0, 0, 0, 0, 0, 0] 은 엔드이펙터를 돌려 끼워 손목이 돌아간 모습이고, 거기까지 몸통·손목을 돌리는 데 약 7초 더 걸림
+POSE_REST = [105.1, 0.0, 0.0, 0.0, 0.4, -121.9]   # 대기(쉬는) 자세 = 0 자세
 REST_TOL = 5.0      # 지금 자세가 POSE_REST 에서 이만큼(도) 안이면 움직이지 않음(12-21 도착 차이 최대 1.93)
 
 
@@ -56,17 +61,33 @@ JOBS = {}
 # [수정 2026-12-18] 접시옮기기1215 를 대체한 카메라 동작. robot 은 aa1f_transfer.Transfer:
 # moveJ·gripper_open 은 원본과 같은 뜻(부드러운 재생), 나머지는 카메라를 쓰는 단계
 def transfer_plate(robot):
-    """접시 옮기기: 초기 자세에서 시작 → 거치대 접시를 쟁반 홈에 올림 → 관측 자세에서 확인 → 0 자세."""
-    robot.find_groove()  # 00 빈손으로 쟁반의 파란 홈 찾기(놓을 자리 계산)
+    """접시 옮기기: 관측 자세에서 시작 → 거치대에 있는 접시를 쟁반 홈에 올림 → 0 자세.
+
+    [수정 2026-12-23] 사용자: 거치대에 접시가 두 개면 둘 다, 한 개면 한 개만 옮김. 첫 접시는 쟁반 왼쪽 홈(못 놓으면
+    오른쪽 홈), 둘째는 남은 홈. 한 개만 옮기던 원래 순서에 grasp_first 의 개수 확인과 if 아래(둘째 접시)를 더함.
+    """
+    robot.find_groove('left')  # 00 관측 자세: 빈손으로 쟁반의 파란 홈 찾기(놓을 자리 계산)
     robot.moveJ(POSE_24)  # 쟁반 쪽 경유(01~03 자세 1·2 대신, 들고 오는 길을 거꾸로)
     robot.moveJ(POSE_11)  # 거치대 쪽 경유
     robot.gripper_open()  # 02 그리퍼 열기
-    robot.grasp_by_camera()  # 04~07 자세 23 대신: POSE_OBS 에서 카메라로 접시 찾아 잡고 들기
+    more = robot.grasp_first()  # 04~07 거치대 자세 2 → 거치대 자세 1(개수) → 접시 잡고 들기. 하나 더 있으면 True
     robot.moveJ(POSE_11, carry=True)  # 08 자세 11(접시 들고)
     robot.check_held()  # 접시가 손에 있는지
     robot.moveJ(POSE_24, carry=True)  # 09 자세 24(접시 들고)
     robot.place_by_camera()  # 10~13 자세 16 대신: 파란 홈에 맞춰 놓고 그리퍼 열기
-    robot.home()  # 14~15 초기 자세 POSE_TRAY_OBS + 그리퍼 열기, 관측 사진으로 놓기 확인
+    robot.home()  # 14~15 관측 자세 POSE_TRAY_OBS + 그리퍼 열기, 관측 사진으로 놓기 확인
+    if more:
+        robot.check_placed()  # 첫 접시가 안 들어갔으면 여기서 멈춤
+        robot.find_groove('right')  # 남은 홈
+        robot.moveJ(POSE_24)
+        robot.moveJ(POSE_11)
+        robot.gripper_open()
+        robot.grasp_by_camera()  # 거치대 자세 2 에서 원래 옮기던 자리의 접시
+        robot.moveJ(POSE_11, carry=True)
+        robot.check_held()
+        robot.moveJ(POSE_24, carry=True)
+        robot.place_by_camera()
+        robot.home()
     robot.rest()  # [수정 2026-12-22] 사용자: 관측 자세는 관절이 뜨거워지므로 바로 0 자세로
 
 
