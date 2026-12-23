@@ -13,6 +13,17 @@ export default defineConfig(({ mode }) => {
       // 계약 파일(../api/openapi.yaml)을 읽을 수 있게
       fs: { allow: ['..'] },
       proxy: {
+        // A local FMS must never receive commands forwarded from LAN tablets.
+        ...(env.FLEET_STOP_LOCAL === '1' ? {
+          '/api/admin/fleet-stop': {
+            target: 'http://127.0.0.1:18182',
+            bypass(req: { socket: { remoteAddress?: string } }) {
+              if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')) {
+                return false
+              }
+            },
+          },
+        } : {}),
         // 화면의 /api 요청을 백엔드(FastAPI)로 넘깁니다. WebSocket(/api/ws)도 함께.
         '/api': { target: env.BACKEND_URL || 'http://localhost:8000', ws: true },
       },
