@@ -1,6 +1,8 @@
 """Scripted guests for a repeatable full-service run (uses the guest simulator's HTTP API).
 
-    ros2 run frybot_sim scenario --scenario demo      (demo | normal | rush | single)
+    ros2 run frybot_sim scenario --scenario demo
+        (demo | normal | rush | single | bundle)
+    [수정 2026-12-23] 작업 지시 99: bundle 추가(서빙 묶기 확인용)
 Guests enter on schedule, order after being seated, and leave when everything was delivered
 (odd visits press the tablet button, even visits just walk out ->
 table-occupancy camera path).
@@ -21,6 +23,9 @@ SCENARIOS = {
     'rush': [(0, 2, [('FRIED_RICE', 1)]), (3, 4, [('FRIED_RICE', 2)]), (6, 2, [('FRIED', 1)]),
              (9, 4, [('FRIED_RICE', 1), ('SEASONED', 1)]), (12, 2, [('FRIED_RICE', 1)]), (15, 2, [('FRIED_RICE', 1)])],
     'single': [(0, 2, [('FRIED_RICE', 1)])],
+    # [수정 2026-12-23] 작업 지시 99: 서빙 묶기 확인용(볶음밥 2접시 한 주문 +
+    # 같은 조리대를 쓰는 다른 주문 하나). 기존 대본은 그대로
+    'bundle': [(0, 2, [('FRIED_RICE', 2)]), (20, 2, [('FRIED', 1)])],
     # same guests as the offline benchmark's `normal`: five groups, 20-40 s apart
     'normal': [(0, 2, [('FRIED', 1)]), (20, 4, [('FRIED_RICE', 2), ('SEASONED', 1)]), (45, 2, [('FRIED_RICE', 1)]),
                (80, 3, [('FRIED', 1), ('FRIED_RICE', 1)]), (120, 2, [('SEASONED', 1)])],

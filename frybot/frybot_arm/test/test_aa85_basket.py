@@ -20,7 +20,9 @@ from frybot_arm.arms.aa85 import aa85_live  # noqa: E402
 from frybot_arm.vision import aa85_vision  # noqa: E402
 from frybot_arm.arms.aa85 import aa85_motions as M  # noqa: E402
 from frybot_arm.vision import arm_vision  # noqa: E402
+from frybot_arm.vision.plate_mbt import PlateTracker  # noqa: E402
 from frybot_arm.core import joint_motion  # noqa: E402
+from frybot_arm import cook_arm_driver  # noqa: E402
 from frybot_arm.cook_arm_driver import FakeBackend, JobRunner, load_arm_config  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not arm_vision.available(), reason='OpenCV 없음')
@@ -75,7 +77,9 @@ def _runner(start):
     return JobRunner(fake, cfg), fake
 
 
-GOOD_LOOK = dict(e=np.zeros(2), s=1.0, angle=0.0, top=358.3, w=513.5)
+def _good_look(self, name, up=0.0):
+    """[수정 2026-12-22] 접시 추종 대역: 늘 딱 맞음(옮길 양 0, 돌릴 각 0, 정답지 자리)."""
+    return np.zeros(3), 0.0, self.track.t_key.copy()
 
 
 def _run(monkeypatch, tmp_path, img, start=M.FRY_1, speed=40, cook=None, slots=None, look=None,
@@ -86,7 +90,10 @@ def _run(monkeypatch, tmp_path, img, start=M.FRY_1, speed=40, cook=None, slots=N
     monkeypatch.setattr(arm_vision, 'snap', img if callable(img) else (lambda host, port, timeout=7.0: img))
     monkeypatch.setattr(aa85_vision, 'cook_state', cook or (lambda im, cal: ('cooked', {})))
     monkeypatch.setattr(aa85_vision, 'obs_slots', slots or (lambda im, cal: [1]))
-    monkeypatch.setattr(aa85_vision, 'plate_look', look or (lambda im, cal, abs_top=False: dict(GOOD_LOOK)))
+    monkeypatch.setattr(ab, 'STILL_HOLD_S', 0.0)
+    monkeypatch.setattr(ab, 'STILL_POLL_S', 0.001)
+    if look != 'camera':          # 'camera' 면 사진으로 실제 접시 추종을 함
+        monkeypatch.setattr(ab.Basket, '_plate_at', look or _good_look)
     runner, fake = _runner(start)
     if steps is M.cook_fried_chicken:
         reason = ab.run(runner, lambda: False, lambda *_: None, speed, steps, M.FROM_GRASP)
@@ -108,18 +115,22 @@ def test_full_sequence_follows_basket(monkeypatch, tmp_path):
         assert np.abs(np.array(e['q']) - EXECUTED[name]).max() < 1.5, (name, e['q'])
     assert [e['name'] for e in solved[4:9]] == ['lift1', 'lift2', 'lift1', 'lift3', 'lift4']
     moves = [e for e in log if e['step'] == 'move']
-    assert moves[0]['scale'] <= aa85_live.FIRST_SCALE
+    assert moves[0]['scale'] <= round(aa85_live.FIRST_SCALE * aa85_live.MOVE_X, 2)
     shake = [m for m in moves if m['name'] in ('lift2', 'lift1')][1:3]
     assert all(m['scale'] == 2.0 for m in shake)
-    assert any(m['scale'] == 0.7 for m in moves)
+    assert any(m['scale'] == round(0.7 * aa85_live.MOVE_X, 2) for m in moves)
     streams = [e for e in fake.log if e[0] == 'stream']
-    assert streams and all(e[2] == aa85_live.PLAY_HINT['speed'] for e in streams)
+    # [수정 2026-12-23] 공중 이동은 움직임에 맞춘 속도(follow), 잡기·놓기·직선은 예전 속도
+    v = {e[2] for e in streams}
+    assert aa85_live.PLAY_HINT['speed'] in v and min(v) >= cook_arm_driver.FOLLOW_SPEED[0]
+    assert max(v) <= cook_arm_driver.FOLLOW_SPEED[1] and len(v) > 5
     end = np.array(streams[-1][1])
     assert any(m['name'].startswith('rel(back=40,up=30)') for m in moves)   # 22 에서 놓고 빠지기
-    # 카메라 접시 잡기: 관측 -> 홈 1 -> 24·12 mm 위 -> 잡는 높이 -> 닫기(35) -> 30 mm 들기 -> 25 -> 26(직선) …
+    # [수정 2026-12-22] 24 mm 위는 서지 않고 지나감
+    # 카메라 접시 잡기: 관측 -> 홈 1 -> 12 mm 위 -> 잡는 높이 -> 닫기(35) -> 30 mm 들기 -> 25 -> 26(직선) …
     names = [m['name'] for m in moves]
     i = names.index('plate_obs')
-    assert names[i + 1:i + 5] == ['slot1_up24', 'slot1_up12', 'to_grasp', 'plate_lift']
+    assert names[i + 1:i + 4] == ['slot1_up12', 'to_grasp', 'plate_lift']
     assert [e['grip'] for e in log if e['step'] == 'plate_close'] == [35]
     assert names[-3:] == ['line:moveJ', 'moveJ', 'line:moveJ']
     assert np.abs(np.array(moves[-3]['to']) - M.FRY_16).max() < .05
@@ -257,26 +268,211 @@ def test_camera_retries_until_picture(monkeypatch, tmp_path):
 
 def test_plate_not_aligned_goes_up_and_stops(monkeypatch, tmp_path):
     """잡는 높이에서 계속 어긋나면 닫지 않고 24 mm 위 -> 관측 자세에서 멈춤."""
-    bad = dict(GOOD_LOOK, e=np.array([3.0, 0.0]))
-    reason, fake, log = _run(monkeypatch, tmp_path, _img('obs_shift19.png'),
-                             look=lambda im, cal, abs_top=False: dict(bad) if abs_top else dict(GOOD_LOOK))
+    def look(self, name, up=0.0):
+        return (np.array([3.0, 0.0, 0.0]) if name.startswith('g') else np.zeros(3)), 0.0, self.track.t_key.copy()
+    reason, fake, log = _run(monkeypatch, tmp_path, _img('obs_shift19.png'), look=look)
     assert reason.startswith('PLATE_NOT_OK'), reason
     assert not [e for e in log if e['step'] == 'plate_close']
     streams = [e for e in fake.log if e[0] == 'stream']
     assert np.abs(np.array(streams[-1][1]) - ab._cal()['plate']['obs_q']).max() < .05
 
 
-def test_bad_scale_photo_is_dropped(monkeypatch, tmp_path):
-    """[수정 2026-12-21] 12:11 PLATE_OFF_AT_12: 과노출 사진 한 장(배율 0.05·e 300 mm)은 버리고 다시 찍어 진행."""
-    looks = iter([dict(e=np.array([288.0, 399.0]), s=0.05, angle=-3.0, top=10.0, w=50.0)])
+@pytest.mark.parametrize('name,why', [('a12_0', 'PLATE_NO_RIM_AT_12'), ('g0', 'PLATE_NO_RIM_AT_GRASP')])
+def test_plate_lost_never_closes(monkeypatch, tmp_path, name, why):
+    """[수정 2026-12-22] 접시 추종이 접시를 못 찾으면 닫지 않고 위로 올라가 멈춤."""
+    def look(self, n, up=0.0):
+        return None if n == name else _good_look(self, n, up)
+    reason, fake, log = _run(monkeypatch, tmp_path, _img('obs_shift19.png'), look=look, start=M.POSE_1, steps=M.pick_plate)
+    assert reason.startswith(why), reason
+    assert not [e for e in log if e['step'] == 'plate_close']
 
-    def look(im, cal, abs_top=False):
-        return next(looks, dict(GOOD_LOOK))
-    reason, fake, log = _run(monkeypatch, tmp_path, _img('obs_shift19.png'), look=look)
+
+def test_plate_never_goes_too_low(monkeypatch, tmp_path):
+    """[수정 2026-12-22] 높이를 잘못 재서 계속 내려가라고 해도 합쳐 max_down_mm 을 넘기기 전에 멈춤."""
+    def look(self, name, up=0.0):
+        return (np.array([0.0, 0.0, -6.0]) if name.startswith('g') else np.zeros(3)), 0.0, self.track.t_key.copy()
+    reason, fake, log = _run(monkeypatch, tmp_path, _img('obs_shift19.png'), look=look, start=M.POSE_1, steps=M.pick_plate)
+    assert reason.startswith('PLATE_NOT_OK'), reason
+    cal = ab._cal()
+    tool = np.array(cal['tool_offset_flange_mm'], float)
+    low = min(ab.tcp(e[1], tool)[2, 3] for e in fake.log if e[0] == 'stream')
+    assert low > ab.tcp(cal['plate']['known_grasp']['slot1'], tool)[2, 3] - cal['plate']['mbt']['max_down_mm'] - 0.3
+
+
+class _Scene:
+    """가짜 팔의 지금 자세에서 보이는 접시 사진을 그림(닫은 뒤에는 접시가 손끝에 붙어 움직임)."""
+
+    def __init__(self, slot, shift, turn=0.0):
+        self.cal = ab._cal()
+        self.tr = PlateTracker(self.cal)
+        self.tool = np.array(self.cal['tool_offset_flange_mm'], float)
+        self.g = ab.tcp(self.cal['plate']['known_grasp'][slot], self.tool)   # 이 자세에서 정답지대로 보임
+        self.shift, self.turn, self.arm, self.held = np.array(shift, float), turn, None, None
+
+    def now(self):
+        """(접시 방향, 접시 위치): 카메라 기준."""
+        if any(e[0] == 'gripper' and e[1] == 35 for e in self.arm.log):
+            self.held = self.held or self.pose()
+            return self.held
+        return self.pose()
+
+    def pose(self):
+        t, c = ab.tcp(self.arm.get_angles(), self.tool), self.tr.r_ct
+        p = self.tr.t_key + c @ t[:3, :3].T @ (self.g[:3, 3] + self.shift - t[:3, 3])
+        a = np.radians(self.turn)
+        rz = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+        return c @ t[:3, :3].T @ self.g[:3, :3] @ rz @ c.T @ self.tr.r_key, p
+
+    def snap(self, host, port, timeout=7.0):
+        r, t = self.now()
+        im = np.full((480, 640, 3), 225, np.uint8)
+        for h, v in ((17.6, 20), (15.2, 225)):
+            e = np.linspace(-h, h, 60)
+            o = np.full(60, h)
+            q = np.r_[np.c_[e, o], np.c_[o, -e], np.c_[-e, -o], np.c_[-o, e]]
+            px = self.tr.project(r, t, np.c_[q, np.zeros(len(q))])
+            arm_vision.cv2.fillPoly(im, [np.int32(np.round(np.clip(px, -5000, 5000) * 16))], (v, v, v),
+                                    arm_vision.cv2.LINE_AA, 4)
+        return im
+
+
+@pytest.mark.parametrize('slot,shift,turn', [
+    (1, (0, 0, 0), 0), (1, (3, -3, 0), 0), (2, (-4, 2, 0), 0), (3, (2, 4, 1), 0), (1, (1, 1, 0), 5), (2, (0, 0, 0), -5)])
+def test_tracker_closes_on_shifted_plate(monkeypatch, tmp_path, slot, shift, turn):
+    """[수정 2026-12-22] 틀어진 접시: 사진만 보고 맞춰서 닫는 자리가 실제 접시 자리와 2 mm(높이 2.5)·3 도 안."""
+    sc = _Scene(f'slot{slot}', shift, turn)
+    make = _runner
+
+    def runner(start):
+        r, sc.arm = make(start)
+        return r, sc.arm
+    monkeypatch.setattr(sys.modules[__name__], '_runner', runner)
+    reason, fake, log = _run(monkeypatch, tmp_path, sc.snap, look='camera', slots=lambda im, cal: [slot],
+                             start=M.POSE_1, steps=M.pick_plate)
+    assert reason == 'OK', (reason, [e for e in log if e['step'].startswith('plate')])
+    q = json.loads((tmp_path / 'plate_known.json').read_text())[f'slot{slot}']
+    t = ab.tcp(q, sc.tool)
+    err = t[:3, 3] - sc.g[:3, 3] - np.array(shift)
+    assert np.abs(err[:2]).max() < 2.0 and abs(err[2]) < 2.5, err
+    a = t[:3, :3].T @ sc.g[:3, :3]
+    assert abs(np.degrees(np.arctan2(a[1, 0], a[0, 0])) + turn) < 3.0
+
+
+def test_aim_uses_where_arm_really_is():
+    """[수정 2026-12-22] 팔이 목표에서 벗어나 있고 접시는 목표 자리에 있으면 목표를 옮기지 않음(지나치지 않게)."""
+    b = ab.Basket.__new__(ab.Basket)
+    b.cal, b.log = ab._cal(), lambda **k: None
+    b.tool = np.array(b.cal['tool_offset_flange_mm'], float)
+    qg = [float(v) for v in b.cal['plate']['known_grasp']['slot1']]
+    real = b._shift(qg, [-1.46, 2.76, 12])
+    b._read = lambda: real
+
+    def xy(q):
+        return ab.tcp(q, b.tool)[:3, 3]
+    assert np.abs(xy(b._aim(qg, [1.46, -2.76, 0])) - xy(qg)).max() < 0.6
+    assert np.abs(xy(b._aim(qg, [4.46, -2.76, 5])) - xy(qg) - [3, 0, 0]).max() < 0.6
+
+
+def test_arm_that_always_overshoots_still_reaches_plate(monkeypatch, tmp_path):
+    """[수정 2026-12-22] 팔이 늘 목표보다 약 3 mm 더 돌아가 서도(실물 2번 홈) 한두 번 고쳐 접시 자리에서 닫음."""
+    sc, make = _Scene('slot2', (0, 0, 0)), _runner
+
+    def runner(start):
+        r, sc.arm = make(start)
+        exact = sc.arm.get_angles
+        sc.arm.get_angles = lambda *a, **k: [v + 0.6 * (i == 0) for i, v in enumerate(exact(*a, **k))]
+        return r, sc.arm
+    monkeypatch.setattr(sys.modules[__name__], '_runner', runner)
+    reason, fake, log = _run(monkeypatch, tmp_path, sc.snap, look='camera', slots=lambda im, cal: [2],
+                             start=M.POSE_1, steps=M.pick_plate)
+    looks = [e for e in log if e['step'] == 'plate_look' and e['name'].startswith('g')]
+    assert reason == 'OK', (reason, looks)
+    assert np.abs(looks[0]['err_mm'][:2]).max() > 2.0 and len(looks) <= 3, looks
+
+
+def test_turns_and_lowers_together_only_near_plates():
+    """[수정 2026-12-22] 처음 자세 -> 관측: 돌면서 내려가 2초 넘게 빨라지고, 낮아지는 곳은 접시 거치대 위뿐."""
+    from frybot_arm.arms.aa85 import aa85_smooth
+    pc = ab._cal()['plate']
+    tool = np.array(ab._cal()['tool_offset_flange_mm'], float)
+    home, obs = list(M.POSE_1), pc['obs_q']
+    old_t, _ = aa85_smooth.plan([home, [obs[0]] + home[1:4] + obs[4:], obs], 0.5)
+    new_t, new_q = aa85_smooth.plan([home] + pc['obs_via'] + [obs], 0.5)
+    assert new_t[-1] < old_t[-1] - 2.0
+    tip = np.array([ab.tcp(q, tool)[:3, 3] for q in new_q])
+    low = tip[tip[:, 2] < 350]
+    assert low[:, 0].max() < 80 and low[:, 1].max() < -200 and tip[:, 2].min() > 150   # 튀김기(x 300 mm 쪽)와 멀리
+
+
+def test_moves_are_faster_except_grab_and_release(monkeypatch, tmp_path):
+    """[수정 2026-12-22] 이동 1.7배(첫 이동 0.85배까지), 접시를 잡거나 놓는 순간은 예전 속도."""
+    def run(steps, start):
+        reason, _, log = _run(monkeypatch, tmp_path, _img('obs_shift19.png'), start=start, steps=steps)
+        assert reason == 'OK', reason
+        (tmp_path / 'basket.jsonl').unlink()
+        mv = [m for m in log if m['step'] == 'move']
+        return [m['scale'] for m in mv], mv[-1]['to']
+    got, end = run(M.pick_plate, M.POSE_1)
+    assert got == [0.85, 1.7, 1.0, 1.0]          # 관측, 접시 위까지, 마지막 하강, 들기
+    got, end = run(M.place_plate, end)
+    assert got == [0.85, 1.0, 1.0]               # 옮기기, 내려놓기, 놓은 뒤 위로
+    got, _ = run(M.move_food_plate, end)
+    assert got == [0.85, 1.7, 1.0, 1.0, 1.7, 1.0, 1.0, 1.0]
+
+
+def test_sticky_wrist_still_arrives(monkeypatch, tmp_path):
+    """[수정 2026-12-22] J6 가 크게 돌 때 3.6 도 덜 돌고 서도(실물 1번 홈) 12 mm 위에 3 도 안으로 도착하고 끝까지 잡음."""
+    from frybot_arm.arms.aa85 import aa85_smooth
+    cal = ab._cal()
+    q = cal['plate']['known_grasp']['slot1']
+    b = ab.Basket.__new__(ab.Basket)
+    b.cal, b.tool = cal, np.array(cal['tool_offset_flange_mm'], float)
+    up24, up12 = b._shift(q, [0, 0, 24]), b._shift(q, [0, 0, 12])
+    obs, past = cal['plate']['obs_q'], cal['plate']['mbt']['j6_past_deg']
+
+    def worst(up):
+        """마찰로 뒤처지는 J6: 명령과 lag 도 넘게 벌어질 때만 따라감."""
+        _, ang = aa85_smooth.plan([obs, up, up12], 1.0)
+        j6 = obs[5]
+        for v in ang:
+            j6 += np.sign(v[5] - j6) * max(0.0, abs(v[5] - j6) - 3.6)
+        return abs(j6 - up12[5])
+    assert worst(up24) > 3.0
+    assert worst(up24[:5] + [up24[5] - past]) < 2.0
+
+
+def test_restart_at_observation_pose_does_not_go_home(monkeypatch, tmp_path):
+    """[수정 2026-12-22] 관측 자세에서 다시 시작하면 처음 자세까지 갔다 오지 않고, 다음 큰 이동은 천천히."""
+    sc, make = _Scene('slot1', (0, 0, 0)), _runner
+
+    def runner(start):
+        r, sc.arm = make(start)
+        return r, sc.arm
+    monkeypatch.setattr(sys.modules[__name__], '_runner', runner)
+    obs = sc.cal['plate']['obs_q']
+    reason, fake, log = _run(monkeypatch, tmp_path, sc.snap, look='camera', slots=lambda im, cal: [1],
+                             start=[v + 0.4 for v in obs], steps=M.pick_plate)
     assert reason == 'OK', reason
-    rej = [e for e in log if e['step'] == 'plate_look_reject']
-    assert len(rej) == 1 and rej[0]['scale'] == 0.05
-    assert not [e for e in log if e['step'] == 'plate_stop']
+    mv = [e for e in log if e['step'] == 'move']
+    assert mv[0]['name'] == 'plate_obs' and mv[0]['plan_s'] < 3.0
+    assert mv[1]['name'] == 'slot1_up12' and mv[1]['scale'] <= round(aa85_live.FIRST_SCALE * aa85_live.MOVE_X, 2)
+
+
+def test_tracker_on_real_photos():
+    """[수정 2026-12-22] aa85 실물 사진(다시 고정한 카메라): 잡은 사진은 정답지와 0.3 mm 안, 12 mm 위 두 장은 찾음, 없으면 None."""
+    cal = ab._cal()
+    tr = PlateTracker(cal)
+
+    def at(name):
+        return tr.locate(arm_vision.imread(os.path.join(PDATA, name)))
+    assert np.abs(at('mbt_closed.png')['t'] - tr.t_key).max() < 0.3
+    assert np.abs(at('mbt_above12.png')['t'] - [1.83, 24.36, 74.68]).max() < 0.3   # 예전 테두리 방식은 못 찾던 사진
+    assert np.abs(at('mbt_above12_far.png')['t'] - [-1.4, 20.3, 79.5]).max() < 2.0   # 윗변에서 멀리 시작하던 사진
+    # 화면 위쪽에 옆 홈의 접시가 더 크게 보이는 사진(19:53 실물 3번 홈): 아래쪽 접시를 찾아야 함
+    assert np.abs(at('mbt_neighbour_12.png')['t'] - [2.05, 21.87, 78.13]).max() < 0.3
+    low = at('mbt_neighbour_low.png')
+    assert low is not None and np.abs(low['t'] - tr.t_key).max() < 4.0
+    assert tr.locate(np.full((480, 640, 3), 225, np.uint8)) is None
 
 
 def test_camera_warmup_after_retry(monkeypatch, tmp_path):
@@ -337,9 +533,9 @@ def _pick_then_place(monkeypatch, tmp_path, after_pick=None, patch=None):
     moves = []
     orig = ab.Basket._go
 
-    def go(self, pts, sc, names, along=False):
+    def go(self, pts, sc, names, along=False, slow=False):
         moves.append((names, [list(p) for p in pts], sc))
-        return orig(self, pts, sc, names, along)
+        return orig(self, pts, sc, names, along, slow)
     monkeypatch.setattr(ab.Basket, '_go', go)
     if patch:
         patch(monkeypatch)
@@ -420,8 +616,8 @@ def test_place_turner_blocked_does_not_open(monkeypatch, tmp_path):
     def patch(mp):
         orig = ab.Basket._line
 
-        def line(self, goal, sc, name):
-            r = orig(self, goal, sc, name)
+        def line(self, goal, sc, name, slow=False):
+            r = orig(self, goal, sc, name, slow)
             if name == 'turner_down':
                 T = _tcp(goal)
                 T[2, 3] += 20.0
@@ -441,10 +637,10 @@ def test_place_turner_move_error_does_not_open(monkeypatch, tmp_path):
     def patch(mp):
         orig = ab.Basket._line
 
-        def line(self, goal, sc, name):
+        def line(self, goal, sc, name, slow=False):
             if name == 'turner_down':
                 raise ab.Stop('ARM_TIMEOUT (line:turner_down)')
-            return orig(self, goal, sc, name)
+            return orig(self, goal, sc, name, slow)
         mp.setattr(ab.Basket, '_line', line)
     reason, fake, log, moves = _pick_then_place(monkeypatch, tmp_path, patch=patch)
     assert reason.startswith('TURNER_INSERT_BLOCKED ARM_TIMEOUT'), reason
@@ -463,10 +659,10 @@ def _down_raises(why):
     def patch(mp):
         orig = ab.Basket._line
 
-        def line(self, goal, sc, name):
+        def line(self, goal, sc, name, slow=False):
             if name == 'turner_down':
                 raise ab.Stop(why)
-            return orig(self, goal, sc, name)
+            return orig(self, goal, sc, name, slow)
         mp.setattr(ab.Basket, '_line', line)
     return patch
 
@@ -486,12 +682,12 @@ def test_place_turner_cancel_while_backing_up_is_canceled(monkeypatch, tmp_path)
     def patch(mp):
         orig = ab.Basket._line
 
-        def line(self, goal, sc, name):
+        def line(self, goal, sc, name, slow=False):
             if name == 'turner_down':
                 raise ab.Stop('ARM_TIMEOUT (line:turner_down)')
             if name == 'turner_back':
                 raise ab.Stop('CANCELED')
-            return orig(self, goal, sc, name)
+            return orig(self, goal, sc, name, slow)
         mp.setattr(ab.Basket, '_line', line)
     reason, _, log, _ = _pick_then_place(monkeypatch, tmp_path, patch=patch)
     assert reason == 'CANCELED', reason
@@ -503,8 +699,8 @@ def test_place_turner_joint_off_counts_as_blocked(monkeypatch, tmp_path):
     def patch(mp):
         orig = ab.Basket._line
 
-        def line(self, goal, sc, name):
-            r = orig(self, goal, sc, name)
+        def line(self, goal, sc, name, slow=False):
+            r = orig(self, goal, sc, name, slow)
             if name == 'turner_down':
                 q = list(goal)
                 q[0] += 2.5          # J1 만 2.5 도: 높이는 그대로, 옆으로 어긋남

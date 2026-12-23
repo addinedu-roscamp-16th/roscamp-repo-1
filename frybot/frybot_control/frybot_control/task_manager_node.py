@@ -131,6 +131,14 @@ class TaskManager(Node, FleetIO):
                               # 완성되기 몇 초 전에 서빙 로봇을 보낼지(0 =
                               # 완성된 뒤. 대기 줄이 있는 지도에서만 동작)
                               serve_lead_sec=p('serve_lead_sec', 0.0).value,
+                              # [수정 2026-12-23] 작업 지시 99: 서빙 묶기
+                              # (같은 주문 접시를 한 로봇이 최대 이만큼,
+                              # 1 = 묶지 않음)
+                              # [수정 2026-12-23] 사용자 결정: 기본 1 -> 2
+                              tray_capacity=p('tray_capacity', 2).value,
+                              # [수정 2026-12-23] 작업 지시 99 보충 2:
+                              # bundle_wait_sec 삭제(사용자 결정 "무조건
+                              # 다 실어야 출발", 보충 1 기본 300초)
                               # [수정 2026-12-17] 작업 지시 76(T-137):
                               # 사람·장애물 앞에 이 시간(초) 넘게 서 있으면
                               # 알람(0 = 안 냄. 런치는 person_stop 일 때 10)
@@ -162,7 +170,9 @@ class TaskManager(Node, FleetIO):
                                            'cook_cell')})
         self.nav_goal = {}  # 로봇 -> (plan_version, 수락된 목표 핸들)
         self.nav_sent, self.nav_void = {}, set()     # newest plan version sent per robot / goals canceled before acceptance
-        self.arm_goal = {}  # 팔 이름 -> 진행 중인 팔 작업 목표 핸들
+        # [수정 2026-12-22] 볶음밥이 도는 동안 튀김이 cook_cell 에 차례를 물으므로 (팔, 임무)마다 따로 둠.
+        # 팔 이름만 쓰면 묻는 목표가 도는 목표를 지워 비상 정지 때 취소를 못 보냄
+        self.arm_goal = {}  # (팔 이름, 임무) -> 진행 중인 팔 작업 목표 핸들
         # 출력 토픽: 생존 신호(5 Hz), 통행 허가, 임무 이벤트, 화면 상태,
         # 실행 로그
         self.pub_beat = self.create_publisher(FleetHeartbeat, '/fms/heartbeat', 10)
@@ -281,16 +291,16 @@ class TaskManager(Node, FleetIO):
         if sent is not None and sent != pv:          # the newest goal has no handle yet: cancel it once it is accepted
             self.nav_void.add((rid, sent))
 
-    def cancel_arm(self, arm_id):
+    def cancel_arm(self, arm_id, task_id=''):
         """진행 중인 팔 작업을 취소한다(FleetIO). 수락 전이면 아무것도 안 한다.
 
         Args:
             arm_id: 팔 이름(로봇 이름 또는 cook_arm_a, cook_arm_b,
                 cook_cell).
+            task_id: 그 임무의 작업만(비우면 그 팔의 모든 작업).
         """
-        gh = self.arm_goal.pop(arm_id, None)
-        if gh is not None:
-            gh.cancel_goal_async()
+        for key in [k for k in self.arm_goal if k[0] == arm_id and task_id in ('', k[1])]:
+            self.arm_goal.pop(key).cancel_goal_async()
 
     def _heartbeat(self):
         """Liveness + emergency-stop channel: robots stop when this goes silent, and hold while they are listed."""
@@ -325,12 +335,12 @@ class TaskManager(Node, FleetIO):
             if not gh.accepted:
                 self.core.on_arm_result(arm_id, task_id, False, 'REJECTED')
                 return
-            self.arm_goal[arm_id] = gh
+            self.arm_goal[arm_id, task_id] = gh
 
             # 결과가 사유 없이 실패면 CANCELED 로 봄
             def done(f2):
-                if self.arm_goal.get(arm_id) is gh:
-                    del self.arm_goal[arm_id]
+                if self.arm_goal.get((arm_id, task_id)) is gh:
+                    del self.arm_goal[arm_id, task_id]
                 r = f2.result().result
                 self.core.on_arm_result(arm_id, task_id, r.success, r.reason or ('' if r.success else 'CANCELED'))
             gh.get_result_async().add_done_callback(done)

@@ -131,6 +131,22 @@ PC 의 손님 추적(guest_tracker)은 이 영상을 받도록 `--camera` 로 �
 - 12-14 수정(기본 켜짐, 건너뜀, 연달아 도킹)은 실물 시험만 했고 독립 QA 는 하지 않았다.
 - 받은 뒤에는 로봇 프로그램을 다시 빌드·재시작해야 반영된다.
 
+## 조리대 정밀도: 옆 이동 기준 0.7 cm, 회전 마무리 (2026-12-23, 작업 지시 98, T-157, 실기기 확인 필요)
+12-16 실기기 조리대 도킹이 좌우 -0.2 ~ -2.8 cm, 회전 179.0 ~ 179.5도로 끝나 손봤다. 조리대 번호(29)일 때만 바뀌고 충전대는 그대로다.
+
+- **좌우:** 원본은 2.5 cm 이하면 옆으로 옮기지 않는다. 조리대는 옆으로 옮길지 정하는 기준을 0.7 cm(`COUNTER_ALIGN_CM`)로 줄였다(완료 위치 보장이 아님). 옆 이동 3번(원본 한도) 뒤에도 `COUNTER_ALIGN_FAIL_CM`(1.2) 넘게 벗어나 있으면 들어가지 않고 `FAIL 좌우를 맞추지 못함`, 그 사이(0.7~1.2 cm)는 그대로 들어간다(실제 FAIL 기준은 1.2 와 옆 이동 기준 중 큰 것).
+- **회전:** 남은 각 5도까지는 예전처럼 돌고, 그 안쪽은 멈춤을 확인할 때마다 오차만큼 짧게 돌아 0.3도(`COUNTER_TRIM_TOL_DEG`) 안에 붙인다(4초 넘으면 그 오차로 다음 단계). 그다음 **뒤쪽(조리대) 벽**을 잰다: 멈춘 채 로봇 뒤(좌우 5.5 cm) LiDAR 점을 180도 돌려 원본 `fit_wall` 로 맞춘다. 새 스캔 4개를 목표로 재되(0.5초 넘은 스캔은 버림), 1.5초가 지나면 그때까지 모인 1~3개로 중앙값을 내고, 0개면 보정 없이 끝낸다. 0.5도(`COUNTER_REAR_TOL_DEG`) 넘게 틀어졌으면 그만큼 더 돈다(최대 2번).
+- **DONE 형식:** `DONE gap=13.6 angle=0.3 offset=-0.1 flip=181.8 rear_gap=17.9 rear_angle=0.3 drift=0.0`
+  - `flip`: odom 으로 돈 양(도). 뒤 벽 보정을 하면 180 에서 벗어날 수 있다(그쪽이 벽에 수직).
+  - `rear_gap`: 로봇 중심–뒤 벽(cm, 약 18). `rear_angle`: 마지막에 잰 뒤 벽 각도(도). 뒤 벽이 안 잡히면 둘 다 `?`.
+  - `rear_skip=angle` / `rear_skip=gap`(보충 1, 있을 때만 `rear_angle` 뒤에): 뒤에 맞춘 것을 벽으로 믿지 않아 보정하지 않았음. `angle` 은 각도가 `COUNTER_REAR_MAX_DEG`(4.0도)를 넘음, `gap` 은 회전 전 중심–앞 벽 거리와 3 cm 넘게 다름(조리대 위 물건·거치대·팔을 맞춘 경우). 실패가 아니며 `rear_angle` 에는 잰 값이 남는다. 예: `rear_angle=9.8 rear_skip=angle`.
+  - `drift`: 회전 시작 자리에서 밀린 거리(cm). 3 cm 넘으면 예전처럼 `FAIL`.
+  - `mobile_controller` 는 `DONE` 으로 시작하는지만 본다.
+- 도킹 시간: PC 가짜 세계에서 회전이 약 2~4초 늘었다(9.4 → 11.2~13.0초).
+- 환경변수: `COUNTER_ALIGN_CM`(0.7) `COUNTER_ALIGN_FAIL_CM`(1.2, 0 이하면 확인 안 함) `COUNTER_TRIM`(1, 0 이면 예전 회전) `COUNTER_TRIM_KP`(2.0) `COUNTER_TRIM_KI`(1.5) `COUNTER_TRIM_TOL_DEG`(0.3) `COUNTER_REAR_TOL_DEG`(0.5) `COUNTER_REAR_MAX_DEG`(4.0, 뒤 벽 보정 한도: 잰 뒤 벽 각도가 이보다 크면 보정하지 않고, 보정 목표도 odom 누적 회전각 기준 180도 ± 이 값 안. 실제 각도는 odom 오차만큼 다를 수 있음).
+- **되돌리기:** `COUNTER_ALIGN_CM=2.5 COUNTER_ALIGN_FAIL_CM=0 COUNTER_TRIM=0 ROBOT_ID=pinky3 python3 aruco_dock_counter.py`.
+- 확인: `tests/test_counter_precision.py`(가짜 바퀴: 명령 0.15초 지연, 0.12 rad/s 미만 안 돎), 실제 프로세스로 dock 29 끝까지(`archive/sim_runs_2026-12-23/20261223_02_wo98_counter_dock/`). 실물은 아직. 세 대 모두 같은 파일이어야 한다.
+
 ## 충전대(H1·H2·H3) 마커 전진 주차 (12-15 추가)
 경로에 `A5→H3`, `C3→H2`, `B5→H1` 구간이 있고(경로의 끝이든 중간이든) 앞 노드에 도착하면, 팀의 후진 주차 대신 마커를 보고 **정면으로 전진 주차**한다. 같은 도킹 프로그램(`aruco_dock_counter.py`)이 조리대(29번)와 충전대(그 밖의 번호)를 모두 처리한다.
 

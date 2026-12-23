@@ -28,7 +28,7 @@ class _IO:
         """팔 작업 요청을 모은다."""
         self.jobs.append((arm_id, task_id, job))
 
-    def cancel_arm(self, arm_id):
+    def cancel_arm(self, arm_id, task_id=""):
         """팔 작업 취소를 모은다."""
         self.cancels.append(arm_id)
 
@@ -199,15 +199,18 @@ def test_estop_all_stops_robots_and_cancels_cook_arm():
     # 대기 자세일 때만(T-109). 볶음밥이 두 팔을 다 잡아 튀김은 그 뒤
     for arm, base in COOK_ARM_BASE_DEG.items():
         core.on_arm_joints(arm, list(base))
+    core.tick(4.0)
+    assert len(io.jobs) == 1      # 멈춘 볶음밥을 정리하기 전에는 튀김도 보내지 않음
     ok, msg = core.command('RETRY_TASK', tid)
     assert ok, msg
     core.tick(5.0)
-    sent = [j for j in io.jobs[1:]]
-    assert sent == [('cook_cell', tid, 'COOK_FRIED_RICE')]  # 처음부터 다시
+    # [수정 2026-12-23] 볶음밥을 처음부터 다시 보내고, 튀김도 한 번 보냄(순서는 마스터 큐)
+    assert io.jobs[1:] == [('cook_cell', tid, 'COOK_FRIED_RICE'),
+                           ('cook_cell', t2, 'COOK_FRIED_CHICKEN')]
     core.on_arm_result('cook_cell', tid, True)
     core.tick(5.1)
     core.tick(5.2)
-    assert any(task == t2 for _, task, _ in io.jobs[1:])
+    assert len(io.jobs) == 3
 
 
 def test_estop_all_and_resume_all_with_driving_robots():

@@ -136,6 +136,10 @@ PLAY_FIRST_READ_DELAY_ARMS = ('cook_arm_a',)
 # aa85 튀김 C0005(10:35) plate_obs: J1 만 4.48° 모자란 채 30 s 서서 ARM_TIMEOUT(조회 정상,
 # 접촉 없음, 온도 32°C). 멈춤 STALL_SEC 지나면 같은 끝 자세를 1번 보냄(목표 너머로 밀지 않음)
 STALL_RESEND_ARMS = ('cook_arm_a',)
+# [수정 2026-12-23] 멈춤 확인(12-22 aa85 Pi 에만 들어 있던 기능을 옮김): 정지 명령의 응답이
+# 확인되지 않으면 준비 확인과 관절 정지 확인이 될 때까지 다음 동작을 막을 팔.
+# 다른 팔은 실물에서 켜 본 적이 없어 aa85 만 켬
+STOP_CONFIRM_ARMS = frozenset({'cook_arm_a'})
 STALL_SEC = 1.0
 NO_START_DEG = joint_motion.NO_START_DEG   # [수정 2026-12-21] aa1f 이송과 같은 값(core.joint_motion)
 # [수정 2026-12-14] 이 프로세스가 마지막으로 보낸 서보 명령(CookArmDriver.servo_cmd)
@@ -147,6 +151,7 @@ JS_CACHE_SEC = 0.3
 # [수정 2026-12-14 2차] 이동 중 오류 코드는 이 간격(초)마다 읽음. 관절값·오류
 # 코드를 연달아 READ_FAIL_MAX 번 못 읽으면 STATE_UNCONFIRMED 로 멈춤(한 번의
 # 무응답은 SDK 재시도 지연일 수 있어 바로 실패로 보지 않음, 정상으로도 보지 않음)
+PLAY_RESUME_CHECK_SEC = 1.0   # 재생이 이보다 오래 막혔으면 자세를 확인한 뒤 이어 감(초)
 ERROR_POLL_SEC = 0.5
 READ_FAIL_MAX = 2
 # 한 표본의 최초 조회와 재조회 전체에 적용한다. SDK 동기 호출은 반환 직후 검사.
@@ -355,6 +360,36 @@ class _ServingStep:
 
     def abort(self) -> None:
         pass
+
+
+# [수정 2026-12-23] 작업 지시 99: 서빙 묶기의 쟁반 칸 고르기(신규)
+def serving_steps(jobs: dict, job: str, params: dict) -> list | None:
+    """서빙 작업 하나의 이름 동작 목록을 쟁반 칸에 맞춰 고른다.
+
+    관제가 params_json 에 tray_slot(1부터)을 실으면, 2 이상은 serving.jobs 의
+    '작업/slotN' 목록을 쓴다. 그 칸의 동작이 없으면 첫 칸 동작으로 대신하지
+    않는다(접시 위에 접시를 놓게 됨). 움직이지 않는 작업(UNLOAD 등 빈
+    목록)은 칸과 관계없이 그대로 성공.
+
+    Args:
+        jobs: serving.jobs(작업 이름 → 이름 동작 목록).
+        job: 받은 서빙 작업 이름(jobs 에 있음).
+        params: params_json 을 읽은 dict.
+
+    Returns:
+        실행할 이름 동작 목록. 그 칸의 동작이 없거나 tray_slot 이 1 이상
+        정수가 아니면 None(NO_POSE 로 거절).
+    """
+    raw = params.get('tray_slot', 1)
+    base = jobs[job]
+    if type(raw) is not int or raw < 1:
+        return None
+    if raw == 1:
+        return list(base)
+    key = f'{job}/slot{raw}'
+    if key in jobs:
+        return list(jobs[key])
+    return [] if not base else None
 
 
 def _serving_config(arm_id: str, spec) -> dict | None:
@@ -687,6 +722,43 @@ class TeamArrival:
         return None
 
 
+# [추가 2026-12-23] 속도를 맞춘 재생(follow). 20 Hz 로 짧은 거리를 늘 속도 50(약 75도/초)으로 보내면 조금 가고
+# 서기를 되풀이함. aa1f 이송(aa1f_transfer.play, 12-19 실물)과 같은 방식: 명령 속도를 그때의 관절 속도에 맞춤
+FOLLOW_SDK_PER_DPS = 20.0 / 30.0   # SDK 속도 / (도/초). aa1f 실물 재생의 비율
+FOLLOW_MARGIN = 1.15               # 뒤처지지 않게 조금 빠르게
+FOLLOW_SPEED = (10, 50)            # 너무 느리면 목표 앞에서 섬(12-23 aa1f 속도 4 에서 4.1도 앞)
+FOLLOW_MIN_STEP_DEG = 1.5          # 서보 무시 폭 0.75도(aa1f 실측)의 2배
+FOLLOW_LEAD = (0.3, 0.6)           # 앞서 보내는 시간(초)의 범위
+FOLLOW_HOLD_SEC = 0.15             # 읽기에 막혀 이보다 늦으면 건너뛰지 않고 이어 감
+
+
+def follow_lead(angles, dur, lead) -> float:
+    """느린 관절도 무시 폭보다 앞선 목표를 받도록 앞서 보낼 시간(초)을 정한다.
+
+    Args:
+        angles: 궤적의 관절값 목록.
+        dur: 궤적 시간(초).
+        lead: 기본으로 앞서 보내는 시간(초).
+
+    Returns:
+        FOLLOW_LEAD 범위이며 궤적의 1/3 을 넘지 않는 시간.
+    """
+    move = [abs(a - b) for a, b in zip(angles[0], angles[-1], strict=True)]
+    move = [d for d in move if d >= FOLLOW_MIN_STEP_DEG]
+    want = FOLLOW_MIN_STEP_DEG * dur / min(move) if move else FOLLOW_LEAD[0]
+    return max(lead, min(max(want, FOLLOW_LEAD[0]), FOLLOW_LEAD[1], dur / 3))
+
+
+def follow_speed(seg, t) -> int:
+    """궤적 시각 t 근처에서 가장 빠른 관절의 속도에 맞춘 SDK 속도."""
+    a, b = max(0.0, min(t, seg.duration) - 0.1), min(seg.duration, t)
+    if b <= a:
+        return FOLLOW_SPEED[0]
+    p, q = (team_motion.angle_at(seg.times, seg.angles, x) for x in (a, b))
+    dps = max(abs(x - y) for x, y in zip(p, q, strict=True)) / (b - a)
+    return int(min(max(round(dps * FOLLOW_SDK_PER_DPS * FOLLOW_MARGIN), FOLLOW_SPEED[0]), FOLLOW_SPEED[1]))
+
+
 class JobRunner:
     """작업 하나를 자세 목록대로 실행한다(ROS 없이 시험 가능)."""
 
@@ -699,11 +771,17 @@ class JobRunner:
             lock: 백엔드 호출을 묶는 잠금(관절값 읽기와 섞이지 않게).
         """
         self.b = backend
+        # [수정 2026-12-23] 멈춤 확인(STOP_CONFIRM_ARMS). stop_pending 은 정지 응답 미확인 상태
+        self.stop_confirm = False
+        self.stop_pending = False
         self.cfg = cfg
         # [수정 2026-12-21] 궤적 재생(_play) 끝 도착 조회 전 지연(초). 0 이면 예전과 같음.
         # aa85 C0001(09:18) PICK_PLATE slot1_up12 의 도착 첫 조회 0.5217 s > 0.5 s ARM_OFFLINE
         # (팔은 도착해 있었음) → 구동부가 aa85 에만 joint_motion.FIRST_READ_DELAY_SEC 를 줌
         self.play_first_read_delay = 0.0
+        # [수정 2026-12-22] 궤적 재생이 이 시간(초)보다 늦어지면 그만큼 궤적 시계를
+        # 멈춤(_play). 0 이면 쓰지 않음(예전 동작). aab4 웍질·붓기·복귀만 켬
+        self.play_hold = 0.0
         # [수정 2026-12-21] _settle 첫 조회 지연 기본값(초). 0 이면 동작별 목록(FIRST_READ_DELAY_JOBS)만.
         # aa85 TOOL_STEP 후퇴(10:20·10:26·10:29) 첫 조회 0.538 s 로 ARM_OFFLINE → aa85 는 모든 이동에 줌
         self.settle_first_read_delay = 0.0
@@ -1214,20 +1292,17 @@ class JobRunner:
         # 위치 확인으로 넘어가 실물 열기(수신 20바이트)는 늘 실패했음.
         # - 열기(100): 응답과 관계없이 위치 재확인(_confirm_gripper). 쓰기
         #   실패만 바로 실패. 물체를 놓았는지는 판정하지 않음.
-        # - 닫기·중간 위치: 빈 닫힘과 파지를 구분할 근거(교시 의도·파지 기준)가
-        #   없어 실물 백엔드에서는 늘 미확인으로 멈춤. 정지 뒤 위치를 한 번 읽어
-        #   기록만 남김. 대역(FakeBackend)은 SDK·파지를 모사하지 않아 예전대로.
+        # - 닫기·중간 위치: [수정 2026-12-22] 닫힘 확인을 없앰(사용자 결정). 전에는 실물에서 늘
+        #   미확인으로 팔을 정지시켰고, 그 정지의 응답도 확인되지 않아 다음 동작이 모두 막혔음
+        #   (aa85 18:45·18:50 STOP_UNCONFIRMED). 이제 쓰기 실패·서보 오류·취소만 실패이고,
+        #   seconds 뒤 읽은 위치는 기록만 함(close_reading). 잡았는지는 부르는 쪽이 판단.
         # 어느 경우에도 같은 설정 명령을 다시 보내지 않는다.
         real = tol is not None and type(self.b) is not FakeBackend
         rx = row.get('serial', {}).get('rx', 'silent')
         confirm = tol is not None and value == GRIPPER_MAX and (row['sent'] is None or real)
-        close_unknown = False
+        closing = tol is not None and value != GRIPPER_MAX and (row['sent'] is None or real)
         if not fault and row['sent'] is None and rx in ('write_failed', 'not_written'):
             fault = row['set_error']
-        elif not fault and tol is not None and value != GRIPPER_MAX and (
-                row['sent'] is None or real):
-            close_unknown = True
-            fault = f'GRIPPER_UNCONFIRMED close target={value}'
         if not fault and confirm:
             # 설정 명령은 다시 보내지 않는다. 관절 토픽에는 새 실측값만 제공한다.
             _, fault = self.motion_angles(row, 'after_gripper', canceled)
@@ -1244,12 +1319,11 @@ class JobRunner:
                 row['release'] = 'not_verified'
         if fault:
             self._halt()
-            if close_unknown:
-                # 정지를 늦추지 않도록 정지 뒤에 읽는다(판정에는 쓰지 않음).
-                sample = row['after_stop'] = joint_motion.gripper_state(self, canceled)
-                row['close_reading'] = ('unknown' if not sample['valid'] else 'reached'
-                                        if sample['value'] - value <= tol else 'short')
             return fault
+        if closing:
+            sample = row['after_close'] = joint_motion.gripper_state(self, canceled)
+            row['close_reading'] = ('unknown' if not sample['valid'] else 'reached'
+                                    if sample['value'] - value <= tol else 'short')
         return 'OK'
 
     def _confirm_gripper(self, target, tol, row, canceled):
@@ -1450,10 +1524,43 @@ class JobRunner:
                     return 'ARM_TIMEOUT'
             time.sleep(0.05)
 
+    # [수정 2026-12-23] aa85 Pi 의 멈춤 확인에서 옮김
+    def verify_stationary(self, canceled) -> str:
+        """팔이 실제로 멈춰 있는지 읽기만으로 확인한다. 정지 명령의 응답으로 보지 않는다.
+
+        Args:
+            canceled: 멈춤 요청 여부를 돌려주는 함수.
+
+        Returns:
+            멈춰 있으면 '', 아니면 'ARM_MOVING', 'STATE_UNCONFIRMED', 'CANCELED'.
+        """
+        first = None
+        for index in range(STILL_N + 1):
+            if canceled():
+                return 'CANCELED'
+            with self.lock:
+                moving = self.b.is_moving()
+                if type(moving) is not int or moving != 0:
+                    return 'ARM_MOVING' if moving == 1 else 'STATE_UNCONFIRMED'
+                q = self.b.get_angles()
+            if not isinstance(q, list) or len(q) != 6 or not all(
+                    type(v) in (float, int) and math.isfinite(v) for v in q):
+                return 'STATE_UNCONFIRMED'
+            if first is None:
+                first = list(q)
+            if max(abs(a - b) for a, b in zip(first, q, strict=True)) >= STILL_DEG:
+                return 'ARM_MOVING'
+            if index < STILL_N:
+                time.sleep(STILL_MIN_SEC / STILL_N)
+        return 'CANCELED' if canceled() else ''
+
     def _halt(self) -> None:
         """팔을 그 자리에 세운다."""
         started = time.monotonic()
         stop = {}
+        # [수정 2026-12-23] 멈춤 확인: 단계 기록이 아직 비어 있어도 정지 결과를 남김
+        if self.stop_confirm and self.trace is not None and not self.trace:
+            self.trace.append({'stage': 'halt'})
         if self.trace:
             self.trace[-1].setdefault('stops', []).append(stop)
         with self.lock:
@@ -1461,7 +1568,14 @@ class JobRunner:
                 stop['lock_wait_sec'] = round(time.monotonic() - started, 4)
                 with sdk_call(self.b, stop):
                     stop['sdk'] = self.b.stop()
+                # [수정 2026-12-23] 멈춤 확인: 응답이 맞지 않으면 다음 동작을 막음
+                if self.stop_confirm and isinstance(self.b, MyCobotBackend):
+                    reply = stop.get('serial', {}).get('rx')
+                    if stop['sdk'] in (-1, None) or reply != 'matched':
+                        stop['ack'] = 'UNCONFIRMED'
+                        self.stop_pending = True
             except Exception as exc:
+                self.stop_pending = self.stop_pending or self.stop_confirm
                 stop['exception'] = type(exc).__name__
                 raise
             finally:
@@ -1489,6 +1603,33 @@ class JobRunner:
             return True
 
     # [수정 2026-12-04] 신규: 팀 동작 구간 재생(팀 재생기 lead 방식)
+    def _resume_check(self, target) -> str:
+        """오래 막힌 뒤 궤적을 이어 가도 되는지 자세와 재생 모드로 확인한다.
+
+        Args:
+            target: 막히기 직전에 보낸 자세(도).
+
+        Returns:
+            '' 이면 이어 가도 됨, 아니면 실패 사유.
+        """
+        with self.lock:
+            q = self.b.get_angles()
+            mode = self.b.get_fresh_mode()
+        if q is None:
+            return 'ARM_OFFLINE'
+        try:
+            joint_motion.check_angles(q)
+        except ValueError as exc:
+            return str(exc)
+        off = max(abs(a - b) for a, b in zip(q, target, strict=True))
+        self.record_stage('play_resume', off_deg=round(off, 2), fresh_mode=mode)
+        if type(mode) is not int or mode != 1:
+            return f'STATE_UNCONFIRMED fresh_mode={mode!r}'
+        # 세운 채 버티는 처짐(1~2도)은 지나가게 도착 허용값의 두 배
+        if off >= 2 * self.cfg['tolerance_deg']:
+            return f'RESUME_MISMATCH {off:.2f}deg'
+        return ''
+
     def _play(self, seg, canceled, fb) -> str:
         """궤적 구간을 재생한다.
 
@@ -1510,6 +1651,12 @@ class JobRunner:
         speed = int(hint.get('speed', team_motion.DEFAULT_HINT['speed']))
         lead = float(hint.get('lead', team_motion.DEFAULT_HINT['lead']))
         period = 1.0 / float(hint.get('hz', team_motion.DEFAULT_HINT['hz']))
+        # [수정 2026-12-23] follow: 명령 속도를 그때의 관절 속도에 맞춤(aa85 공중 이동). 없으면 예전과 같음
+        follow = hint.get('follow')
+        if follow:
+            lead = follow_lead(seg.angles, seg.duration, lead)
+        hold = self.play_hold or (FOLLOW_HOLD_SEC if follow else 0.0)
+        sent = None
         grip = self.cfg['gripper']
         if grip and seg.grip0 is not None:
             if not self._cmd(canceled, self.b.set_gripper_value, seg.grip0, self.cfg['speed']):
@@ -1544,6 +1691,8 @@ class JobRunner:
         try:
             t0 = next_check = time.monotonic()
             nxt, last_fb = t0, -1.0
+            late_max, late_n = 0.0, 0   # [추가 2026-12-23] 전송이 늦은 최대 시간(초)과 횟수를 기록
+            target = start      # 마지막에 보낸 자세
             while True:
                 if canceled():
                     self._halt()
@@ -1554,12 +1703,34 @@ class JobRunner:
                         self._halt()
                         return fault
                     next_check = time.monotonic() + ERROR_POLL_SEC
+                # [수정 2026-12-22] 읽기·잠금에 막혀 늦은 만큼 궤적을 멈췄다 이어 감.
+                # 전에는 늦은 시간만큼 앞선 자세로 건너뛰었음(웍질 0.5 s 에 최대 12도)
+                late = time.monotonic() - nxt
+                late_max, late_n = max(late_max, late), late_n + (late > FOLLOW_HOLD_SEC)
+                if hold and late > hold:
+                    if late > PLAY_RESUME_CHECK_SEC:
+                        fault = self._resume_check(target)
+                        if fault:
+                            self._halt()
+                            return fault
+                        late = time.monotonic() - nxt
+                    t0 += late
+                    nxt += late
                 t = time.monotonic() - t0
                 target = team_motion.angle_at(seg.times, seg.angles,
                                               t + lead)
+                # [수정 2026-12-23] follow: 무시 폭보다 작은 명령은 모았다 보냄(마지막 자세는 꼭 보냄)
+                last = t + lead >= dur
+                if follow and sent is not None and (sent == target or not last and max(
+                        abs(a - b) for a, b in zip(target, sent, strict=True)) < FOLLOW_MIN_STEP_DEG):
+                    send = False
+                else:
+                    send, sent = True, target
+                if follow:
+                    speed = follow_speed(seg, t + lead)
                 # [수정 2026-12-14] 작업 지시 54(T-122)
-                if not self._cmd(canceled, self.b.stream_angles,
-                                 [round(v, 2) for v in target], speed):
+                if send and not self._cmd(canceled, self.b.stream_angles,
+                                          [round(v, 2) for v in target], speed):
                     self._halt()
                     return 'CANCELED'
                 while pend and pend[0][0] <= t:
@@ -1584,6 +1755,8 @@ class JobRunner:
                                       gv, self.cfg['speed']):
                 self._halt()
                 return 'CANCELED'
+        if late_n:
+            self.record_stage('play_late', max_sec=round(late_max, 3), count=late_n)
         # [수정 2026-12-21] aa85 만 도착 첫 조회 지연(play_first_read_delay)
         reason = self._wait(seg.angles[-1], canceled,
                             first_read_delay=self.play_first_read_delay)
@@ -1647,10 +1820,13 @@ class CookArmDriver(Node):
         self.runner.resend_no_start = self.arm_id in RESEND_NO_START_ARMS  # [수정 2026-12-19]
         # [수정 2026-12-21] aa85 궤적 재생(카메라 접시 잡기 등 Live 이동) 도착 첫 조회 지연
         if self.arm_id in PLAY_FIRST_READ_DELAY_ARMS:
+            # [수정 2026-12-23] 읽기에 막히면 앞 자세로 건너뛰지 않고 이어 감(aa85 모든 재생)
+            self.runner.play_hold = FOLLOW_HOLD_SEC
             self.runner.play_first_read_delay = joint_motion.FIRST_READ_DELAY_SEC
             # [수정 2026-12-21] 모든 _settle 이동(JOBS·TOOL_STEP·RECOVER)에도 같은 첫 조회 지연
             self.runner.settle_first_read_delay = joint_motion.FIRST_READ_DELAY_SEC
         self.runner.stall_resend = self.arm_id in STALL_RESEND_ARMS
+        self.runner.stop_confirm = self.arm_id in STOP_CONFIRM_ARMS  # [수정 2026-12-23]
         if self.arm_id == joint_motion.TRANSFER_ARM:
             self.runner.resend_no_start = self.cfg['resend_no_start']
             self.runner.stall_resend = self.cfg['stall_resend']
@@ -1806,11 +1982,22 @@ class CookArmDriver(Node):
             결과(성공 여부, 사유: 마지막 동작의 사유, 실패면 '동작: 사유').
         """
         g = gh.request
-        steps = self.serving['jobs'][g.job]
         # 수락한 본인만 잠금을 가져감(만료된 수락은 실행하지 않음, _job 과 같음)
         if not self._take_lock(g):
             gh.abort()
             return ArmJob.Result(success=False, reason='REJECTED')
+        # [수정 2026-12-23] 작업 지시 99: 쟁반 칸(tray_slot)에 맞는 동작.
+        # 그 칸의 동작이 설정에 없으면 움직이지 않고 NO_POSE
+        steps = serving_steps(self.serving['jobs'], g.job,
+                              job_params.load_or_empty(g.params_json))
+        if steps is None:
+            self.busy.release()
+            gh.abort()
+            self.get_logger().warning(
+                f'서빙 {g.job} ({g.task_id}): NO_POSE (쟁반 칸 '
+                f'{job_params.load_or_empty(g.params_json).get("tray_slot")}'
+                ' 동작이 설정 serving.jobs 에 없음)')
+            return ArmJob.Result(success=False, reason='NO_POSE')
         if not steps:
             # 움직이지 않는 작업(UNLOAD): 바로 성공
             self.busy.release()
@@ -2222,6 +2409,9 @@ class CookArmDriver(Node):
                 lost = self.fms.wait_first(stop)
                 if lost:
                     reason = lost
+                elif (self.runner.stop_pending and g.job != joint_motion.READY_JOB
+                      and direct != 'read_state'):   # [수정 2026-12-23] 멈춤 확인
+                    reason = 'ARM_OFFLINE STOP_UNCONFIRMED'
                 elif direct in joint_motion.DIRECT_JOBS:
                     reason = self._direct(direct, stop, fb)
                 elif self.servo_cmd == SERVO_RELEASE_SENT:
@@ -2229,6 +2419,14 @@ class CookArmDriver(Node):
                               ' 를 먼저 보내세요')
                 elif g.job == joint_motion.READY_JOB:
                     reason = self._ready(stop)
+                    # [수정 2026-12-23] 멈춤 확인: 관절이 가만히 있는 것을 읽어야 막음을 풂
+                    if self.runner.stop_pending and reason == joint_motion.READY_OK:
+                        failure = self.runner.verify_stationary(stop)
+                        if failure:
+                            reason = failure
+                        else:
+                            self.runner.stop_pending = False
+                            self.runner.record_stage('stationary_verified', stop_ack='UNCONFIRMED')
                 elif self.error == 'ARM_OFFLINE':
                     reason = 'ARM_OFFLINE'
                 elif (self._chicken_sim is not None
@@ -2267,7 +2465,12 @@ class CookArmDriver(Node):
                 # 관제 사유를 보존한다. 취소 요청이 없는 종료는 abort로 알린다.
                 reason = why[0] if why else SHUTDOWN_REASON
             # busy 해제 전에 상태를 확정한다. 일반 조회·취소가 통신 실패를 지우지 않는다.
-            if reason.split(' ', 1)[0] == 'ARM_OFFLINE':
+            if self.runner.stop_pending:   # [수정 2026-12-23] 멈춤 확인
+                self.error = 'ARM_OFFLINE'
+                self.get_logger().error('STOP_UNCONFIRMED: motion blocked pending READY and stationary readback')
+                if reason.startswith('OK'):
+                    reason = 'ARM_OFFLINE STOP_UNCONFIRMED'
+            elif reason.split(' ', 1)[0] == 'ARM_OFFLINE':
                 self.error = 'ARM_OFFLINE'
             elif self.error == 'ARM_OFFLINE':
                 if g.job == joint_motion.READY_JOB and reason == joint_motion.READY_OK:
@@ -2350,7 +2553,12 @@ class CookArmDriver(Node):
         if not self.lock.acquire(timeout=wait):
             return False
         try:
-            self.backend.stop()
+            result = self.backend.stop()
+            # [수정 2026-12-23] 멈춤 확인: 종료 때 정지 응답이 없으면 알림
+            if (self.runner.stop_confirm and isinstance(self.backend, MyCobotBackend)
+                    and result in (-1, None)):
+                self.get_logger().error('STOP_UNCONFIRMED during shutdown')
+                return False
         finally:
             self.lock.release()
         return True

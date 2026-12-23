@@ -64,6 +64,12 @@ arms:
       robot: pinky1
       jobs:
         LOAD: [MOTION_TRAY_OBS, MOTION_TRANSFER_PLATE, MOTION_REST]
+        # [수정 2026-12-23] 작업 지시 99: 서빙 묶기의 두 번째 쟁반 칸 자리.
+        # 관제(tray_capacity 2)가 LOAD 에 tray_slot 2 를 실으면 'LOAD/slot2' 를
+        # 씀(메뉴별 키 PLATE/SEASONED 와 같은 방식). 자세는 실기기에서 잡은 뒤
+        # 넣음. 없으면 움직이지 않고 NO_POSE 로 거절(첫 칸 동작으로 대신하면
+        # 접시 위에 접시를 놓게 됨). 예:
+        # LOAD/slot2: [MOTION_TRAY_OBS, MOTION_TRANSFER_PLATE2, MOTION_REST]
         UNLOAD: []
         REST: [MOTION_REST]
         HOME: [MOTION_REST]

@@ -183,7 +183,6 @@ class Suite:
             with patch.dict(self.master._arms, {A: client}):
                 self.call(A, 'MOTION_HOME', via=True, expect='ARM_OFFLINE',
                           case='rclpy_server_destroy', hook=drop, limit=7)
-                assert A in self.master._unconfirmed
         finally:
             client.destroy()
             executor.shutdown(timeout_sec=1.)
@@ -438,9 +437,7 @@ class Suite:
                       'cancel', child.cancel_goal_async.call_count)
                 assert not result.done() and client.server_is_ready.called
                 child.cancel_goal_async.assert_called_once_with()
-                assert lost in self.master._unconfirmed
-                repeat = ArmJob.Goal(arm_id=lost, job='MOTION_HOME')
-                assert not get(self.clients[CELL].send_goal_async(repeat)).accepted
+                assert lost not in self.master._busy     # [수정 2026-12-22] 종료 미확인 잠금 삭제: 새 작업을 받음
 
     def legacy(self):
         _, _, moves = self.call(A, 'PLACE_HANDOFF', via=True)

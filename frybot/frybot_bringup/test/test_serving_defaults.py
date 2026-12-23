@@ -32,10 +32,11 @@ def _task_manager_params(**given: str) -> dict:
 
 
 @pytest.mark.parametrize('given, robots, online', [
-    ({}, '', True),                     # 기본: 모든 로봇, 늘 온라인
+    # [수정 2026-12-23] 기본이 '' -> pinky2(쟁반이 pinky2 에 있음)
+    ({}, 'pinky2', True),               # 기본: pinky2, 늘 온라인
     ({'serving_robots': 'all'}, '', True),
     ({'serving_robots': 'pinky1'}, 'pinky1', True),
-    ({'serving_arm_always_online': 'false'}, '', False)])
+    ({'serving_arm_always_online': 'false'}, 'pinky2', False)])
 def test_serving_arguments(given, robots, online):
     """비우면 등록부 mount 와 상관없이 모든 로봇."""
     params = _task_manager_params(**given)

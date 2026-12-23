@@ -42,6 +42,10 @@
     --csv 원본(씨앗당 한 줄), --csv-mean 조합별 평균(예전 --csv 형식)
     --jobs N 병렬 실행
     --plan-overhead 2.27         [수정 2026-11-18] W6: 관제의 계획 구간 지연(초)
+    --tray-capacity 2            [수정 2026-12-23] 작업 지시 99: 서빙 묶기(같은
+                                 주문 접시를 한 로봇이 최대 N개, 기본 1 = 끔)
+                                 [수정 2026-12-23] 작업 지시 99 보충 2:
+                                 --bundle-wait 삭제(다 실어야 출발)
 """
 
 import argparse
@@ -339,6 +343,14 @@ def _plan_args(
     # 팔은 이 시간 뒤 성공). --cook-time 이 환경 변수로 넘김(병렬 작업도 받음)
     core_args['cell_cook_sec'] = COOK_TIME_SEC[
         os.environ.get(COOK_TIME_ENV, 'real')]
+    # [수정 2026-12-23] 작업 지시 99: 서빙 묶기(--tray-capacity).
+    # 1(기본)이면 넘기지 않아 예전과 같음
+    tray = int(os.environ.get(TRAY_ENV, '1'))
+    if tray > 1:
+        core_args['tray_capacity'] = tray
+        # [수정 2026-12-23] 작업 지시 99 보충 2:
+        # bundle_wait_sec 삭제(사용자 결정
+        # "무조건 음식을 다 실어야 출발", 보충 1 기본 300초)
     return core_args
 
 
@@ -346,6 +358,9 @@ def _plan_args(
 # 셀 작업 시간(초). real = 관제 계획 시간(도구 동작 약 100초), fast = 약 15초
 COOK_TIME_SEC = {'real': 100.0, 'fast': 15.0}
 COOK_TIME_ENV = 'FRYBOT_BENCH_COOK_TIME'
+# [수정 2026-12-23] 작업 지시 99: 서빙 묶기 값(병렬 작업도 받게 환경 변수로)
+TRAY_ENV = 'FRYBOT_BENCH_TRAY_CAPACITY'
+# [수정 2026-12-23] 작업 지시 99 보충 2: BUNDLE_WAIT_ENV 삭제(대기 제한 없음)
 
 
 def _mock_metrics(w: MockFleet) -> dict:
@@ -366,6 +381,13 @@ def _mock_metrics(w: MockFleet) -> dict:
         intended20_arm=w.intended20_kind['arm'],
         unplanned20=w.unplanned20,
         plan_fail_run=w.plan_fail_run,
+        # [수정 2026-12-23] 작업 지시 99: 서빙 묶기 횟수와 조리대에서 남은
+        # 접시를 기다린 시간(최대·합계, 초. 정지 판정에서 뺌)
+        bundled=w.bundled,
+        bundle_wait_max=round(w.bundle_wait_max, 1),
+        bundle_wait_sum=round(w.bundle_wait_sum, 1),
+        # [수정 2026-12-23] 작업 지시 99 보충 2: 600초 넘은 묶기 대기 수
+        bundle_wait_long=w.bundle_wait_long,
         # [수정 2026-11-18] W4: 20초 넘는 계획 실패 묶음 수와 위치
         # (로봇@목적지:첫 시각-마지막 시각, 세미콜론으로 구분)
         plan_fail_long=len(w.fail_long_all()),
@@ -746,6 +768,10 @@ EXTRA_COLS = [
     'plan_fail_long',
     'close_time',
     'suspended',  # [수정 2026-11-18] W8-3
+    'bundled',  # [수정 2026-12-23] 작업 지시 99
+    'bundle_wait_max',
+    'bundle_wait_sum',
+    'bundle_wait_long',
     'plan_fail_long_at',
 ]
 
@@ -952,8 +978,18 @@ def main():
         default='real',
         help='fried-rice cell job time: real (100 s, default) or fast (15 s)',
     )
+    # [수정 2026-12-23] 작업 지시 99: 서빙 묶기
+    ap.add_argument(
+        '--tray-capacity',
+        type=int,
+        default=1,
+        help='dishes one robot carries at once (1 = no bundling, default)',
+    )
+    # [수정 2026-12-23] 작업 지시 99 보충 2: --bundle-wait 삭제(사용자 결정
+    # "무조건 다 실어야 출발")
     a = ap.parse_args()
     os.environ[COOK_TIME_ENV] = a.cook_time
+    os.environ[TRAY_ENV] = str(a.tray_capacity)  # 작업 지시 99
     # 이동 명령 대본은 실측 지도가 필요함. 지도는 환경 변수로 고름
     if a.scenario == MOVES:
         if not a.map_id:

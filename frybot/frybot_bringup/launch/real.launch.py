@@ -52,8 +52,9 @@ Ctrl-C stops both sides.
       Displays 창 없이 띄움(화면 녹화용). RViz 메뉴 Panels > Add New
       Panel > Displays 로 다시 열 수 있음
   serving_robots:=pinky1  [수정 2026-11-20] T-47: SERVE·COLLECT 를 맡길
-      로봇(쉼표). 비우거나(기본) all 이면 모든 로봇. 준 로봇이 런치에
+      로봇(쉼표). 비우거나 all 이면 모든 로봇. 준 로봇이 런치에
       하나도 없으면 SERVE 를 거절
+      [수정 2026-12-23] 기본 '' -> pinky2(쟁반이 pinky2 에 있음)
       [수정 2026-12-21] 작업 지시 95(T-154): 비웠을 때 등록부 mount 의
       로봇만 받던 것을 모든 로봇으로. mount 는 실물 팔이 올라간 로봇만 뜻함
       [수정 2026-12-01] 팔 작업을 받는 쪽은 로봇마다 robot.launch.py 가
@@ -152,6 +153,7 @@ from launch_ros.actions import Node
 # [수정 2026-12-01] 작업 지시 20: cooking_arm_hosts 추가
 # [수정 2026-12-22] cooking_arm_bringup 추가
 from frybot_bringup.remote import (cooking_arm_bringup, cooking_arm_hosts,
+                                   serving_arm_bringup,  # [수정 2026-12-22]
                                    fleet_rviz_config,
                                    pick_robots, registered,
                                    registry_notice, remote_bringup,
@@ -237,6 +239,11 @@ def setup(context):
                               g('greet_turn_tol_deg')),
                           # [수정 2026-12-17] 작업 지시 72: 먼저 보내기
                           'serve_lead_sec': float(g('serve_lead_sec')),
+                          # [수정 2026-12-23] 작업 지시 99: 서빙 묶기
+                          'tray_capacity': int(g('tray_capacity')),
+                          # [수정 2026-12-23] 작업 지시 99 보충 2:
+                          # bundle_wait_sec 삭제(사용자 결정
+                          # "무조건 음식을 다 실어야 출발", 보충 1 기본 300초)
                           # [수정 2026-12-17] 작업 지시 76: 사람 감속·정지
                           'front_alarm_sec': (
                               10.0 if g('person_stop') == 'true' else 0.0),
@@ -323,6 +330,10 @@ def setup(context):
             nodes += cooking_arm_bringup(g('robots_file'))
         else:
             nodes.append(LogInfo(msg='조리 팔 구동부는 팔 Pi 에서 기동하세요'))
+    # [수정 2026-12-22] 쓰는 로봇에 올린 접시 이송 팔(aa1f)의 구동부도 켬(사용자 요청).
+    # 접시 싣기 명령은 AMR 이 도착한 뒤 관제 -> AMR -> 팔 로 감
+    if g('arm_drivers') == 'true' and g('remote') != 'false':
+        nodes += serving_arm_bringup(robots, g('robots_file'))
     # [수정 2026-11-18] T-30: remote 인데 등록부가 없으면 안내 로그
     if g('remote') != 'false':
         nodes += registry_notice(g('robots_file'))
@@ -460,6 +471,13 @@ def generate_launch_description():
             # 로봇을 조리대 옆으로 보낼지. 0 = 완성된 뒤(기본). 켜면 SERVE 의
             # 생성·배정 시각이 완성 시각보다 앞서게 됨(팀 DB 협의 필요)
             ('serve_lead_sec', '0.0'),
+            # [수정 2026-12-23] 작업 지시 99: 같은 주문의 접시를 한 로봇이 몇
+            # 개까지 함께 싣는지(1 = 묶지 않음, 기본)
+            # [수정 2026-12-23] 작업 지시 99 보충 2:
+            # bundle_wait_sec 삭제(사용자 결정
+            # "무조건 음식을 다 실어야 출발", 보충 1 기본 300초)
+            # [수정 2026-12-23] 사용자 결정: 기본 1 -> 2(묶기 켬)
+            ('tray_capacity', '2'),
             # [수정 2026-12-17] 작업 지시 78(T-139): 사고 잠금을 저장할 파일.
             # 관제를 다시 켜도 "사고 종료" 전에는 풀리지 않음
             ('incident_file', '~/frybot_ws/runs/incidents.json'),
@@ -471,7 +489,10 @@ def generate_launch_description():
             # [수정 2026-11-20] T-47: SERVE·COLLECT 를 받을 로봇(쉼표).
             # [수정 2026-12-21] 작업 지시 95(T-154): 비우면 모든 로봇(예전
             # 등록부 mount). 서빙 팔 OFFLINE 보고를 온라인으로 봄(기본 켬)
-            ('serving_robots', ''), ('serving_arm_always_online', 'true'),
+            # [수정 2026-12-23] 사용자: 쟁반이 pinky2 에 있어 기본을
+            # '' (모든 로봇) -> 'pinky2' 로 바꿈. 쟁반을 옮기면 함께 바꿀 것
+            ('serving_robots', 'pinky2'),
+            ('serving_arm_always_online', 'true'),
             # [수정 2026-11-23] T-55: 천장 카메라 후보 판정 노드와 장치
             # [수정 2026-12-01] 작업 지시 24 F5: 천장 카메라 by-id 경로(예전
             # /dev/video0 은 이 PC 의 내장 웹캠)

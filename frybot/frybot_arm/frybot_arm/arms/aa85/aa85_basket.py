@@ -23,8 +23,8 @@
   3. 그리퍼를 닫은 뒤 moveJ 가 들어 올리기·털기 자세(aa85_motions.FROM_GRASP: 4·5·7·17)면, 그 자세가
      원래 잡기 자세(calib basket.lift_ref_q = FRY_4 의 원래 값)에서 움직인 양(위치 차이 + 회전)을 실제로 잡은
      자리에 더해서 감. 받침대·바구니가 옮겨져도 같은 들어 올리기·털기가 됨. 19 부터는 고정값.
-그리퍼: 구동부 grip_step 은 실물 닫기를 늘 GRIPPER_UNCONFIRMED 로 돌려줌(빈 닫힘과 파지를 구분할
-근거 없음). 바구니 잡기에서는 닫힌 값을 읽어 GRIP_HELD 범위면 잡은 것으로 보고 계속함
+그리퍼: [수정 2026-12-22] 구동부 grip_step 은 닫기를 확인·정지 없이 OK 로 돌려줌(사용자 결정, 전에는 늘
+GRIPPER_UNCONFIRMED). 바구니 잡기에서는 닫힌 값을 읽어 GRIP_HELD 범위면 잡은 것으로 보고 계속함
 (2026-12-18: 빈 닫힘 10, 손잡이 13·14). 범위 밖이면 BASKET_NOT_HELD 로 멈춤.
   [수정 2026-12-22] 지금은 이 판단을 뺌(GRIP_CHECK = False). 값은 기록만 함.
 기록: FRYBOT_AA85_STATE(기본 ~/.local/state/frybot/aa85)의 basket.jsonl, last/ 사진.
@@ -40,6 +40,9 @@
      안 되면 24 mm 위로 올라가 관측 자세로 가서 멈춤(PLATE_*). 성공한 잡기 관절값은 STATE/plate_known.json.
      [12-18] 사용자 순서(12-15): 관측에서 본 접시는 숫자 순서대로 다 쓰고(STATE/plate_queue.json, 그동안 관측 사진
      안 찍음), 다 쓰면 다시 관측. MOTION_PICK_PLATE 도 이것(aa85_motions.pick_plate).
+     [수정 2026-12-22] 관측(홈 번호)은 그대로 두고 12 mm 위·잡는 높이·닫은 뒤·든 뒤의 위치 재기를 접시 추종
+     (vision/plate_mbt, 정답지 calib plate.mbt.key)으로 바꿈. 관절이 멈춘 뒤 재고(_settle), 잡는 높이 허용은
+     plate.mbt 의 grasp_xy_mm·grasp_z_mm. 위의 4 mm·+0.6 mm·1.5 mm 규칙과 다시 잡기는 더 쓰지 않음.
 카메라: 사진을 못 받으면(송신기 재시작·USB 끊김) 받을 때까지 계속 다시 시도(사용자 12-18, 취소로만 멈춤).
 
 [추가 2026-12-21] 주걱 놓기(MOTION_PLACE_TURNER, aa85_motions.place_turner):
@@ -55,6 +58,7 @@ import numpy as np
 
 from frybot_arm.vision import aa85_vision
 from frybot_arm.vision import arm_vision
+from frybot_arm.vision.plate_mbt import PlateTracker
 from frybot_arm.core import joint_motion
 from frybot_arm.arms.aa85.aa85_live import Live, STATE, Stop
 from frybot_arm.arms.aa85.aa85_live import run as live_run
@@ -70,7 +74,11 @@ OBS_CMD_TOL = 2.0
 # 오류로 재시작(12:11:11~17)한 직후 첫 사진이 과노출 -> 테두리를 엉뚱하게 잡아 e=(288,399) mm·
 # s≈0 수준. 정상 사진과 평균하니 e=(144,200), s=0.491 로 멈춤(접시는 제자리, 둘째 사진 정상).
 # 실제 12 mm 위·잡기 높이의 배율은 0.89~1.0(10:49 C0005 등) -> 이 범위 밖 사진 한 장은 버리고 다시 찍음
-PLATE_SCALE_OK = (0.7, 1.3)
+# [수정 2026-12-22] 접시 추종(_settle·_plate_at)
+# [수정 2026-12-23] 0.1도·2.0초 → 0.2도·1.5초: 엔코더 한 칸이 0.088도라 서 있어도 2칸(0.18도)이 바뀌어
+# 처음부터 다시 기다렸음(접시 한 번에 33~45초). 걸린 시간은 basket.jsonl 의 settle 로 남김
+STILL_HOLD_S, STILL_MAX_S, STILL_POLL_S, STILL_DEG = 1.5, 14.0, 0.3, 0.2
+MBT_SPREAD_MM = 1.0
 SNAP_WARMUP = 2   # 카메라 송신기에 다시 붙은 뒤 버릴 사진 수(자동 노출 안정 전)
 MAX_SHIFT_MM = 40.0     # 바구니 이동량이 이보다 크면 멈춤(튀김기 칸 밖이거나 다른 것을 봄)
 POS_TOL_MM, ROT_TOL_DEG = 3.0, 4.0   # PC 실험: 옆 19 mm 에서 잡기 전 2.4 도, 21 2.1 도
@@ -261,6 +269,7 @@ class Basket(Live):
         super().__init__(runner, canceled, feedback, speed, name)
         self.cal = _cal()
         self.tool = np.array(self.cal['tool_offset_flange_mm'], float)
+        self.track = PlateTracker(self.cal)   # [추가 2026-12-22] 접시 추종
         self.shift = None
         self.held = None        # 태그를 보고 잡을 때 닫힌 값 범위(바구니 GRIP_HELD, 주걱 calib turner.held)
         self.lift = [list(map(float, q)) for q in lift]   # aa85_motions.FROM_GRASP
@@ -471,7 +480,7 @@ class Basket(Live):
         self._go([q_up], float(pc['approach_speed']), 'turner_above')   # 33 홈 바로 위(날 끝이 거치대 위)
         target_z = T[2, 3] + float(pc['release_mm'])
         try:
-            self._line(q_rel, float(pc['down_speed']), 'turner_down')     # 34 수직으로 내려감
+            self._line(q_rel, float(pc['down_speed']), 'turner_down', slow=True)     # 34 수직으로 내려감
         except Stop as e:
             why = str(e)
             # 걸려서 못 닿은 것(오류 코드 없는 ARM_TIMEOUT)만 위로 빼고, 나머지(취소·오류 코드·끊김)는 그대로 멈춤
@@ -486,7 +495,7 @@ class Basket(Live):
         self.gripper_open()                                               # 35 열어서 떨어뜨림
         (STATE / TURNER_GRASP).unlink(missing_ok=True)                    # 놓았으면 기준 지움(빠지기가 실패해도)
         self.turner_plan = None
-        self._line(q_up, float(pc['up_speed']), 'turner_up')              # 열린 그리퍼를 손잡이 축으로 빼기
+        self._line(q_up, float(pc['up_speed']), 'turner_up', slow=True)              # 열린 그리퍼를 손잡이 축으로 빼기
 
     def _back_up(self, q_up, why):
         """그리퍼를 열지 않고 홈 위로 직선 복귀한 뒤 TURNER_INSERT_BLOCKED. 복귀 중 취소는 CANCELED 그대로.
@@ -495,7 +504,7 @@ class Basket(Live):
             Stop: 항상.
         """
         try:
-            self._line(q_up, float(self.cal['turner']['place']['up_speed']), 'turner_back')
+            self._line(q_up, float(self.cal['turner']['place']['up_speed']), 'turner_back', slow=True)
         except Stop as e:
             if str(e).startswith('CANCELED'):
                 raise
@@ -503,7 +512,7 @@ class Basket(Live):
         raise Stop(f'TURNER_INSERT_BLOCKED {why}')
 
     # ---- 카메라 ----
-    def _snap(self, name=None):
+    def _snap(self, name=None, level=True):
         """손목 카메라 사진. 못 받으면 받을 때까지 계속 다시 시도(취소로만 멈춤)."""
         host, port = arm_vision.camera(ARM_ID, self.cal)
         k = 0
@@ -525,7 +534,8 @@ class Basket(Live):
                     self.fb(f'{self.n}:camera_retry', 0.0)
                 if self.r._pause(min(3.0, 0.5 + 0.5 * k), self.canceled):
                     raise Stop('CANCELED') from None
-        img = arm_vision.level(img, self.cal)   # [수정 2026-12-22] 다시 고정한 카메라 방향 보정
+        if level:                               # 접시 추종(_plate_at)은 보정 전 원본을 씀
+            img = arm_vision.level(img, self.cal)   # [수정 2026-12-22] 다시 고정한 카메라 방향 보정
         if name:
             arm_vision.imwrite(STATE / 'last' / f'{name}.png', img)
         return img
@@ -570,6 +580,12 @@ class Basket(Live):
             raise Stop(f'PLATE_IK {pe:.1f}mm {re:.1f}deg')
         return [round(float(v), 3) for v in q2]
 
+    def _aim(self, qg, d):
+        """[수정 2026-12-22] 팔이 실제로 있는 자리 + 사진 오차 d(mm) 의 옆 위치로 qg 를 옮김(높이·방향 그대로)."""
+        to = tcp(self._read(), self.tool)[:3, 3] + np.asarray(d, float) - tcp(qg, self.tool)[:3, 3]
+        self.log(step='plate_aim', move_mm=[round(float(v), 2) for v in to[:2]])
+        return self._shift(qg, [to[0], to[1], 0])
+
     def _turn(self, q, deg):
         """q 를 자기 TCP 의 공구 z 축으로 deg 만큼 돌린 관절값(TCP 위치 그대로)."""
         t = tcp(q, self.tool)
@@ -582,28 +598,53 @@ class Basket(Live):
             raise Stop(f'PLATE_IK {pe:.1f}mm {re:.1f}deg')
         return [round(float(v), 3) for v in q2]
 
-    def _meas(self, name, n=2, abs_top=False):
-        """잡기 높이 근처에서 n 장이 테두리를 찾을 때까지(최대 n+2 장) -> (e mm, s, angle) 평균 또는 None."""
-        vs = []
-        for i in range(n + 2):
-            v = aa85_vision.plate_look(self._snap(f'plate_{name}_{i}'), self.cal, abs_top)
-            # [수정 2026-12-21] 배율이 PLATE_SCALE_OK 밖이면 그 사진은 버림(과노출 등으로 잘못 찾음)
-            if v and not PLATE_SCALE_OK[0] <= v['s'] <= PLATE_SCALE_OK[1]:
-                self.log(step='plate_look_reject', name=f'{name}_{i}', scale=round(float(v['s']), 3),
-                         err_mm=[round(float(x), 1) for x in v['e']])
-                v = None
-            if v:
-                vs.append(v)
-            if len(vs) == n:
+    def _settle(self):
+        """[수정 2026-12-22] 관절값이 STILL_HOLD_S 동안 안 변할 때까지 기다림(최대 STILL_MAX_S).
+
+        실물에서 도착(OK) 뒤에도 관절이 몇 초 동안 약 1도 더 움직여(손끝 몇 mm) 그 전에 재면 틀림.
+        """
+        t0 = ts = time.monotonic()
+        ref = self._read()
+        while time.monotonic() - t0 < STILL_MAX_S:
+            if self.r._pause(STILL_POLL_S, self.canceled):
+                raise Stop('CANCELED')
+            q = self._read()
+            if np.abs(np.array(q) - ref).max() > STILL_DEG:
+                ref, ts = q, time.monotonic()
+            elif time.monotonic() - ts >= STILL_HOLD_S:
                 break
-        if len(vs) < n:
-            self.log(step='plate_look', name=name, found=len(vs))
-            return None
-        e = np.mean([v['e'] for v in vs], 0)
-        s = float(np.mean([v['s'] for v in vs]))
-        a = float(np.mean([v['angle'] for v in vs]))
-        self.log(step='plate_look', name=name, err_mm=e, scale=round(s, 3), angle=round(a, 2))
-        return e, s, a
+        self.log(step='settle', sec=round(time.monotonic() - t0, 2))   # [추가 2026-12-23]
+
+    def _plate_at(self, name, up=0.0):
+        """[수정 2026-12-22] 접시 추종으로 잰 접시 위치(예전 _meas 테두리 방식 대신).
+
+        팔이 멈춘 뒤 원본 사진 3장. 2장 이상 찾고 서로 MBT_SPREAD_MM 안이어야 씀(아니면 다시, 최대 3번).
+
+        Args:
+            up: 지금 잡는 자리보다 몇 mm 위에 있어야 하는지.
+
+        Returns:
+            (손끝을 옮길 양 밑동 기준 mm, 손끝을 돌릴 각도, 접시 위치 카메라 기준 mm) 또는 None(못 찾음).
+        """
+        why = ''
+        for k in range(3):
+            self._settle()
+            r = [self.track.locate(self._snap(f'plate_{name}_{i}', level=False)) for i in range(3)]
+            r = [v for v in r if v]
+            if len(r) < 2:
+                why = f'found={len(r)}'
+            else:
+                ts = np.array([v['t'] for v in r])
+                if np.ptp(ts, axis=0).max() <= MBT_SPREAD_MM:
+                    t = np.median(ts, 0)
+                    turn = float(np.median([v['turn'][2] for v in r]))
+                    d = self.track.offset(t, up, tcp(self._read(), self.tool)[:3, :3])
+                    self.log(step='plate_look', name=name, err_mm=d, turn=round(turn, 2), at=t,
+                             rms=round(max(v['rms'] for v in r), 2), tries=k + 1)
+                    return d, turn, t
+                why = f'spread={np.ptp(ts, axis=0).max():.1f}mm'
+            self.log(step='plate_look_retry', name=name, why=why)
+        return None
 
     def _known(self):
         k = dict(self.cal['plate']['known_grasp'])
@@ -615,7 +656,7 @@ class Basket(Live):
     def _plate_stop(self, why, qg):
         """위로 24 mm -> 관측 자세 -> 멈춤(PC full_cycle up_and_stop)."""
         self.log(step='plate_stop', why=why)
-        self._go([self._shift(qg, [0, 0, 24])], 1.0, 'plate_up')
+        self._go([self._shift(qg, [0, 0, 24])], 1.0, 'plate_up', slow=True)
         self._go([self.cal['plate']['obs_q']], 1.0, 'plate_obs')
         raise Stop(f'PLATE_{why}')
 
@@ -634,14 +675,24 @@ class Basket(Live):
         """
         self.flush()
         pc = self.cal['plate']
+        mb = pc['mbt']
         obs = [float(v) for v in pc['obs_q']]
         q = self._read()
         pts = []
         if home is not None and np.abs(np.array(q) - home).max() > 3.0:
             pts += [[q[0]] + list(home[1:5]) + [q[5]], list(home)]   # J1·J6 그대로 팔 세우기 -> 홈
         h = home if home is not None else q
-        pts += [[obs[0]] + list(h[1:4]) + obs[4:], obs]               # 관측 자세 J1·J5·J6 -> 내리기
+        # [수정 2026-12-22] obs_via 가 있으면 돌면서 미리 내려감(처음 자세에서 출발할 때만)
+        if home is not None and not pts and pc.get('obs_via'):
+            pts += [list(v) for v in pc['obs_via']] + [obs]
+        else:
+            pts += [[obs[0]] + list(h[1:4]) + obs[4:], obs]           # 관측 자세 J1·J5·J6 -> 내리기
+        # [수정 2026-12-22] 이미 관측 자세면(멈춘 뒤 다시 시작) 처음 자세까지 갔다 오지 않음(약 20초)
+        at_obs = np.abs(np.array(q) - obs).max() <= 3.0
+        if at_obs:
+            pts = [obs]
         self._go(pts, 1.0, 'plate_obs')
+        self.first = self.first or at_obs        # 제대로 움직이는 첫 이동은 여전히 천천히
         self.gripper_open()
         # 1) 접시 있는 홈(사진 두 장이 같아야). [수정 2026-12-18] 사용자 순서(12-15): 한 번 본 접시는
         #    숫자 순서대로 다 쓰고(관측 자세는 지나가기만), 다 쓰면 다시 관측
@@ -670,81 +721,91 @@ class Basket(Live):
         slot = f'slot{full[0]}'
         qg = [float(v) for v in self._known()[slot]]
         # 2) 24 mm 위 -> 12 mm 위에서 옆 오차 맞추기
-        self._go([self._shift(qg, [0, 0, 24])], 1.0, f'{slot}_up24')
-        self._go([self._shift(qg, [0, 0, 12])], 1.0, f'{slot}_up12')
-        # [수정 2026-12-18] 사용자: 접시가 돌아간 만큼 그리퍼도 돌려 잡기(예전: 4 도 넘으면 멈춤). 먼저 돌리고 옆 오차 맞추기
+        # [수정 2026-12-22] 24 mm 위에서 서지 않고 지나 12 mm 위까지 한 번에(약 2초 줄임)
+        # [수정 2026-12-22] J6 는 크게 돌 때 목표보다 1~3.6 도 덜 돌고 서서(20:23 실물 1번 홈: 3 도를 넘어 ARM_TIMEOUT)
+        #    24 mm 위를 지날 때 가던 쪽으로 j6_past_deg 더 돌렸다가 12 mm 위에서 제자리로
+        up24, turn = self._shift(qg, [0, 0, 24]), qg[5] - self._read()[5]
+        if abs(turn) > 30.0:
+            up24[5] = round(up24[5] + float(np.sign(turn)) * mb['j6_past_deg'], 3)
+        self._go([up24, self._shift(qg, [0, 0, 12])], 1.0, f'{slot}_up12')
+        # [수정 2026-12-22] 여기부터 접시 추종(vision/plate_mbt)으로 맞춤(사용자: 관측은 검은 테두리, 잡기 직전만 새 기술).
+        #    먼저 돌리고 옆 오차 맞추기
         prev = None
         for k in range(5):
-            r = self._meas(f'a12_{k}')
+            r = self._plate_at(f'a12_{k}', 12.0)
             if r is None:
                 self._plate_stop('NO_RIM_AT_12', qg)
-            e, s, ang = r
-            if abs(ang) > 12.0 or np.abs(e).max() > 15.0:
+            d, ang, _ = r
+            off = float(np.abs(d[:2]).max())
+            if abs(ang) > 12.0 or off > 15.0:
                 self._plate_stop('OFF_AT_12', qg)
             if prev is not None and abs(ang) > abs(prev) + 0.5:
                 self._plate_stop('TURN_WRONG_WAY', qg)
-            if abs(ang) <= pc['ang_ok_deg'] and np.abs(e).max() <= 4.0:
+            if abs(ang) <= pc['ang_ok_deg'] and off <= mb['align_mm']:
+                break
+            # [수정 2026-12-22] 접시 자리로 계산한 목표가 지금 목표와 같으면(aim_ok_mm) 12 mm 위에서 더 맞추지
+            #    않고 내려가서 확인. 관절이 1~3 mm 이동은 못 따라가고 크게 내려가는 이동은 1.3 mm 안으로
+            #    도착했음(실물 3번). 팔이 aim_off_mm 넘게 벗어나 있으면 내려가지 않고 다시 맞춤
+            q2 = self._aim(qg, d)
+            move = tcp(q2, self.tool)[:3, 3] - tcp(qg, self.tool)[:3, 3]
+            if (abs(ang) <= pc['ang_ok_deg'] and off <= mb['aim_off_mm']
+                    and float(np.abs(move[:2]).max()) <= mb['aim_ok_mm']):
+                qg = q2
                 break
             if k == 4:
                 self._plate_stop('NOT_ALIGNED_AT_12', qg)
+            # [수정 2026-12-22] 옆 오차와 돌리기를 한 번에. 옆 오차는 목표가 아니라 팔이 실제로 있는
+            #    자리에 더함(목표에 더하면 팔이 목표에서 벗어난 만큼 지나쳐 되돌아왔음, 19:27 실물).
+            #    두 번 해도 안 맞으면 예전처럼 목표를 조금씩 옮김
+            qg = q2 if k < 2 else self._shift(qg, [0.7 * d[0], 0.7 * d[1], 0])
+            prev = None
             if abs(ang) > pc['ang_ok_deg']:
-                d = float(np.clip(-ang / pc['ang_gain'], -10.0, 10.0))
-                qg, prev = self._turn(qg, d), ang
-                self.log(step='plate_turn', deg=round(d, 2))
-            else:
-                qg, prev = self._shift(qg, [-e[0], -e[1], 0]), None
-            self._go([self._shift(qg, [0, 0, 12])], 1.0, f'shift12_{k}')
-        self._go([qg], 1.0, 'to_grasp')
+                qg, prev = self._turn(qg, float(np.clip(ang, -10.0, 10.0))), ang
+                self.log(step='plate_turn', deg=round(ang, 2))
+            # 1~2 mm 이동은 관절이 잘 못 따라가 조금 올라갔다가 내려옴
+            self._go([self._shift(qg, [0, 0, 20]), self._shift(qg, [0, 0, 12])], 1.0, f'shift12_{k}', slow=True)
+        self._go([qg], 1.0, 'to_grasp', slow=True)
 
-        def ok(e, s):
-            return (abs(e[0]) <= pc['xtol_mm'] and abs(e[1]) <= pc['ytol_mm']
-                    and pc['scale_ok'][0] <= s <= pc['scale_ok'][1])
-
-        def redescend(name, e, s, gx=0.8):
-            nonlocal qg
-            dz = float(np.clip(pc['d_ref_mm'] * (1 / s - 1), -4, 4))
-            q2 = self._shift(qg, [-gx * e[0], -0.5 * e[1], -0.7 * dz])
-            self._go([self._shift(qg, [0, 0, 10]), self._shift(q2, [0, 0, 10]), q2], 1.0, name)
+        # 3) 잡는 높이: 정답지와 맞을 때까지. 1~2 mm 이동은 관절이 바로 못 따라가 10 mm 올라갔다가 다시 내려옴
+        # [수정 2026-12-22] 접시 자리(팔 실제 자리 + 사진 오차)는 매번 1 mm 안으로 같고 팔이 멈추는 자리가 1~3 mm 씩
+        #    달랐음(실물 7번) -> 옆은 지금까지 잰 접시 자리의 중앙값에서 팔이 늘 치우치는 만큼(중앙값)을 뺀 곳으로
+        #    (20:16 실물 2번 홈: 늘 2.5 mm 지나쳐 서는데 그것을 안 빼서 다섯 번 다시 해도 그대로), 높이는 예전처럼 조금씩.
+        #    내려간 한계는 실제 높이 차이로(전에는 내려간 것만 더해 올라간 것을 안 뺐음)
+        top, seen, off = tcp(qg, self.tool)[2, 3], [], []
+        for k in range(int(pc['nlook'])):
+            r = self._plate_at(f'g{k}')
+            if r is None:
+                self._plate_stop('NO_RIM_AT_GRASP', qg)
+            d = r[0]
+            if np.abs(d[:2]).max() <= mb['grasp_xy_mm'] and abs(d[2]) <= mb['grasp_z_mm']:
+                break
+            at = tcp(qg, self.tool)[:3, 3]
+            real = tcp(self._read(), self.tool)[:2, 3]
+            seen.append(real + d[:2])
+            off.append(real - at[:2])
+            m = np.clip(np.r_[np.median(seen, 0) - np.median(off, 0) - at[:2], 0.6 * d[2]], -2.5, 2.5)
+            if k == int(pc['nlook']) - 1 or at[2] + m[2] < top - mb['max_down_mm']:
+                self._plate_stop('NOT_OK', qg)
+            q2 = self._shift(qg, m)
+            self._go([self._shift(qg, [0, 0, 10]), self._shift(q2, [0, 0, 10]), q2], 1.0, f'retry{k}', slow=True)
             qg = q2
-
-        # 3) 잡는 높이: 맞을 때까지 다시 내려가기 -> 닫기 -> 닫은 뒤 확인(얕거나 치우치면 한 번 다시)
-        rc = None
-        for regrasp in range(2):
-            for k in range(int(pc['nlook'])):
-                r = self._meas(f'g{regrasp}{k}', abs_top=True)
-                if r is None:
-                    self._plate_stop('NO_RIM_AT_GRASP', qg)
-                # [수정 2026-12-18] 닫을 때 테두리가 약 -0.6 mm 밀려서 닫기 전에는 +close_bias 를 목표로
-                e = r[0] - [pc['close_bias_mm'], 0]
-                if ok(e, r[1]):
-                    break
-                if k == int(pc['nlook']) - 1:
-                    self._plate_stop('NOT_OK', qg)
-                redescend(f'retry{regrasp}{k}', e, r[1])
-            if not self._plate_close(pc):
-                self.gripper_open()
-                self._plate_stop('CLOSE_FAIL', qg)
-            rc = self._meas(f'closed{regrasp}', abs_top=True)
-            if rc is None:
-                break
-            if (abs(rc[0][0]) <= pc['xtol_closed_mm'] and rc[1] >= 0.95) or regrasp == 1:
-                break
-            self.log(step='regrasp', ex=round(float(rc[0][0]), 2), scale=round(rc[1], 3))
+        if not self._plate_close(pc):
             self.gripper_open()
-            redescend('regrasp', rc[0] - [pc['close_bias_mm'], 0], rc[1], gx=1.0)
-        if rc is not None and (abs(rc[0][0]) > pc['xtol_closed_mm'] or rc[1] < 0.95):
+            self._plate_stop('CLOSE_FAIL', qg)
+        rc = self._plate_at('closed')
+        if rc is not None and np.abs(rc[2] - self.track.t_key).max() > mb['closed_mm']:
             self.gripper_open()
             self._plate_stop('GRIP_NOT_CENTRED', qg)
         # 4) 들기 -> 밀림 확인
-        self._go([self._shift(qg, [0, 0, pc['lift_mm']])], 1.0, 'plate_lift')
-        rh = self._meas('held')
+        self._go([self._shift(qg, [0, 0, pc['lift_mm']])], 1.0, 'plate_lift', slow=True)
+        rh = self._plate_at('held')
         st = joint_motion.gripper_state(self.r, self.canceled)
         g = st.get('value') if st.get('valid') else None
-        slip = None if rc is None or rh is None else float(np.linalg.norm(rh[0] - rc[0]))
+        slip = None if rc is None or rh is None else float(np.linalg.norm(rh[2] - rc[2]))
         self.log(step='plate_held', slot=slot, slip_mm=slip, grip=g)
         value_bad = GRIP_CHECK and (g is None or not pc['held'][0] <= g <= pc['held'][1])
         if slip is None or slip > pc['max_slip_mm'] or value_bad:
-            self._go([qg], 1.0, 'putback')
+            self._go([qg], 1.0, 'putback', slow=True)
             self.gripper_open()
             self._plate_stop('HOLD_BAD', qg)
         known = {}

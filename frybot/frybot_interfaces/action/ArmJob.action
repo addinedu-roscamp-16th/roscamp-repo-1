@@ -44,6 +44,11 @@ string job             # HOME REST LOAD UNLOAD COLLECT_DISHES RETURN_DISHES LOAD
 float32 duration
 # params_json: one JSON object. Keys in use:
 #   serving arm (AMR): {"table_id": int, "menu": str}
+# [수정 2026-12-23] 작업 지시 99(주석만, 필드는 그대로): 서빙 묶기(관제
+#   tray_capacity 2 이상)면 서빙 팔 LOAD·UNLOAD 에 "tray_slot": int(쟁반
+#   칸, 1부터)를 더 실음. aa1f 구동부는 2 이상이면 자세 파일 serving.jobs 의
+#   'LOAD/slotN' 을 쓰고, 없으면 움직이지 않고 NO_POSE. 대역
+#   (serving_arm_sim, arm_controller)은 이 키를 무시함
 #   cooking arms     : {"cook_task_id": str, "menu": str, "fry_time": float seconds (DROP_IN_FRYER only)}
 # [수정 2026-12-01] 양팔 조리 셀 하위 작업(Master → 조리 팔)은 위 키에 더해
 #   {"cell_job": str, "phase": str,

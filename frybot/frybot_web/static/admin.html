@@ -525,6 +525,8 @@ function buildAlarms(S) {
     if (since.FRONT_BLOCKED) add('FRONT_BLOCKED', 'fblk', 'warn', 'FRONT_BLOCKED', '앞에 사람이나 장애물이 있어 멈춰 있음 (' + esc(r.heading || r.node) + ' 부근) — 비켜 주면 스스로 출발');
     // [수정 2026-12-17] T-133: 마커 도킹을 못 해 멈춤. 통로를 막을 수 있어 알림
     if (since.MARKER_DOCK_OFF) add('MARKER_DOCK_OFF', 'mdoff', 'error', 'MARKER_DOCK_OFF', '도킹 프로그램 꺼짐 (' + esc(r.node) + '에 멈춤) — 로봇의 도킹 프로그램을 켠 뒤 홈 복귀 또는 재시도');
+    // [수정 2026-12-23] 작업 지시 99 보충 2: 서빙 묶기 기다림이 스스로 풀리지 않음
+    if (since.BUNDLE_STUCK) add('BUNDLE_STUCK', 'bstk', 'warn', 'BUNDLE_STUCK', '같은 주문 남은 접시를 기다리며 조리대에 서 있음 (' + (r.bundle_stuck === 'COOK_SUSPENDED' ? '남은 접시 조리 보류' : '받는 곳 칸이 없음') + ', ' + Math.round(r.bundle_wait || 0) + '초째) — 남은 접시 조리를 재시도하거나 취소하면 이어 감');
     if (since.MARKER_DOCK_FAILED) add('MARKER_DOCK_FAILED', 'mdfail', 'error', 'MARKER_DOCK_FAILED', '마커 도킹 실패 (' + esc(r.node) + ' 부근에 멈춤) — 로봇 위치와 마커를 확인한 뒤 홈 복귀 또는 재시도');
     // [수정 2026-11-17] UR-17, 19: 부착 로봇팔이 보고한 오류
     if (r.arm && r.arm.error && !r.arm.offline) add('ARM_ERROR', 'sarm', 'error', r.arm.error, '부착 로봇팔 오류 보고: ' + r.arm.error);

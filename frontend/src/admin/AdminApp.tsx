@@ -1,3 +1,4 @@
+import { FleetStop } from './FleetStop'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { getAdminApi, MOCK_BASE, newRequestKey, type AdminApi, type AdminOverview } from '../api'
@@ -87,7 +88,7 @@ export function AdminApp({ api: injected, pollMs = 1000 }: { api?: AdminApi; pol
     <Stage width={1440} height={900} backdrop={C.bg} frameStyle={{ borderRadius: 0, background: C.bg }}>
       <Ctx.Provider value={ctx}>
         <div className={s.root}>
-          <Header />
+          <Header fleet={!injected && !window.location.pathname.startsWith(MOCK_BASE)} />
           <div className={s.body}>
             <Routes>
               <Route index element={<Monitoring />} />
@@ -107,7 +108,7 @@ export function AdminApp({ api: injected, pollMs = 1000 }: { api?: AdminApi; pol
   )
 }
 
-function Header() {
+function Header({ fleet }: { fleet: boolean }) {
   const { connected, now, ov } = useAdmin()
   const path = useLocation().pathname
   const replay = path.endsWith('/alarms')
@@ -130,6 +131,7 @@ function Header() {
           알람 · 이력
         </NavLink>
       </nav>
+      {fleet && <FleetStop />}
       <div className={s.headRight}>
         {!tables && (
           <>

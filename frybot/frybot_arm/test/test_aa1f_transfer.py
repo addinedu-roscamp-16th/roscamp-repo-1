@@ -101,21 +101,6 @@ def test_tray_start_without_history(tr):
     assert np.allclose(tr.TR['start_dxy'], [-16.79, 1.6])
 
 
-def test_transfer_plate_order():
-    # transfer_plate(robot) 순서(2026-12-18: 갈 때 경유를 POSE_24 → POSE_11 로 합침)
-    calls = []
-
-    class Rec:
-        def __getattr__(self, name):
-            return lambda *a, **k: calls.append((name, a[0] if a else None, k.get('carry', False)))
-
-    M.transfer_plate(Rec())
-    assert calls == [('find_groove', None, False), ('moveJ', M.POSE_24, False), ('moveJ', M.POSE_11, False),
-                     ('gripper_open', None, False),
-                     ('grasp_by_camera', None, False), ('moveJ', M.POSE_11, True), ('check_held', None, False),
-                     ('moveJ', M.POSE_24, True), ('place_by_camera', None, False), ('home', None, False)]
-
-
 def test_via_passes_without_stop(tr):
     # [2026-12-19] 경유점은 다음 부드러운 이동에 붙어 한 번에 지나가고, 사진·그리퍼 전에는 먼저 감
     r, fake = _runner(M.POSE_TRAY_OBS)
@@ -181,6 +166,7 @@ def _job_with(tr, monkeypatch, seq, **tr_over):
     r, _ = _runner(M.POSE_TRAY_OBS)
     job = tr.Transfer(r, lambda: False, lambda n, p: None, _FakeV(seq))
     job.log = lambda **k: None
+    monkeypatch.setitem(tr.TR, 'far', None)   # 가짜 비전에는 사진이 없음
     monkeypatch.setattr(tr.Transfer, 'pause', lambda self, s: None)
     for k, v in tr_over.items():
         monkeypatch.setitem(tr.TR, k, v)
@@ -323,7 +309,7 @@ def test_rest_from_pose_obs_goes_via_pose11(tr):
 
 
 def test_rest_at_zero_does_not_move(tr):
-    start = [0.87, 0.17, -0.87, -1.93, 0.43, -0.87]   # 12-21 실물 0 자세 도착 값
+    start = [104.23, 0.08, -1.05, -0.96, -0.35, -122.43]   # [수정 2026-12-23] 새 0 자세(쟁반 관측 자세에서 곧바로 선 자세) 실물 도착 값
     job, fake, names = _rest_job(tr, start)
     job.rest()
     assert names == [] and np.allclose(fake.get_angles(), start)
@@ -406,16 +392,35 @@ def _g(x, others=()):
 
 
 def test_tray_plan_switches_to_other_groove_when_far(tr, monkeypatch):
+    monkeypatch.setitem(tr.TR, 'max_mm', 70.0)   # [수정 2026-12-23] 실제 한도(110)와 따로, 한도 밖일 때의 순서만 봄
     # 가까운 홈 A 가 한계(70 mm) 밖이면 같은 사진의 다른 홈 B 로 바꿔 거기에 놓음
     b = dict(c=[600.0, 220.0], ang=2.9, side=220.0, n=1)
     job, logs = _plan_job(tr, monkeypatch, [_g(300.0, [b]), _g(320.0)],
                           {300.0: (-80.0, 0.0), 600.0: (-10.0, 0.0), 320.0: (0.5, 0.0)})
     pl = job.tray_plan()
     assert np.allclose(pl['dxy'], [-25.5, 0.0])
-    assert [k['step'] for k in logs].count('groove_switch') == 1
+    # [수정 2026-12-22] 첫 사진에서 놓을 수 있는 홈만 후보로 남기므로 groove_random 이 B 하나만 두고 고름
+    picks = [k for k in logs if k['step'] == 'groove_random']
+    assert len(picks) == 1 and picks[0]['seen'] == 2
+    assert [list(c) for c in picks[0]['can']] == [[600.0, 220.0]] and list(picks[0]['pick']) == [600.0, 220.0]
+
+
+def test_tray_plan_picks_any_reachable_groove(tr, monkeypatch):
+    """[수정 2026-12-22] 사용자: 두 홈에 다 놓을 수 있으면 무작위로 하나, 하나만 닿으면 그 홈."""
+    b = dict(c=[600.0, 220.0], ang=2.9, side=220.0, n=1)
+    got = set()
+    for k in (0, 1):
+        monkeypatch.setattr(tr.random, 'randrange', lambda n, k=k: k if n == 2 else 0)
+        job, logs = _plan_job(tr, monkeypatch, [_g(300.0, [b]), _g(320.0)],
+                              {300.0: (5.0, 0.0), 600.0: (40.0, 0.0), 320.0: (0.5, 0.0)})
+        (tr.STATE / 'tray_last.json').unlink(missing_ok=True)   # 앞 반복이 남긴 시작 위치를 쓰지 않게
+        got.add(round(float(job.tray_plan()['dxy'][0]), 1))
+        assert [x['step'] for x in logs].count('groove_random') == 1
+    assert got == {-10.5, 24.5}
 
 
 def test_tray_plan_both_grooves_far_stops(tr, monkeypatch):
+    monkeypatch.setitem(tr.TR, 'max_mm', 70.0)   # [수정 2026-12-23] 실제 한도(110)와 따로, 한도 밖일 때의 순서만 봄
     b = dict(c=[600.0, 220.0], ang=2.9, side=220.0, n=1)
     job, logs = _plan_job(tr, monkeypatch, [_g(300.0, [b])], {300.0: (-80.0, 0.0), 600.0: (-70.0, 0.0)})
     with pytest.raises(tr.Stop, match='GROOVE_TOO_FAR'):
@@ -513,6 +518,32 @@ def test_settle_resends_once_when_no_start(tr):
     assert [k['kind'] for k in logs if k.get('step') == 'resend'] == ['no_start']
 
 
+# [추가 2026-12-23] 재생 끝의 느린 속도로 멈춘 이동은 보통 속도로 다시 보냄
+def test_settle_resend_uses_normal_speed(tr):
+    job, fake, logs = _settle_job(tr, 1)
+    goal = np.array(M.POSE_TRAY_OBS, float) + np.array([3.0, 0, 0, 0, 0, 0])
+    sent = []
+    stream = fake.stream_angles
+    fake.stream_angles = lambda q, v: (sent.append(v), stream(q, v))[1]
+    job._send(goal, 4)
+    job.settle(goal)
+    assert sent == [4, M.SPEED]
+
+
+# [추가 2026-12-23] 도착 기준: 접시 관측 자세만 8°, 나머지 이동은 4°
+def test_miss_limit_only_relaxed_for_plate_obs(tr):
+    job, fake, logs = _settle_job(tr, 0)
+    start = np.array(M.POSE_TRAY_OBS, float) - tr.BIAS
+    goal = start + np.array([3.0, 0, 0, 0, 0, 0])
+    job.play = lambda pts, T, sp, fast=1.0: pts[-1] - np.array([5.0, 0, 0, 0, 0, 0])
+    with pytest.raises(tr.Stop, match='MOVE_NOT_REACHED'):
+        job.moves('x', goal, one=True)
+    job.moves('04_obs', goal, one=True, miss_max=tr.OBS_MISS_MAX)
+    job.play = lambda pts, T, sp, fast=1.0: pts[-1] - np.array([8.5, 0, 0, 0, 0, 0])
+    with pytest.raises(tr.Stop, match='MOVE_NOT_REACHED'):
+        job.moves('04_obs', goal, one=True, miss_max=tr.OBS_MISS_MAX)
+
+
 def test_settle_resend_only_once(tr):
     job, fake, logs = _settle_job(tr, 2)
     goal = np.array(M.POSE_TRAY_OBS, float) + np.array([3.0, 0, 0, 0, 0, 0])
@@ -540,3 +571,508 @@ def test_settle_skips_resend_on_error(tr):
     qa = job.settle(goal)
     assert np.max(np.abs(qa - goal)) > 2.0
     assert [k['step'] for k in logs if k.get('step', '').startswith('resend')] == ['resend_skip']
+
+
+# ---- [신규 2026-12-22] 각도 맞춤·정답 위치·관측 사진에서 홈 고르기·놓기 확인(place_1·place_2 실물 값) ----
+
+DATA = os.path.join(os.path.dirname(__file__), 'data')
+Q_BEFORE = [104.32, 66.88, -127.96, 14.15, -0.35, -122.43]   # place_2 놓기 전 관측 사진 때 읽은 관절
+Q_AFTER = [104.23, 66.79, -128.14, 14.23, -0.35, -122.34]    # 놓은 뒤
+
+
+def _near(top_deg, right_deg):
+    """근접 사진의 위·오른쪽 테두리 각도(도)만 있는 접시 검출 결과."""
+    return dict(top=[np.tan(np.radians(top_deg)), 190.0], right=[np.tan(np.radians(right_deg)), 505.0])
+
+
+def _bare(tr):
+    job = tr.Transfer(_runner(M.POSE_TRAY_OBS)[0], lambda: False, lambda n, p: None, arm_vision)
+    job.logs = []
+    job.log = lambda **k: job.logs.append(k)
+    return job
+
+
+def test_near_turn_from_photos(tr, monkeypatch):
+    """정답 사진은 0, place_1(-0.42, -5.99)은 -2.0°, place_2(1.58, -8.17)는 +0.1°. 카메라가 더 돌면 그만큼 뺌."""
+    job = _bare(tr)
+    monkeypatch.setattr(job, 'cam_rot', lambda: tr.GR['key_rot'])
+    assert abs(job.near_turn(_near(*tr.GR['key_ang']))) < 0.01
+    assert np.isclose(job.near_turn(_near(-0.42, -5.99)), -2.015, atol=0.01)
+    assert np.isclose(job.near_turn(_near(1.58, -8.17)), 0.075, atol=0.01)
+    monkeypatch.setattr(job, 'cam_rot', lambda: tr.GR['key_rot'] + 1.0)
+    assert np.isclose(job.near_turn(_near(1.58, -8.17)), -0.925, atol=0.01)
+    monkeypatch.delitem(tr.GR, 'key_ang')
+    assert job.near_turn(_near(-0.42, -5.99)) == 0.0
+
+
+@pytest.mark.parametrize('yaw', [8.0, -8.0])
+def test_yaw_turns_tool_and_side_offset(tr, yaw):
+    """집게를 yaw 만큼 돌려도 자리는 그대로, J6 만 같은 만큼 바뀌고, turned() 는 도구 축으로 잰 어긋남의 밑동 방향과 같음."""
+    job = _bare(tr)
+    job.gest, job.floor = tr.GZ0.copy(), 0.0
+    q0 = job.at(tr.G0, [0, 0, 0])
+    job.yaw = yaw
+    q1 = job.at(tr.G0, [0, 0, 0])
+    f0, f1 = tr.FK(q0), tr.FK(q1)
+    assert np.allclose(f0[:3, 3], f1[:3, 3], atol=0.5)
+    turn = (f1[:3, :3] @ f0[:3, :3].T)[:2, :2]        # 밑동에서 본 집게의 실제 회전
+    assert np.allclose(job.turned([1.0, 0.0]), turn @ [1.0, 0.0], atol=0.02)
+    assert np.isclose(abs(q1[5] - q0[5]), abs(yaw), atol=0.5)
+    assert np.allclose(tr.R0 @ tr._rz(yaw), f1[:3, :3], atol=0.01)
+
+
+def _grasp_job(tr, monkeypatch, looks, ang):
+    """grasp_by_camera 만 돌리는 가짜: looks = 근접 사진마다 (e, 남은 각도)."""
+    job = _bare(tr)
+    seq = list(looks)
+    job.moved = []
+    for n in ('raw', 'cam_register', 'approach', 'push', 'via'):
+        monkeypatch.setattr(job, n, lambda *a, **k: None)
+    monkeypatch.setattr(job, 'moves', lambda name, *q, **k: job.moved.append((name, q[-1])))
+    monkeypatch.setattr(job, 'observe', lambda: (tr.OBS_E.copy(), tr.D_LAST, ang, 'obs'))
+    monkeypatch.setattr(job, 'actual_base', lambda q: q)
+    monkeypatch.setattr(job, 'grip', lambda v: 30)
+
+    def look(tag, h):
+        e, job.near_yaw = seq.pop(0)
+        return np.array(e, float)
+    monkeypatch.setattr(job, 'look_above', look)
+    return job
+
+
+def test_grasp_goes_to_key_dxy(tr, monkeypatch):
+    """정답 위치(key_dxy)면 바로 잡고, 0 이면 정답 쪽으로 0.8 배 옮김. 부호가 뒤집히면 반대로 감."""
+    key = np.array(tr.GR['key_dxy'])
+    ref = tr.REF['plaus']['angle_ref']
+    job = _grasp_job(tr, monkeypatch, [(key, 0.0)], ref)
+    job.grasp_by_camera()
+    assert job.moved == [] and np.allclose(job.e_grip, key)
+    job = _grasp_job(tr, monkeypatch, [((0.0, 0.0), 0.0), (key, 0.0)], ref)
+    at, seen = job.at, []
+    job.at = lambda q, d: (seen.append(np.array(d, float)), at(q, d))[1]
+    job.grasp_by_camera()
+    # e 가 정답보다 작으면(0 - key) 집게는 +0.8 key 만큼
+    assert any(np.allclose(d, [*(0.8 * key), 0], atol=0.01) for d in seen)
+    assert job.moved[0][0] == 'rearrive0'
+
+
+def test_grasp_turns_by_plate_angle(tr, monkeypatch):
+    """관측 각도만큼 돌리고 근접 사진에서 남은 각도를 더함. 손안 각도는 돌린 만큼 뺌. 한도를 넘으면 멈춤."""
+    key, ref = tr.GR['key_dxy'], tr.REF['plaus']['angle_ref']
+    job = _grasp_job(tr, monkeypatch, [(key, 3.0), (key, 0.0)], ref + 4.0)
+    job.grasp_by_camera()
+    assert np.isclose(job.yaw, 7.0) and np.isclose(job.ang_obs, ref - 3.0)
+    job = _grasp_job(tr, monkeypatch, [(key, 0.0)], ref + tr.GR['yaw_max'] + 1.0)
+    with pytest.raises(tr.Stop, match='PLATE_ROTATED'):
+        job.grasp_by_camera()
+
+
+def test_grasp_without_yaw_keys_keeps_old_behaviour(tr, monkeypatch):
+    for k in ('yaw_max', 'yaw_tol', 'key_dxy', 'key_ang', 'key_rot'):
+        monkeypatch.delitem(tr.GR, k)
+    job = _grasp_job(tr, monkeypatch, [((0.0, 0.0), 9.0)], tr.REF['plaus']['angle_ref'] + 3.0)
+    job.grasp_by_camera()
+    assert job.yaw == 0.0 and job.moved == []
+
+
+def test_far_xy_matches_measured_grooves(tr):
+    """관측 사진 홈 px → 놓기 위치: 쟁반 위 사진으로 잰 값(오른쪽 [-9.3, -6.1], 왼쪽은 거기서 [-54.2, -9.9])과 3 mm 안."""
+    q = np.array(Q_BEFORE) - tr.BIAS
+    r, l_ = tr.far_xy(q, [368.9, 94.9]), tr.far_xy(q, [178.2, 83.7])
+    assert np.linalg.norm(r - [-9.27, -6.06]) < 3 and np.linalg.norm(l_ - [-63.47, -15.96]) < 3
+    # 카메라 기울기는 홈 모양에서 구한 약 15°(예전 값은 약 24° 로 잘못돼 접시 높이 시차가 y 로 샜음)
+    rot, _ = tr.far_ray(q, None)
+    assert 11 < np.degrees(np.arccos(-rot[2, 2])) < 19
+    assert np.allclose(tr.far_px(q, r), [368.9, 94.9], atol=0.01)
+    # 다른 자세(tray_left, J1 이 같고 J3·J4 가 다름)에서도
+    q = np.array([104.15, 67.41, -127.0, 15.46, 0.43, -121.9]) - tr.BIAS
+    assert np.linalg.norm(tr.far_xy(q, [390.0, 142.0]) - [-8.6, -6.2]) < 5
+
+
+def _obs_job(tr, monkeypatch, after, pick):
+    cv2 = pytest.importorskip('cv2')
+    job = _bare(tr)
+    img = cv2.imread(os.path.join(DATA, 'aa1f_place2_before.jpg'))
+    job.obs0 = dict(img=img, gs=[g for g in arm_vision.grooves(img) if g['ok']], q=np.array(Q_BEFORE) - tr.BIAS)
+    monkeypatch.setattr(job, 'choose', lambda xy: int((np.argmax if pick == 'R' else np.argmin)([p[0] for p in xy])))
+    job.start = job.far_groove()
+    monkeypatch.setattr(job, 'snap', lambda tag: after)
+    monkeypatch.setattr(job, 'read', lambda: np.array(Q_AFTER))
+    return job
+
+
+def _after():
+    return pytest.importorskip('cv2').imread(os.path.join(DATA, 'aa1f_place2_after.jpg'))
+
+
+def test_far_groove_sees_both_and_starts_above_pick(tr, monkeypatch):
+    """place_2: 관측 사진에서 두 홈이 다 후보. 왼쪽을 고르면 왼쪽 홈 위에서 시작(place_2 는 오른쪽으로 갔음)."""
+    a, b = (_obs_job(tr, monkeypatch, None, p) for p in 'RL')
+    assert len(a.logs[0]['can']) == 2
+    assert np.allclose(a.start, [-9.3, -6.1], atol=3) and np.allclose(b.start, [-63.5, -16.0], atol=3)
+
+
+def test_tray_plan_starts_at_far_pick(tr, monkeypatch):
+    """관측 사진에서 골랐으면 지난 기록·start_dxy 대신 거기서 시작하고 첫 사진에서 다시 고르지 않음."""
+    job, logs = _plan_job(tr, monkeypatch, [_g(320.0, [dict(c=[600.0, 220.0], ang=2.9, side=220.0, n=1)])],
+                          {320.0: (0.5, 0.0), 600.0: (40.0, 0.0)})
+    (tr.STATE / 'tray_last.json').write_text('{"dxy": [30.0, 0.0]}')
+    job.far_groove = lambda: np.array([-60.0, -16.0])
+    assert np.allclose(job.tray_plan()['dxy'], [-59.5, -16.0])
+    assert 'groove_random' not in [k['step'] for k in logs]
+
+
+def test_place_check_obs_judges_by_distance_not_blue(tr, monkeypatch):
+    """[수정 2026-12-23] 사용자가 잘 들어갔다고 확인한 접시(14:36 오른쪽, 파란 비율 0.30)는 합격. 홈에서 5 mm 벗어난 것이면 불합격."""
+    img = pytest.importorskip('cv2').imread(os.path.join(DATA, 'aa1f_seated_after.jpg'))
+    job = _obs_job(tr, monkeypatch, _after(), 'R')
+    q = np.array([104.23, 66.79, -128.14, 14.15, -0.26, -122.34]) - tr.BIAS
+    monkeypatch.setattr(job, 'snap', lambda tag: img)
+    monkeypatch.setattr(job, 'read', lambda: q + tr.BIAS)
+    c = np.mean(arm_vision.plate_quads(img)[-1], 0)
+    f = tr.TR['far']
+    xy = tr.far_ray(q, c, f['z'] + f['rim_h'])[:2] - tr.P16_XYZ[:2] - np.array(f['c'])
+    job.obs0['gs'] = [job.obs0['pick']]                  # 남은 홈으로 고치는 것 없이 봄
+    for off, ok in ((2.0, True), (5.0, False)):          # 홈 여유 4 mm: 2 mm 까지는 들어간 채로 움직일 수 있음
+        job.obs0['xy'] = xy + [off, 0.0]
+        job.place_check_obs()
+        assert (job.place_fail is None) is ok, job.place_fail
+    assert job.place_fail.startswith('PLACE_CHECK_NOT_SEATED')
+
+
+def _tray_photo(tr, q, grooves):
+    """그 관절에서 보일 쟁반(흰 바탕에 파란 홈 테두리)."""
+    cv2 = pytest.importorskip('cv2')
+    img = np.full((480, 640, 3), 225, np.uint8)
+    for g in grooves:
+        box = [tr.far_px(q, np.asarray(g) + d) for d in ([-16, -16], [16, -16], [16, 16], [-16, 16])]
+        cv2.polylines(img, [np.round(box).astype(np.int32)], True, (200, 80, 20), 5)
+    return img
+
+
+@pytest.mark.parametrize('shift, moves', [((0.0, 0.0), True), ((25.0, 20.0), False), ((-60.0, 0.0), None)])
+def test_center_tray_moves_only_as_much_as_needed(tr, monkeypatch, shift, moves):
+    """홈이 사진 끝에 가까우면(14:52 자리) 조금 옮겨 다시 보고, 충분하면 안 움직임. 너무 멀면 멀리 따라가지 않음."""
+    job = tr.Transfer(_runner(M.POSE_TRAY_OBS)[0], lambda: False, lambda n, p: None, arm_vision)
+    gs = [np.array(g) + shift for g in ([-45.7, -15.9], [-97.6, -27.4])]
+    now = dict(q=np.array(M.POSE_TRAY_OBS, float) - tr.BIAS)
+    monkeypatch.setattr(job, 'raw', lambda name, q, **k: now.update(q=np.asarray(q, float) - tr.BIAS))
+    monkeypatch.setattr(job, 'read', lambda: now['q'] + tr.BIAS)
+    monkeypatch.setattr(job, 'pause', lambda s: None)
+    monkeypatch.setattr(job, 'snap', lambda tag: _tray_photo(tr, now['q'], gs))
+    img = job.snap('')
+    job.obs0 = dict(img=img, gs=[g for g in arm_vision.grooves(img) if tr.whole(g)], q=now['q'].copy())
+    job.center_tray()
+    dq = np.abs(now['q'] + tr.BIAS - M.POSE_TRAY_OBS).max()
+    assert dq <= tr.TR['far']['view_max_deg']
+    if moves is None:
+        return
+    assert (job.view is not None) == moves and (dq > 0.1) == moves
+    b = np.array([g['box'] for g in job.obs0['gs']])
+    assert len(b) == 2 and b[:, :2].min() >= tr.TR['far']['view_px'] - 6
+
+
+def test_place_check_obs_wrong_groove_and_no_plate(tr, monkeypatch):
+    """왼쪽을 골랐는데 접시가 오른쪽에 있으면 불합격, 접시가 없으면 NO_PLATE."""
+    job = _obs_job(tr, monkeypatch, _after(), 'L')
+    job.place_check_obs()
+    assert job.place_fail == 'PLACE_CHECK_NO_PLATE'
+    job = _obs_job(tr, monkeypatch, None, 'R')
+    monkeypatch.setattr(job, 'snap', lambda tag: job.obs0['img'])
+    job.place_check_obs()
+    assert job.place_fail == 'PLACE_CHECK_NO_PLATE'
+
+
+def test_push_reenter_does_not_use_up_pushes(tr):
+    """place_1 실물: 되물림 두 번 뒤 J1 이 0.96° 덜 간 채 끝났음. 되물림은 밀기 횟수에서 빼 끝까지 밂."""
+    q = np.zeros(6)
+    goal = q + tr.BIAS
+    over, low = goal.copy(), goal.copy()
+    over[0] += 1.0
+    low[0] -= 0.96
+    # 읽는 순서: 넘침 → (되물림 기록) → 덜 감 → 밀었더니 넘침 → (기록) → 덜 감 → 밀어서 맞음
+    job, _ = _push_job(tr, [over, low, low, over, low, low, goal])
+    assert abs(job.push('10_preplace', q)[0]) <= tr.GR['push_tol']
+
+
+def _place_job(tr, monkeypatch, e, cam_rot=None):
+    """place_by_camera 의 놓기 목표만 봄. place_2 의 홈(tray_plan) 값."""
+    job = _bare(tr)
+    job.e_grip, job.ang_obs, got = np.array(e, float), 2.0, []
+    job.pl = dict(dxy=np.array([-9.275, -6.058]), acc=np.array([-8.52, -6.73]), d_g=134.2, z_rel=118.0, qo=None,
+                  g0=dict(c=[211.1, 259.3], ang=-2.53))
+    monkeypatch.setattr(job, 'cam_rot', lambda: tr.GR['key_rot'] if cam_rot is None else cam_rot)
+
+    def stop(dxy, dyaw, z):
+        assert z == 118.0 + tr.TR['open_up']         # 놓을 자리보다 3 mm 위에서 엶
+        got.extend([np.array(dxy, float), dyaw])
+        raise tr.Stop('여기까지')
+    monkeypatch.setattr(tr, 'place_qs', stop)
+    with pytest.raises(tr.Stop, match='여기까지'):
+        job.place_by_camera()
+    return got
+
+
+def test_place_target_moves_to_seated_side(tr, monkeypatch):
+    """place_2 는 [8.89, 4.83], -1.28° 에 놓아 다른 홈 쪽(-x)으로 1.9 mm, -2.3° 틀어져 걸침 → +x, + 각도로 옮겨야 함."""
+    dxy, dyaw = _place_job(tr, monkeypatch, [1.468, -4.393])
+    assert 0.2 < dxy[0] - 8.89 < 2.0 and abs(dxy[1] - 4.83) < 1.5
+    assert 1.0 < dyaw - (-1.28) < 3.0
+    # place_5 는 홈에서 x +20.2 에 놓아 바깥쪽(+x)으로 1.7 mm 지나침 → 그보다 덜 가야 함
+    assert 18.0 < dxy[0] - (-9.275) < 19.5
+
+
+def test_place_target_ignores_offset_removed_by_closing(tr, monkeypatch):
+    """닫히는 쪽 어긋남(e_y)은 집게가 없애므로 목표가 그대로, 옆 어긋남(e_x)은 같은 만큼(base +y) 옮김. 카메라가 돌면 각도에서 뺌."""
+    kx, ky = tr.GR['key_dxy']
+    a, ang = _place_job(tr, monkeypatch, [kx, ky])
+    b, _ = _place_job(tr, monkeypatch, [kx, ky + 2.0])
+    c, _ = _place_job(tr, monkeypatch, [kx + 1.0, ky])
+    assert np.allclose(a, b) and np.allclose(c - a, [0.0, 1.0])
+    _, turned = _place_job(tr, monkeypatch, [kx, ky], cam_rot=tr.GR['key_rot'] + 1.0)
+    assert np.isclose(turned, ang - 1.0)
+
+
+def test_place_target_without_hold_keeps_old_formula(tr, monkeypatch):
+    monkeypatch.delitem(tr.TR, 'hold')
+    a, _ = _place_job(tr, monkeypatch, [1.468, -4.393])
+    b, _ = _place_job(tr, monkeypatch, [1.468, -2.393])
+    assert np.allclose(b - a, [-2.0, 0.0])          # 예전에는 e_y 를 그대로 더함
+
+
+def test_place5_cut_groove_still_a_choice(tr):
+    """place_5: 왼쪽 홈 위쪽이 사진 끝에 닿아 후보가 하나뿐이었음 → 거의 다 보이면 후보, 많이 잘린 것은 아님."""
+    g = dict(ok=False, area=14000, wh=[128.0, 117.0])
+    assert tr.whole(g) and tr.whole(dict(g, ok=True, wh=[10, 100]))
+    assert not tr.whole(dict(g, wh=[128.0, 80.0])) and not tr.whole(dict(g, area=3000))
+
+
+# ---- [신규 2026-12-22] 이동 1.7배, 잡고 들기·놓고 올라오기 시작은 그대로 ----
+
+def test_play_time_per_segment(tr):
+    p = [np.zeros(6), np.r_[30.0, np.zeros(5)], np.r_[90.0, np.zeros(5)]]
+    assert np.isclose(tr._play_T(p, 1.0), 1.875 * 3)
+    assert np.isclose(tr._play_T(p, 1.7), tr._play_T(p, 1.0) / 1.7)
+    assert np.isclose(tr._play_T(p, [1.0, 2.0]), 1.875 * 2)      # 30/1 + 60/2 = 60
+
+
+def test_speed_up_keeps_grasp_and_place_ends(tr, monkeypatch):
+    """접시를 든 이동은 2.5배(한도), 들기 첫 30 mm 만 느리게. 내려놓기 0.55·놓고 올라오기 1.0·접시로 다가가기 1.0 은 그대로."""
+    r, _ = _runner(M.POSE_TRAY_OBS)
+    job = tr.Transfer(r, lambda: False, lambda n, p: None)
+    got = []
+    monkeypatch.setattr(job, 'play', lambda pts, T, speed, fast=1.0: (got.append((list(np.atleast_1d(fast)), speed)), pts[-1])[1])
+    job.via('07_lift30', np.array(M.POSE_11) - tr.BIAS, fast=M.LIFT)
+    job.moveJ(M.POSE_24, carry=True)
+    monkeypatch.setattr(job, 'read', lambda: np.array(M.POSE_11) - 5)
+    job.moves('10_preplace', np.array(M.POSE_24) - tr.BIAS + 5, one=True, fast=M.CARRY_FAST)
+    assert got == [([M.LIFT, 2.5, 2.5], 50)]
+    assert M.FAST == 1.7 and M.LIFT < M.CARRY and M.UP == 1.0
+
+
+# ---- [신규 2026-12-23] 접시 개수에 따라 옮기기 ----
+
+Q_TWO = [22.41, -48.69, -64.16, 24.69, 2.1, -22.67]     # aa1f_two_plates.jpg 를 찍은 관절값(12-23 13:08 실물)
+
+
+def _two_img():
+    return pytest.importorskip('cv2').imread(os.path.join(DATA, 'aa1f_two_plates.jpg'))
+
+
+def _two_job(tr, monkeypatch, img):
+    job = _bare(tr)
+    monkeypatch.setattr(job, 'snap', lambda tag: img)
+    monkeypatch.setattr(job, 'read', lambda: np.array(Q_TWO))
+    return job
+
+
+@pytest.mark.parametrize('more', [False, True])
+def test_transfer_order_by_plate_count(more):
+    """첫 접시 → 왼쪽 홈. 접시가 하나 더 있을 때만 놓인 것 확인 뒤 원래 자리 접시 → 남은 홈. 끝은 늘 0 자세."""
+    calls, path = [], []
+
+    class Rec:
+        def __getattr__(self, name):
+            def f(*a, **k):
+                calls.append((name, a[0]) if name == 'find_groove' else name)
+                if name == 'moveJ':
+                    path.append((a[0], k.get('carry', False)))
+                return more if name == 'grasp_first' else None
+            return f
+
+    M.transfer_plate(Rec())
+    want = [('find_groove', 'left'), 'grasp_first', 'place_by_camera', 'home']
+    if more:
+        want += ['check_placed', ('find_groove', 'right'), 'grasp_by_camera', 'place_by_camera', 'home']
+    assert [c for c in calls if c not in ('moveJ', 'gripper_open', 'check_held')] == want + ['rest']
+    assert calls.count('check_held') == 1 + more
+    # 갈 때 POSE_24 → POSE_11, 접시를 들고 올 때 거꾸로
+    assert path == [(M.POSE_24, False), (M.POSE_11, False), (M.POSE_11, True), (M.POSE_24, True)] * (1 + more)
+
+
+def _hide(img, *which):
+    """실물 사진에서 접시를 가림(0 = 뒤, 1 = 원래 자리)."""
+    img = img.copy()
+    qs = arm_vision.plate_quads(img)
+    for k in which:
+        x0, y0, x1, y1 = [int(v) for v in (*qs[k].min(0), *qs[k].max(0))]
+        img[max(0, y0 - 12):y1 + 13, max(0, x0 - 12):x1 + 13] = 215
+    return img
+
+
+def test_look_plates_counts_and_measures(tr, monkeypatch):
+    """실물 사진: 두 개면 뒤 접시는 앞 접시에서 [5, -39] mm, 12° 틀어짐. 하나만 두면 어느 자리인지 알고, 없으면 none."""
+    img = _two_img()
+    kind, m = _two_job(tr, monkeypatch, img).look_plates()
+    assert kind == 'both' and np.allclose(m[:2], [5.1, -39.1], atol=1.0) and np.isclose(m[2], -12.1, atol=1.0)
+    assert _two_job(tr, monkeypatch, _hide(img, 0)).look_plates() == ('front', None)
+    assert _two_job(tr, monkeypatch, _hide(img, 0, 1)).look_plates() == ('none', None)
+    kind, one = _two_job(tr, monkeypatch, _hide(img, 1)).look_plates()
+    assert kind == 'rear' and np.linalg.norm(one[:2] - (_two_job(tr, monkeypatch, img).front_xy() + [5.0, -46.0])) < 5
+
+
+def test_look_plates_unclear_does_not_grasp(tr, monkeypatch):
+    """사진마다 개수가 다르면 멈춤. 한 장만 하나로 보인 것(14:55 실물)은 두 개."""
+    img = _two_img()
+    one = _hide(img, 0)
+    job = _two_job(tr, monkeypatch, img)
+    seq = iter([img, one, img, img])
+    monkeypatch.setattr(job, 'snap', lambda tag: next(seq))
+    assert job.look_plates()[0] == 'both'
+    seq2 = iter([img, one, one, one])
+    monkeypatch.setattr(job, 'snap', lambda tag: next(seq2))
+    with pytest.raises(tr.Stop, match='PLATES_UNCLEAR'):
+        job.look_plates()
+
+
+def test_rear_yaw_turns_gripper_like_the_plate(tr, monkeypatch):
+    """집게의 밑동 기준 회전이 두 접시의 밑동 기준 각도 차이와 같은 방향·크기. 부호가 틀리면 24° 어긋남."""
+    q = np.array(Q_TWO) - tr.BIAS
+    back, front = (tr.plate_pose(q, c, tr.GR['rear']['rim_z']) for c in arm_vision.plate_quads(_two_img()))
+    job = _bare(tr)
+    job.gest, job.floor = tr.GZ0.copy(), 0.0
+    f0 = tr.FK(job.at(tr.G0, [0, 0, 0]))
+    job.yaw = _two_job(tr, monkeypatch, _two_img()).look_plates()[1][2]
+    turn = tr.FK(job.at(tr.G0, [0, 0, 0]))[:3, :3] @ f0[:3, :3].T
+    assert np.isclose(np.degrees(np.arctan2(turn[1, 0], turn[0, 0])), back[1] - front[1], atol=1.5)
+
+
+def _first_job(tr, monkeypatch, kind, m, looks=1, reg=None):
+    """grasp_first 용: 거치대 자세 2 에서 기준 각도의 접시가 보이고(뒤 접시뿐이면 안 보임), 거치대 자세 1 의 결과는 kind, m."""
+    ref = tr.REF['plaus']['angle_ref']
+    job = _grasp_job(tr, monkeypatch, [(tr.GR['key_dxy'], 0.0)] * looks, ref)
+    job.free, calls = 2, []
+    e = np.array(tr.REF['plaus']['center'], float)
+    monkeypatch.setattr(job, 'stable_look', lambda tag, n: None if kind in ('rear', 'none') else (e, tr.D_LAST, ref))
+    monkeypatch.setattr(job, 'look_plates', lambda: (kind, m))
+    monkeypatch.setattr(job, 'rest', lambda: calls.append('rest'))
+    if reg:
+        def bad():
+            raise tr.Stop(reg)
+        monkeypatch.setattr(job, 'cam_register', bad)
+        monkeypatch.setattr(job, 'last_cam', lambda why: calls.append('last_cam'))
+    return job, calls
+
+
+def test_grasp_first_both_front_rear(tr, monkeypatch):
+    """두 개면 앞 접시 자리 + 두 접시 차이, 앞만 있으면 앞 접시, 뒤만 있으면 사진에서 계산한 자리. 큰 각도는 뒤 접시에서만."""
+    job, _ = _first_job(tr, monkeypatch, 'front', None)
+    assert job.grasp_first() is False
+    front = job.gest.copy()
+    assert np.allclose(front[:2], job.front_xy()) and job.yaw == 0.0
+    job, _ = _first_job(tr, monkeypatch, 'both', np.array([5.0, -39.0, -12.0]))
+    assert job.grasp_first() is True
+    assert np.allclose(job.gest - front, [5.0, -39.0, tr.GR['rear']['up_mm']]) and np.isclose(job.yaw, -12.0)
+    assert job.yaw_max == tr.GR['yaw_max']
+    for reg in (None, 'CAM_REG_FAIL 0.6'):
+        job, calls = _first_job(tr, monkeypatch, 'rear', np.array([246.0, 65.0, 10.0]), reg=reg)
+        assert job.grasp_first() is False
+        assert np.allclose(job.gest[:2], [246.0, 65.0]) and np.isclose(job.yaw, 10.0 - tr.REF['plaus']['angle_ref'])
+        assert calls == (['last_cam'] if reg else [])
+    job, _ = _first_job(tr, monkeypatch, 'both', np.array([5.0, -39.0, -(tr.GR['rear']['yaw_max'] + 1)]), looks=0)
+    with pytest.raises(tr.Stop, match='PLATE_ROTATED'):
+        job.grasp_first()
+    assert job.yaw_max == tr.GR['yaw_max']
+
+
+def test_grasp_first_nothing_to_do_goes_to_rest(tr, monkeypatch):
+    """접시가 없거나, 두 개인데 놓을 홈이 하나면 아무것도 잡지 않고 0 자세로 가서 이유를 알림."""
+    job, calls = _first_job(tr, monkeypatch, 'none', None, looks=0, reg='CAM_REG_FAIL 0.6')
+    with pytest.raises(tr.Stop, match='PLATE_NOT_SEEN'):
+        job.grasp_first()
+    assert calls == ['rest']
+    job, calls = _first_job(tr, monkeypatch, 'both', np.array([5.0, -39.0, 0.0]), looks=0)
+    job.free = 1
+    with pytest.raises(tr.Stop, match='TRAY_NOT_READY plates=2'):
+        job.grasp_first()
+    assert calls == ['rest']
+
+
+def test_first_plate_left_then_other_groove(tr, monkeypatch):
+    """첫 접시는 왼쪽 홈, 왼쪽이 안 되면 오른쪽, 둘째는 남은 홈. 빈 홈이 없으면 시작하지 않음."""
+    job = _obs_job(tr, monkeypatch, None, 'R')
+    job.side = 'left'
+    assert np.allclose(job.far_groove(), [-63.5, -16.0], atol=3) and job.free == 2
+    job.side = 'right'
+    assert np.allclose(job.far_groove(), [-9.3, -6.1], atol=3)
+    monkeypatch.setattr(job, 'wait_groove', lambda tag: None)
+    monkeypatch.setattr(job, 'center_tray', lambda: None)
+    seen = []
+
+    def plan():
+        seen.append(job.far_groove())
+        if len(seen) == 1:
+            raise tr.Stop('IK_FAIL PLACE')
+        return {}
+    monkeypatch.setattr(job, 'tray_plan', plan)
+    job.find_groove('left')
+    assert np.allclose(seen, [[-63.5, -16.0], [-9.3, -6.1]], atol=3) and job.free == 1
+    job.side, job.bad, job.obs0['gs'] = 'left', [], []
+    with pytest.raises(tr.Stop, match='TRAY_NOT_READY'):
+        job.far_groove()
+
+
+def test_second_plate_not_taken_when_first_not_seated(tr):
+    job = _bare(tr)
+    job.check_placed()
+    job.place_fail = 'PLACE_CHECK_NOT_SEATED blue=0.20'
+    with pytest.raises(tr.Stop, match='FIRST_PLACE_CHECK_NOT_SEATED'):
+        job.check_placed()
+
+
+def test_rest_from_two_plate_poses(tr):
+    """거치대 자세 1 과 뒤 접시 위(집게가 12° 돌아간 채)에서도 0 자세로 돌아옴. 오늘 거치대 자세 1 에서 REST 가 거절됐음."""
+    job, _, _ = _rest_job(tr, M.POSE_OBS1)
+    assert [n for n, _ in job.rest_route(np.array(Q_TWO))] == ['rest_p11', 'rest_up', 'rest']
+    route = [n for n, _ in job.rest_route(np.array([27.8, -68.0, -63.6, 48.3, 1.1, -29.0]))]
+    assert route[0].startswith('rest_lift') and route[-3:] == ['rest_p11', 'rest_up', 'rest']
+
+
+def test_detect_plate_near_picks_that_plate():
+    """near 를 주면 그 자리의 접시, 안 주면 예전과 같음."""
+    img = pytest.importorskip('cv2').imread(os.path.join(DATA, 'aa1f_place2_after.jpg'))
+    two = np.hstack([img[:, 200:520], img[:, 200:520]])
+    a, b = (arm_vision.detect_plate(two, near=(x, 180)) for x in (160, 480))
+    assert a['cx'] < 320 < b['cx'] and np.isclose(b['cx'] - a['cx'], 320, atol=3)
+
+
+def test_low_register_score_ok_only_when_two_masks_agree(tr):
+    """14:08 실물: 점수 0.788·0.830 이지만 두 맞춤이 같은 자리면 씀. 자리가 다르거나 점수가 아주 낮으면 안 씀."""
+    job = _bare(tr)
+
+    def w(x, y, deg):
+        c, s_ = np.cos(np.radians(deg)), np.sin(np.radians(deg))
+        return np.array([[c, -s_, x], [s_, c, y]])
+    assert job.same_shift((0.788, w(17.2, -5.6, 1.69)), (0.830, w(17.4, -4.9, 1.66)))
+    assert not job.same_shift((0.788, w(17.2, -5.6, 1.69)), (0.830, w(27.4, -4.9, 1.66)))
+    assert not job.same_shift((0.788, w(17.2, -5.6, 1.69)), (0.830, w(17.4, -4.9, 2.66)))
+    assert not job.same_shift((0.60, w(17.2, -5.6, 1.69)), (0.83, w(17.4, -4.9, 1.66)))
+    assert not job.same_shift((0.78, w(17.2, -5.6, 1.69)), None)
+
+
+def test_near_plate_found_when_rim_reflects():
+    """14:13 실물 근접 사진: 오른쪽 테두리 아래가 반사돼 끊겨도 찾음. 쟁반의 파란 홈은 접시로 보지 않음."""
+    cv2 = pytest.importorskip('cv2')
+    d = arm_vision.detect_plate(cv2.imread(os.path.join(DATA, 'aa1f_near_gloss.jpg')), open_left=True)
+    assert d and abs(np.polyval(d['top'], 420) - 171) < 4 and abs(np.polyval(d['right'], 200) - 516) < 4
+    assert arm_vision.detect_plate(cv2.imread(os.path.join(DATA, 'aa1f_place2_before.jpg')), open_left=True) is None

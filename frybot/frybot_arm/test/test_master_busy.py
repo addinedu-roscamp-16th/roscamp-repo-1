@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from rclpy.action import GoalResponse  # noqa: E402
 
+from frybot_arm.core.cook_order import CookOrder  # noqa: E402
 from frybot_arm.master_controller import ArmMasterController  # noqa: E402
 
 
@@ -30,7 +31,8 @@ class _Log:
 def _master() -> ArmMasterController:
     m = ArmMasterController.__new__(ArmMasterController)
     m._busy, m._busy_lock = {}, threading.Lock()
-    m._unconfirmed, m._pending, m._accept_sec = set(), {}, 5.0
+    m._pending, m._accept_sec = {}, 5.0
+    m._order, m._plan = CookOrder(), {}
     # [수정 2026-12-14] 작업 지시 54(T-122): 노드 종료 표시(_on_goal 이 봄)
     m.stopping = threading.Event()
     m._arms = {'cook_arm_a': None, 'cook_arm_b': None}
@@ -72,8 +74,11 @@ def test_on_goal_cell_job_is_claimed_too():
         GoalResponse.ACCEPT
     assert m._on_goal(_goal('cook_arm_b', 'RECOVER', 'DIRECT')) == \
         GoalResponse.REJECT
+    # [수정 2026-12-23] 다음 조리 주문은 거절하지 않고 큐에 세움
+    busy = dict(m._busy)
     assert m._on_goal(_goal('cook_cell', 'COOK_FRIED_RICE', 'C2')) == \
-        GoalResponse.REJECT
+        GoalResponse.ACCEPT
+    assert len(m._order.waiting()) == 1 and m._busy == busy
 
 
 def test_real_cell_motions_file_arms():
@@ -144,9 +149,50 @@ def test_expired_accept_cannot_steal_new_request():
     assert 'cook_arm_a' in m._busy
 
 
-def test_uncertain_result_blocks_replay_but_not_other_arm():
+def test_lost_result_does_not_lock_arm():
+    """[수정 2026-12-22] 사용자 지시로 종료 미확인 잠금을 없앰: 결과를 못 받고 끝난 뒤에도 새 작업을 받음."""
     m = _master()
-    m._unresolved('cook_arm_a')
-    assert m._claim(_goal('cook_arm_a', 'MOTION_HOME')) == GoalResponse.REJECT
-    assert m._claim(_goal('cook_cell', 'COOK_FRIED_RICE')) == GoalResponse.REJECT
-    assert m._claim(_goal('cook_arm_b', 'MOTION_HOME')) == GoalResponse.ACCEPT
+    goal = _goal('cook_cell', 'COOK_FRIED_RICE')
+    assert m._claim(goal) == GoalResponse.ACCEPT
+    m._run_goal = lambda gh: types.SimpleNamespace(success=False, reason='ARM_TIMEOUT')
+    m._execute(types.SimpleNamespace(request=goal))
+    assert m._claim(_goal('cook_cell', 'COOK_FRIED_RICE')) == GoalResponse.ACCEPT
+
+
+def test_order_not_picked_up_leaves_queue():
+    """받은 뒤 실행으로 이어지지 않은(만료된) 큐 주문은 빠지고, 앞 조리의 팔 표시는 그대로."""
+    m = _master()
+    rice, fry = _goal('cook_cell', 'COOK_FRIED_RICE', 'R'), _goal('cook_cell', 'COOK_FRIED_CHICKEN', 'F')
+    assert m._claim(rice) == m._claim(fry) == GoalResponse.ACCEPT
+    m._pending.pop(id(rice))
+    busy = dict(m._busy)
+    m._pending[id(fry)] = (fry, 0.)
+    m._expire_pending()
+    assert m._order.waiting() == [] and m._busy == busy
+
+
+def test_rejected_order_does_not_stay_in_queue():
+    """팔이 바깥 작업(복귀 등)으로 바빠 거절된 조리는 큐에 남지 않아 다음 주문을 막지 않음."""
+    m = _master()
+    assert m._claim(_goal('cook_arm_b', 'RECOVER', 'R')) == GoalResponse.ACCEPT
+    assert m._claim(_goal('cook_cell', 'COOK_FRIED_RICE', 'C1')) == GoalResponse.REJECT
+    assert m._order.idle()
+    assert m._claim(_goal('cook_cell', 'COOK_FRIED_CHICKEN', 'C2')) == GoalResponse.ACCEPT
+
+
+# [추가 2026-12-23]
+def test_same_task_is_not_cooked_twice():
+    """같은 임무 번호는 조리 중에도 기다리는 중에도 다시 받지 않고, 끝난 뒤 재시도는 받음."""
+    m = _master()
+    first = _goal('cook_cell', 'COOK_FRIED_RICE', 'C1')
+    assert m._on_goal(first) == GoalResponse.ACCEPT
+    assert m._on_goal(_goal('cook_cell', 'COOK_FRIED_RICE', 'C1')) == GoalResponse.REJECT
+    assert m._order.waiting() == []
+    second = _goal('cook_cell', 'COOK_FRIED_RICE', 'C2')
+    assert m._on_goal(second) == GoalResponse.ACCEPT
+    assert m._on_goal(_goal('cook_cell', 'COOK_FRIED_RICE', 'C2')) == GoalResponse.REJECT
+    assert m._order.waiting() == [id(second)]
+    m._order.leave(id(second))
+    m._release(first, False)
+    retry = _goal('cook_cell', 'COOK_FRIED_RICE', 'C1')
+    assert m._on_goal(retry) == GoalResponse.ACCEPT
