@@ -416,7 +416,8 @@ def setup(context):
     # serving_arm_driver 가 /<robot>/serving_arm/arm_job 을 받음)
     # [수정 2026-12-01] 작업 지시 24 mobile B-3: 노드 정의는
     # navigator.serving_arm_sim_node
-    if g('serving_arm') == '':
+    # [수정 2026-12-24] virtual(팔이 있는 것으로 봄)도 대역을 띄움
+    if g('serving_arm') in ('', 'virtual'):
         acts.append(serving_arm_sim_node(rid))
     # [수정 2026-12-15] 작업 지시 59: LCD 표정·LED(기본 꺼짐)
     if g('expression') == 'true':

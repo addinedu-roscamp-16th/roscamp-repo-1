@@ -32,6 +32,7 @@ def _master() -> ArmMasterController:
     m = ArmMasterController.__new__(ArmMasterController)
     m._busy, m._busy_lock = {}, threading.Lock()
     m._pending, m._accept_sec = {}, 5.0
+    m._recover_goals = {}
     m._order, m._plan = CookOrder(), {}
     # [수정 2026-12-14] 작업 지시 54(T-122): 노드 종료 표시(_on_goal 이 봄)
     m.stopping = threading.Event()
@@ -172,9 +173,12 @@ def test_order_not_picked_up_leaves_queue():
 
 
 def test_rejected_order_does_not_stay_in_queue():
-    """팔이 바깥 작업(복귀 등)으로 바빠 거절된 조리는 큐에 남지 않아 다음 주문을 막지 않음."""
+    """팔이 바깥 작업으로 바빠 거절된 조리는 큐에 남지 않아 다음 주문을 막지 않음.
+
+    [수정 2026-12-23] 두 팔 복귀 중에 온 조리는 거절하지 않고 큐에 세움(test_master_recover)
+    """
     m = _master()
-    assert m._claim(_goal('cook_arm_b', 'RECOVER', 'R')) == GoalResponse.ACCEPT
+    assert m._claim(_goal('cook_arm_b', 'STIR_FRY', 'R')) == GoalResponse.ACCEPT
     assert m._claim(_goal('cook_cell', 'COOK_FRIED_RICE', 'C1')) == GoalResponse.REJECT
     assert m._order.idle()
     assert m._claim(_goal('cook_cell', 'COOK_FRIED_CHICKEN', 'C2')) == GoalResponse.ACCEPT

@@ -41,6 +41,32 @@ motion_sec:
   MOTION_REST: 35.0
   # [수정 2026-12-21] aa85 튀김 전체(익힘 대기 제외 180~210 s, aa85 탭 추정. 실물 서비스 경로 측정 전)
   MOTION_COOK_FRIED_CHICKEN: 200.0
+  # [수정 2026-12-23] aa85 1번 칸에 접시 준비. 접시가 이미 있으면 약 11 s, 옮기면 약 30 s + 접시 잡기 카메라 시간
+  # (MOTION_PICK_PLATE 실측 25~67 s, 위 값 45). 긴 쪽 30 + 45 를 적음(실물 측정 전). 접시가 하나도 없으면 최대 180 s 대기
+  MOTION_READY_FRY_PLATE: 75.0
+
+# [수정 2026-12-23] 두 팔을 대기 자세로 되돌리는 순서(관제 RECOVER, 조리 실패 뒤 자동 복귀).
+# 팔 id: 구동부 RECOVER 의 part. 그 팔의 RECOVER_PLAN 에 있는 것만 하고, 위 항목이 끝나야 다음으로 감.
+# delay_from: 두 팔이 함께 있는 항목의 '출발 뒤 몇 초'를 COOK_FRIED_RICE 의 그 구간 after 에서 읽음(여기 또 적지 않음)
+# manual_only: 관제가 RECOVER 를 보냈을 때만(관제의 조리 재시도가 웍 팔 base 자세를 요구함)
+recover:
+  - name: turner_wok              # 주걱 꽂으러 출발 → 웍 복귀
+    cook_arm_a: turner
+    cook_arm_b: wok
+    delay_from: tools
+  - name: plate                   # 웍이 대기 자세에 닿은 뒤 접시 되돌리기(웍을 부었으면 안 함, 사람이 치움)
+    cook_arm_a: plate
+  - name: base
+    cook_arm_a: base
+  - name: wok_base
+    cook_arm_b: base
+    manual_only: true
+
+# [수정 2026-12-23] 인계 자리에 접시가 갈 수 있는 첫 동작. 그 전에 취소·정지되면 관제에 NOT_STARTED 로 답해 받는 곳
+# 칸을 돌려줌(마스터 큐는 움직인 조리와 똑같이 멈추고 복귀를 확인). 적지 않은 작업은 아무 동작이나 나간 뒤부터로 봄
+handoff_from:
+  COOK_FRIED_CHICKEN: MOTION_COOK_FRIED_CHICKEN
+  COOK_FRIED_CHICKEN_TOSS: MOTION_COOK_FRIED_CHICKEN
 
 jobs:
   # 볶음밥 조리.
@@ -74,6 +100,9 @@ jobs:
         cook_arm_b: [{repeat: MOTION_WOK_TOSS_SOLO_TWICE, until: MOTION_PLACE_PLATE, wait: 2.0}]
       # [수정 2026-12-23] 주걱 잡기를 다음 구간으로 나눔: 마스터가 이 사이에 큐를 보고 기다리는 튀김을
       # 먼저 함(COOK_FRIED_CHICKEN_TOSS). 이 구간이 시작된 뒤 온 튀김은 볶음밥 다음
+      # [수정 2026-12-24] 사용자: 접시를 놓으면 하던 웍질을 기다리지 않고 바로 주걱. 튀김이 없으면 마스터가 앞 구간의
+      # 웍질을 끊지 않고 이 구간까지 이어 감(아래 cook_arm_b 의 WOK_STANDBY 를 보내지 않음, 되풀이의 동작·쉬는 시간이
+      # 앞 구간과 같아야 함). 튀김을 끼운 뒤에는 아래 목록 그대로
       - name: turner_toss
         cook_arm_a: [MOTION_PICK_TURNER]
         # 맨 앞 WOK_STANDBY: 이미 그 자세면 바로 끝남(웍질은 그 자세에서만 됨)
@@ -99,7 +128,8 @@ jobs:
   COOK_FRIED_CHICKEN_TOSS:
     phases:
       - name: fry
-        cook_arm_a: [{wait: 600.0, param: fry_time}, MOTION_COOK_FRIED_CHICKEN, MOTION_CELL_RETURN]
+        # [수정 2026-12-23] 맨 앞 접시 준비: 아래 COOK_FRIED_CHICKEN 과 같음
+        cook_arm_a: [MOTION_READY_FRY_PLATE, {wait: 600.0, param: fry_time}, MOTION_COOK_FRIED_CHICKEN, MOTION_CELL_RETURN]
         cook_arm_b: [{repeat: MOTION_WOK_TOSS_SOLO_TWICE, until: MOTION_CELL_RETURN, wait: 2.0}]
 
   # 치킨튀기기1215_02의 aa85 교시 31단계. 구버전 fried_chicken.json은 비교용으로 보존.
@@ -118,7 +148,9 @@ jobs:
   COOK_FRIED_CHICKEN:
     phases:
       - name: fry
-        cook_arm_a: [{wait: 600.0, param: fry_time}, MOTION_COOK_FRIED_CHICKEN]
+        # [수정 2026-12-23] 사용자: 튀김을 붓는 1번 칸에 접시가 있는지 먼저 보고, 없으면 2·3번 칸에서 옮김.
+        # 준비하는 동안도 튀겨지는 시간이라, 대기는 그 순간 남은 만큼만 함
+        cook_arm_a: [MOTION_READY_FRY_PLATE, {wait: 600.0, param: fry_time}, MOTION_COOK_FRIED_CHICKEN]
         # [수정 2026-12-21] aa1f 는 조리 순서에서 뺌(서빙 LOAD 로 이송, 볶음밥과 같음)
         # 원래: jetcobot_aa1f: [MOTION_REST]
       - name: handoff

@@ -44,6 +44,10 @@ I/F 목록에 없음). 피드백 진행률은 그대로.
   성공 뒤부터), 구간의 팔이 모두 끝나야 다음 구간. 한 팔이 실패하면 다른 팔 동작을
   취소하고 그 사유로 끝냄(자동 복구·재시도 없음). 하위 작업에 speed 를 싣지 않음.
   시작 전 세 팔 READY 확인만 하고 마스터 J6 사전 검사는 하지 않음(사용자 결정).
+
+[수정 2026-12-23] 실패·취소 뒤 복귀: 큐를 멈춰 두고 두 팔에 RECOVER_PLAN 을 물음. 둘 다 빈손·대기 자세면 큐를
+  이어 가고, 두 계획이 모두 auto 면 스스로 되돌리고, 아니면 관제의 RECOVER 를 기다림. RECOVER 는 어느 팔로 오든
+  두 팔 전체를 cell_motions.yaml 의 recover 순서로 되돌림. 복귀는 목표와 따로 도는 스레드 하나(_Recovery)가 함.
 """
 # [수정 2026-12-04] 정정 1: import 묶음을 가이드 순서로(ruff I001, 한 줄씩)
 import json
@@ -56,6 +60,7 @@ import signal
 import sys
 import threading
 import time
+import types
 
 from ament_index_python.packages import get_package_share_directory
 import rclpy
@@ -70,6 +75,7 @@ from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
+import yaml
 # [수정 2026-12-11] 작업 지시 49: 장면 상태 발행과 함께 DurabilityPolicy·
 # QoSProfile·String import 삭제
 
@@ -89,6 +95,8 @@ from frybot_arm.arm_motion import JOINTS
 # 셀 작업 시간표(TimelineRun)·CELL_JOBS·WOK_JOBS 는 지움
 from frybot_arm.cell_types import CELL_ID
 from frybot_arm.cell_types import Phase
+from frybot_arm.fms_watch import E_STOP
+from frybot_arm.fms_watch import FMS_LOST
 from frybot_arm.fms_watch import FmsWatch
 from frybot_interfaces.action import ArmJob
 from frybot_interfaces.msg import FleetHeartbeat
@@ -112,6 +120,11 @@ NAMED_PASS_KEYS = ('cook_task_id', 'menu', 'fry_time')
 # 튀김 전체는 대기 없이 180~210 s(추정)에 접시가 없으면 180 s 더 기다림: 바구니를 쥔
 # 구간에 300 s 취소가 나지 않게 관제 제한(420 s)보다 조금 짧게(aa85 탭 권고 12-21)
 NAMED_RESULT_SEC = {'MOTION_COOK_FRIED_CHICKEN': 400.0}
+# [수정 2026-12-23] 이 사유로 멈춘 뒤에는 스스로 복귀하지 않고 사람의 RECOVER 를 기다림
+HARD_STOPS = (E_STOP, FMS_LOST, SHUTDOWN_REASON)
+WAIT_RECOVER = 'WAIT_RECOVER'     # 자동 확인 결과: 사람의 RECOVER 를 기다림
+WOK_READY = 'MOTION_WOK_STANDBY'     # [수정 2026-12-24] 웍질 앞의 자세 확인. 끊지 않고 이어 가면 필요 없음
+RECOVER_MARK = f'두 팔 {cook_order.RECOVER}'     # 복귀가 쥔 팔의 _busy 표시
 
 
 def wait_sec(item: tuple, params: dict) -> float:
@@ -153,12 +166,142 @@ def cell_j6_paths(motion):
     return paths
 
 
+# [수정 2026-12-23] 신규
+class _Recovery:
+    """두 팔 복귀 한 번. _run_lanes·_dispatch 에 목표 핸들 대신 넘긴다.
+
+    마스터의 _recovery 하나가 상태를 나타낸다(모두 _busy_lock 안에서 바꿈).
+      진행 중   done 이 꺼짐. 두 팔 표시를 쥠. 온 RECOVER 는 여기에 붙음
+      답 대기   done 이 켜지고 hold 가 None. 성공을 관제에 답하기 전. 두 팔 표시를 쥠
+      큐 붙잡음 hold 시각까지. 답을 받은 관제가 다음 팔의 RECOVER 를 보낼 때까지 조리를 시작하지 않음
+    """
+
+    is_active = False       # 피드백은 내지 않음
+
+    def __init__(self, manual: bool) -> None:
+        self.request = ArmJob.Goal(job=cook_order.RECOVER, task_id=cook_order.RECOVER)
+        self.manual = manual            # 사람이 RECOVER 를 눌렀는지(아니면 마스터의 자동 확인)
+        self.goals = {}                 # 아직 답하지 않은 RECOVER: id → 목표 핸들(실행 콜백 전이면 None)
+        self.arms = set()               # 이 복귀에서 성공을 답한 팔
+        self.started = self.moved = self.canceled = False
+        self.notice = ''                # 복귀 뒤 사람이 치울 것
+        self.done, self.reason, self.hold = threading.Event(), '', None
+
+    @property
+    def is_cancel_requested(self) -> bool:
+        """아직 답하지 않은 목표가 취소됐는지(이미 답한 목표의 취소는 복귀를 끊지 않음)."""
+        return self.canceled or any(g.is_cancel_requested for g in tuple(self.goals.values()) if g)
+
+
+class _Carry:
+    """[수정 2026-12-24] 볶음밥이 접시를 놓은 뒤 주걱 구간까지 끊지 않고 이어 가는 웍질 하나.
+
+    접시 구간의 웍 팔 스레드가 다음 구간까지 그대로 돈다. 두 구간이 실패·멈춤 표시(sync)를 함께 써서, 한 팔이
+    실패하거나 취소되면 한 구간일 때와 똑같이 두 팔이 모두 멈춘다.
+    """
+
+    def __init__(self, gh, arm: str) -> None:
+        self.gh, self.arm = gh, arm
+        self.sync = [], threading.Lock(), threading.Event()     # _run_lanes 의 failed, lock, halt
+        self.thread = None                  # 웍질 스레드(접시 구간이 시작되면 생김)
+        self.where = None                   # 이어 간 구간의 (이름, 앞 시간 합)
+        self._until, self._decided = None, threading.Event()
+
+    def decide(self, until=None, where=None) -> None:
+        """접시를 놓은 뒤 웍질을 어떻게 할지 정한다. until: 이 동작이 끝날 때까지 이어 감, 없으면 하던 묶음까지만."""
+        self._until, self.where = until, where
+        self._decided.set()
+
+    def holding(self, placed: threading.Event) -> bool:
+        """접시는 놓았는데 아직 정하지 않았는지(이때 새 묶음을 시작하지 않음)."""
+        return placed.is_set() and not self._decided.is_set()
+
+    def over(self, placed: threading.Event) -> bool:
+        """새 묶음 없이 끝낼 때인지."""
+        return (placed.is_set() and self._decided.is_set()
+                and (self._until is None or self._until.is_set()))
+
+    def finish(self, reason: str = '') -> str:
+        """웍질이 끝나기를 기다린다. reason 이 있으면 하던 묶음도 멈춘다. 돌려주는 값: 'OK' 또는 첫 실패 사유."""
+        failed, lock, halt = self.sync
+        if reason:
+            with lock:
+                if not failed:
+                    failed.append(reason)
+                halt.set()
+        self.thread.join()
+        return failed[0] if failed else 'OK'
+
+
+class _ArmClient:
+    """팔 액션 클라이언트 껍데기. 움직이는 목표를 보내기 직전에 on_move 를 부르고, 구동부가 그 목표를 거절한 것이
+    확실하면 on_move 가 준 함수로 되돌린다(응답이 없으면 그대로 둠). RECOVER_PLAN 의 답 'PLAN ...' 은 action_wait 가
+    성공('OK ...')으로 보게 바꾼다."""
+
+    def __init__(self, client, on_move) -> None:
+        self._client, self._on_move = client, on_move
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+    def send_goal_async(self, goal, feedback_callback=None):
+        if goal.job not in (joint_motion.READY_JOB, wok_sync.CHECK, cook_order.RECOVER_PLAN):
+            undo = self._on_move(goal)
+
+            def answered(handle):
+                if not handle.accepted:
+                    undo()
+                return handle
+            return _Mapped(self._client.send_goal_async(goal, feedback_callback=feedback_callback),
+                           'result', answered)
+        future = self._client.send_goal_async(goal, feedback_callback=feedback_callback)
+        if goal.job != cook_order.RECOVER_PLAN:
+            return future
+        return _Mapped(future, 'result', lambda handle: _Mapped(
+            handle, 'get_result_async', lambda f: _Mapped(f, 'result', _plan_reply)))
+
+
+class _Mapped:
+    """객체의 메서드 하나의 반환값만 바꾸는 껍데기."""
+
+    def __init__(self, obj, method: str, change) -> None:
+        self._obj = obj
+        setattr(self, method, lambda: change(getattr(obj, method)()))
+
+    def __getattr__(self, name):
+        return getattr(self._obj, name)
+
+
+def _plan_reply(reply):
+    """액션 결과 응답의 'PLAN ...' 앞에 'OK ' 를 붙인 사본(그 밖에는 그대로)."""
+    res = reply.result
+    if not (res.success and res.reason.startswith('PLAN ')):
+        return reply
+    return types.SimpleNamespace(status=reply.status, result=ArmJob.Result(success=True, reason='OK ' + res.reason))
+
+
 # [수정 2026-12-11] 작업 지시 49: 장면 상태의 처음 값(cell_types.SCENE0)
 # 안내 주석 삭제(장면 상태 발행 삭제)
 
 
 class ArmMasterController(Node):
     """조리 팔 작업을 받아 팔별 Arm Controller 로 넘기는 노드."""
+
+    # [수정 2026-12-23] 두 팔 복귀 상태(값을 바꿀 때는 _busy_lock 을 잡음)
+    _recover_steps = None       # cell_motions.yaml 의 recover. 없으면 RECOVER 를 그 팔에 그대로 넘김
+    _cook_off = ''              # recover 설정이 틀린 이유. 있으면 조리와 조리 팔의 RECOVER 를 받아 움직이지 않고 끝냄
+    _carry = None               # [수정 2026-12-24] 볶음밥의 접시 구간에서 주걱 구간으로 이어 가는 웍질(_Carry)
+    _handoff_from = {}          # cell_motions.yaml 의 handoff_from: 셀 작업 → 인계 자리에 접시가 갈 수 있는 첫 동작
+    _recovery = None            # 두 팔 복귀의 상태 하나(_Recovery). 있으면 조리를 시작하지 않음
+    _auto_ok = False            # 이번 멈춤에서 스스로 복귀해도 되는지(정지·끊김, 복귀 실패 뒤에는 False)
+    _plan_seen = True           # 이번 멈춤에서 두 팔 계획을 한 번 읽었는지
+    _clear_first = False        # 사람이 치울 접시가 있음: 다시 누른 RECOVER 가 성공해야 지우고 큐를 이어 감
+    _poured = None              # 마지막 볶음밥이 웍을 붓기 시작했는지(None = 모름)
+    _check_first = False        # 켜진 뒤(마스터나 구동부) 첫 주문이 오면 두 팔 상태부터 확인함. 주문 전에는 움직이지 않음
+    _drivers = None             # 본 적 있는 구동부 액션 서버의 GID. 새 것이면 구동부가 다시 켜진 것(None = 보지 않음)
+    _check_at = 0.0             # 다음 자동 확인 시각(time.monotonic)
+    _beats = 0                  # 받은 생존 신호 수
+    _pause_beat = 0             # 멈췄을 때의 _beats
 
     def __init__(self) -> None:
         # [수정 2026-11-18] P2: 노드 이름을 실행 파일과 같게
@@ -203,7 +346,7 @@ class ArmMasterController(Node):
         self._fms_warned = False
         self.create_subscription(
             FleetHeartbeat, '/fms/heartbeat',
-            lambda m: self._fms.beat(m.estop), 10, callback_group=cb)
+            lambda m: self._on_beat(m.estop), 10, callback_group=cb)
         # [수정 2026-12-11] 작업 지시 48 E(T-115): IK 안무(_chor)·웍질
         # 상태(_wok_at_hold, _wok_arm)와 파라미터 cell_plan·cell_config 삭제.
         # 한 팔 궤적 작업 계획(_motion)만 남김(실패하면 로그 뒤 키프레임 없이
@@ -219,9 +362,10 @@ class ArmMasterController(Node):
         self._busy = {}
         # [수정 2026-12-22] 사용자 지시: 종료 미확인 잠금(_unconfirmed) 삭제. 푸는 길이 없어 신호가 잠깐 끊기면
         # 마스터를 다시 켤 때까지 새 작업을 거절했음. 새 작업 전에는 전처럼 각 팔에 준비 확인(READY)을 물음
-        self._order = cook_order.CookOrder()   # 조리 주문 큐(FIFO, 볶음밥 사이에 튀김 끼우기)
+        self._order = cook_order.CookOrder()   # 조리 주문 큐(볶음밥 먼저, 볶음밥 사이에 튀김 끼우기)
         self._plan = {}                        # 볶음밥 사이에 끼운 튀김 → 실제로 할 동작 이름
         self._pending = {}
+        self._recover_goals = {}               # 아직 실행하지 않은 RECOVER 목표 → 붙은 복귀
         self._busy_lock = threading.Lock()
         self.create_timer(.5, self._expire_pending, callback_group=cb)
         # [수정 2026-12-14] 작업 지시 54(T-122)(R09-19): 노드 종료 표시. 켜지면
@@ -233,6 +377,12 @@ class ArmMasterController(Node):
         # [수정 2026-12-02] 셀 동작(두 팔 협동 동작 파일)
         self._motions = self._load_motions(
             p('cell_motions', '').value, p('wok_order_sim', False).value)
+        # [수정 2026-12-23] 두 팔 복귀 순서와, 멈춘 큐를 이어 갈 수 있는지 보는 확인
+        self._recover_steps = self._load_recover(self.get_parameter('cell_motions').value)
+        self._drivers = set()
+        if self._recover_steps:
+            self._check_before_next()
+        self.create_timer(.5, self._check_paused, callback_group=cb)
         self._clock_pub = self.create_publisher(String, wok_sync.TOPIC, 1)
         self._j6_lock = threading.Lock()
         self._j6 = {}
@@ -326,6 +476,45 @@ class ArmMasterController(Node):
             self.get_logger().error('COOK_FRIED_RICE 비활성화: 웍질 자료 또는 연결 자세 불일치')
         return motions
 
+    # [수정 2026-12-23] 신규
+    def _read_handoff(self, raw) -> dict:
+        """handoff_from 을 읽는다. 그 작업 순서에 없는 동작이면 오류를 남기고 뺀다(아무 동작이나 나간 뒤부터로 봄)."""
+        out = {}
+        for job, motion in (raw if isinstance(raw, dict) else {}).items():
+            phases = self._motions.get(job, {}).get('phases') or ()
+            if any(i[:2] == ('motion', motion) for _, lanes in phases for lane in lanes.values() for i in lane):
+                out[job] = motion
+            else:
+                self.get_logger().error(f'cell_motions.yaml handoff_from: {job} 순서에 {motion} 이 없어 쓰지 않음')
+        return out
+
+    def _load_recover(self, path: str):
+        """cell_motions.yaml 의 recover 를 읽는다.
+
+        Args:
+            path: cell_motions.yaml 경로. 비우면 설치된 기본 파일.
+
+        Returns:
+            cook_order.Step 목록. 없거나 틀리면 None 이고 오류를 남김. 실패 뒤 되돌릴 길이 없으므로 조리는 받아서
+            NOT_STARTED 로 끝내고, 조리 팔의 RECOVER 도 하위로 보내지 않고 이유와 함께 실패로 끝낸다(_cook_off).
+        """
+        if not any(job in self._motions for job in cook_order.JOBS):
+            return None
+        path = path or os.path.join(get_package_share_directory('frybot_arm'), 'config', 'cell_motions.yaml')
+        try:
+            with open(path, encoding='utf-8') as f:
+                data = yaml.safe_load(f) or {}
+            self._handoff_from = self._read_handoff(data.get('handoff_from'))
+            steps = cook_order.recover_steps(data.get('recover'), self._motions[cook_order.RICE])
+            missing = set(cook_order.recover_arms(steps)) - self._arms.keys()
+            if missing:
+                raise ValueError(f'arm_ids 에 없는 팔: {sorted(missing)}')
+        except (OSError, ValueError, KeyError, yaml.YAMLError) as exc:
+            self._cook_off = f'RECOVER_CONFIG {type(exc).__name__}: {exc}'
+            self.get_logger().error(f'cell_motions.yaml 의 recover 를 쓸 수 없어 조리를 시작하지 않음: {exc}')
+            return None
+        return steps
+
     # [수정 2026-12-11] 작업 지시 48 E(T-115): _setup_cell(cook_cell.yaml 배치와
     # IK 자세 표) 삭제. _setup_motion 은 팔 목록(arm_ids)으로 궤적 계획만
     def _setup_motion(self):
@@ -414,6 +603,10 @@ class ArmMasterController(Node):
         """
         arms = self._goal_arms(goal)
         with self._busy_lock:
+            if goal.job == cook_order.RECOVER and goal.arm_id in cook_order.recover_arms(self._recover_steps):
+                return self._claim_recover(goal)
+            if self._recover_off(goal):
+                return GoalResponse.ACCEPT      # 팔을 쓰지 않음. _execute 가 이유를 답함
             # [수정 2026-12-23] 사용자: 관제는 주문 한 건을 한 번만 보냄. 앞 조리가 있으면 거절하지 않고 큐에
             # 세우고, 차례가 되면 _execute 가 시작함(전에는 WAIT 로 답하고 관제가 다시 물었음)
             cook = goal.arm_id == CELL_ID and goal.job in cook_order.JOBS
@@ -421,7 +614,9 @@ class ArmMasterController(Node):
             if cook and self._order.has(goal.task_id):
                 self.get_logger().warning(f'{goal.job}({goal.task_id}) rejected: already queued or running')
                 return GoalResponse.REJECT
-            if cook and not self._order.idle():
+            # 큐가 멈춰 있거나 두 팔 복귀 중이면 큐에 세워 두 팔이 대기 자세로 온 뒤 시작
+            if cook and (not self._order.idle() or self._order.paused or self._recovering()):
+                self._check_at = 0.0
                 self._order.add(id(goal), goal.job, goal.task_id)
                 self._pending[id(goal)] = (goal, time.monotonic())
                 self.get_logger().info(
@@ -440,6 +635,11 @@ class ArmMasterController(Node):
             self._mark_busy(goal, arms)
         return GoalResponse.ACCEPT
 
+    def _recover_off(self, goal: ArmJob.Goal) -> bool:
+        """recover 설정이 틀려, 두 팔을 순서대로 되돌릴 수 없는 조리 팔의 RECOVER 인지."""
+        return bool(self._cook_off and goal.job == cook_order.RECOVER
+                    and goal.arm_id in {arm for arm, _, _ in cook_order.RECOVER_ORDER})
+
     def _mark_busy(self, goal: ArmJob.Goal, arms: list) -> None:
         """쓰는 팔에 작업 이름을 적는다(잠금은 부르는 쪽이 잡음)."""
         for a in arms:
@@ -454,14 +654,12 @@ class ArmMasterController(Node):
 
         Returns:
             '' 면 시작해도 됨(팔 표시까지 마침, 볶음밥 사이에 끼운 튀김이면 _plan 에 적음). 아니면 멈출 사유
-            (취소·정지·종료, 앞 조리가 멈춤)이고 큐에서 빠짐.
+            (취소·정지·종료)이고 큐에서 빠짐. 앞 조리가 실패해 큐가 멈춰 있으면 풀릴 때까지 기다림.
         """
         goal, key = gh.request, id(gh.request)
         while True:
             reason = self._stop_reason(gh)
             with self._busy_lock:
-                if not reason and key in self._order.halted:
-                    reason = cook_order.PREV_FAILED     # 앞 조리가 멈춤: 저절로 이어 가지 않음
                 if reason:
                     self._order.leave(key)
                     return reason
@@ -470,7 +668,8 @@ class ArmMasterController(Node):
                     return ''
                 arms = self._goal_arms(goal)
                 # 팔이 바깥 작업(대기 자세 복귀 등) 중이면 끝날 때까지 기다림
-                if self._order.ready(key) and not any(a in self._busy for a in arms):
+                if (self._order.ready(key) and not self._recovering()
+                        and not any(a in self._busy for a in arms)):
                     self._order.begin(key)
                     self._mark_busy(goal, arms)
                     return ''
@@ -502,13 +701,361 @@ class ArmMasterController(Node):
             if not self._order.insert_ok:
                 return self._stop_reason(gh) or cook_order.FRY_FAILED
 
+    # [수정 2026-12-24] 신규
+    @staticmethod
+    def _carry_arm(lanes: dict, after: dict) -> str:
+        """이 구간의 되풀이를 주걱 구간까지 끊지 않고 이어 갈 팔.
+
+        Args:
+            lanes: 이 구간의 팔별 할 일.
+            after: 다음 구간의 팔별 할 일.
+
+        Returns:
+            다음 구간에 주걱 잡기가 있고 두 구간이 같은 동작·같은 쉬는 시간의 되풀이로 끝나는 팔(다음 구간의
+            되풀이 앞에는 대기 자세 확인만 있어야 함). 없으면 ''(전처럼 구간이 모두 끝나야 넘어감).
+        """
+        if not _has_turner(after):
+            return ''
+        for arm, lane in lanes.items():
+            nxt = after.get(arm) or [('',)]
+            if (lane[-1][0] == nxt[-1][0] == 'repeat' and lane[-1][1::2] == nxt[-1][1::2]
+                    and all(i[:2] == ('motion', WOK_READY) for i in nxt[:-1])):
+                return arm
+        return ''
+
+    # [수정 2026-12-24] 신규
+    def _after_plate(self, gh: ServerGoalHandle, carry: _Carry) -> str:
+        """접시를 놓은 순간 큐를 한 번 본다. 웍 팔은 아직 웍질 중일 수 있다.
+
+        기다리는 튀김이 있으면 하던 웍질 묶음까지만 하고(끼운 튀김도 웍질을 하므로 겹치지 않게) 튀김을 먼저 한다.
+        없으면 웍질을 끊지 않고 바로 주걱으로 간다. 이 뒤에 온 튀김은 볶음밥 다음이다.
+
+        Args:
+            gh: 볶음밥의 목표 핸들.
+            carry: 이어 가는 웍질.
+
+        Returns:
+            'OK' 면 이어서 주걱을 잡음. 아니면 멈출 사유(웍질도 멈춘 뒤 돌려줌).
+        """
+        reason = self._stop_reason(gh)
+        if reason:
+            return carry.finish(reason)
+        with self._busy_lock:
+            fry = any(job == cook_order.FRY for job, _ in self._order._line.values())
+        if not fry:
+            return 'OK'
+        self._carry = None          # 주걱 구간은 대기 자세 확인부터 새로 시작
+        carry.decide()
+        reason = carry.finish()
+        return self._fry_first(gh) if reason == 'OK' else reason
+
+    # ---- [수정 2026-12-23] 신규: 두 팔 복귀와 멈춘 큐 ----
+
+    def _on_beat(self, estop) -> None:
+        """생존 신호를 반영한다. 끊겼었거나 비상 정지면 이번 멈춤에서는 스스로 복귀하지 않는다."""
+        lost = self._fms.reason()
+        self._fms.beat(estop)
+        with self._busy_lock:
+            self._beats += 1
+            self._halt(self._fms.reason() or lost)
+
+    def _halt(self, reason: str) -> None:
+        """정지 사유가 있으면, 끝났지만 아직 큐를 이어 가지 않은 복귀를 멈춘 큐로 되돌린다(잠금은 부르는 쪽)."""
+        if reason:
+            self._auto_ok = False
+            if self._recovering() and self._recovery.done.is_set():
+                self._close_recovery(self._recovery, reason)
+
+    def _recovering(self) -> bool:
+        """두 팔 복귀 때문에 조리를 시작하면 안 되는지(잠금은 부르는 쪽이 잡음)."""
+        rec = self._recovery
+        if rec is not None and rec.hold is not None and time.monotonic() >= rec.hold:
+            self._recovery = None
+        return self._recovery is not None
+
+    def _claim_recover(self, goal: ArmJob.Goal) -> GoalResponse:
+        """관제의 RECOVER 를 받을지 정한다(잠금은 부르는 쪽이 잡음).
+
+        복귀가 진행 중이면 거기에 붙고, 아니면 새로 시작해 계획부터 다시 읽는다. 조리가 돌고 있으면 그 조리가
+        쓰지 않는 팔이어도 거절한다(두 팔 간섭). 큐에서 기다리기만 하는 조리는 막지 않는다.
+        """
+        rec = self._recovery if self._recovering() else None
+        if rec is not None and not rec.done.is_set():
+            rec.manual = True
+        else:
+            used = {a: w for a, w in self._busy.items()
+                    if a in cook_order.recover_arms(self._recover_steps) and w != RECOVER_MARK}
+            if used or self._order.cooking():
+                self.get_logger().warning(f'{goal.arm_id}/{goal.job} rejected: arm busy '
+                                          + ', '.join(f'{a} <- {w}' for a, w in used.items()))
+                return GoalResponse.REJECT
+            rec = self._new_recovery(True)
+        rec.goals[id(goal)] = None
+        self._recover_goals[id(goal)] = rec
+        self._pending[id(goal)] = (goal, time.monotonic())
+        return GoalResponse.ACCEPT
+
+    def _new_recovery(self, manual: bool) -> _Recovery:
+        """복귀를 만들고 두 팔을 표시한다(잠금은 부르는 쪽이 잡음)."""
+        self._recovery = rec = _Recovery(manual)
+        self._busy.update(dict.fromkeys(cook_order.recover_arms(self._recover_steps), RECOVER_MARK))
+        return rec
+
+    def _close_recovery(self, rec: _Recovery, reason: str) -> None:
+        """복귀를 끝낸다. 큐를 멈추거나 이어 가는 곳은 여기뿐이다(잠금은 부르는 쪽이 잡음).
+
+        성공이면 큐를 이어 가되, 관제에 답했으면 다음 팔의 RECOVER 가 올 수 있게 accept_timeout_sec 동안 붙잡는다
+        (이 복귀에서 두 팔 모두 답했거나 'RECOVERING' 으로만 답했으면 올 것이 없어 바로 이어 감).
+        """
+        rec.reason, self._recovery = reason, None
+        for arm in [a for a, w in self._busy.items() if w == RECOVER_MARK]:
+            del self._busy[arm]
+        self._order.paused = reason != 'OK'
+        if reason == 'OK':
+            self._check_first = False       # 두 팔을 확인했으니 켜진 뒤의 첫 확인도 끝남
+            self._clear_first = self._clear_first and not rec.manual
+            if rec.arms and rec.arms != set(cook_order.recover_arms(self._recover_steps)):
+                rec.hold, self._recovery = time.monotonic() + self._accept_sec, rec
+
+    def _check_before_next(self) -> None:
+        """켜지기 전에 팔이 무엇을 들고 멈췄는지 모르므로, 다음 조리 전에 두 팔 계획을 확인하게 큐를 멈춰 둔다."""
+        self._order.paused, self._check_first = True, True
+        self._auto_ok, self._plan_seen, self._pause_beat = True, False, self._beats
+
+    def _new_drivers(self) -> bool:
+        """처음 보는 조리 팔 구동부가 있는지(다시 켜지면 액션 서버의 GID 가 바뀜). 잠금 밖에서 부른다.
+
+        복귀하는 동안에는 보지 않고 끝난 뒤에 봄(그 사이 켜진 구동부를 복귀 성공이 확인한 것으로 지우지 않게).
+        """
+        rec = self._recovery
+        if self._drivers is None or self.stopping.is_set() or rec is not None and rec.hold is None:
+            return False
+        seen = {bytes(i.endpoint_gid) for a in cook_order.recover_arms(self._recover_steps)
+                for i in self.get_publishers_info_by_topic(f'/{a}/arm_job/_action/status')}
+        new = seen - self._drivers
+        self._drivers |= new
+        return bool(new)
+
+    def _check_paused(self) -> None:
+        """멈춰 둔 큐가 있으면 두 팔 상태를 확인하는 자동 복귀를 시작한다(여기서 기다리지 않음).
+
+        조리가 실패한 직후, 팔을 쓰던 작업이 끝났을 때, 새 주문이 왔을 때 본다. 기다리는 주문이 있거나 두 팔의
+        계획을 아직 못 읽었으면 ready_timeout_sec 마다 다시 본다. 마스터나 구동부가 켜진 뒤에는 첫 주문이 왔을 때 본다.
+        """
+        new = self._new_drivers()
+        with self._busy_lock:
+            if new:
+                self.get_logger().info('조리 팔 구동부가 새로 켜짐: 다음 조리 전에 두 팔 상태를 확인함')
+                self._check_before_next()
+            stop = SHUTDOWN_REASON if self.stopping.is_set() else self._fms.reason()
+            self._halt(stop)
+            if (stop or not self._recover_steps or not self._order.paused or self._recovering()
+                    or self._order.cooking() or time.monotonic() < self._check_at
+                    or self._check_first and not self._order.waiting()
+                    or any(a in self._busy for a in cook_order.recover_arms(self._recover_steps))):
+                return
+            self._check_first = False
+            rec = self._new_recovery(False)
+            rec.started = True
+        self._start_recovery(rec)
+
+    def _start_recovery(self, rec: _Recovery) -> None:
+        """복귀 스레드를 띄운다."""
+        threading.Thread(target=self._recover_run, args=(rec,), daemon=True, name='recover').start()
+
+    def _execute_recover(self, gh: ServerGoalHandle, rec: _Recovery, accepted: float) -> ArmJob.Result:
+        """관제의 RECOVER 하나에 한 번 답한다. 복귀 자체는 _recover_run 이 한다.
+
+        관제는 RECOVER 의 task_id 를 늘 같은 값으로 보내므로, 답이 늦어 다음 요청의 답으로 읽히지 않게
+        goal.duration(0 이면 끝까지)이 지나거나 취소되면 복귀가 끝나지 않았어도 바로 답한다.
+
+        Args:
+            gh: RECOVER 목표 핸들.
+            rec: 이 목표가 붙은 복귀.
+            accepted: 목표를 받은 시각(time.monotonic).
+
+        Returns:
+            복귀 결과, 아직이면 'RECOVERING ...'(복귀는 이어짐).
+        """
+        with self._busy_lock:
+            rec.goals[id(gh.request)] = gh
+            first, rec.started = not rec.started, True
+        if first:
+            self._start_recovery(rec)
+        end = accepted + gh.request.duration if gh.request.duration > 0 else math.inf
+        while not (rec.done.wait(_POLL_SEC) or gh.is_cancel_requested or time.monotonic() >= end):
+            pass
+        with self._busy_lock:
+            del rec.goals[id(gh.request)]
+            stop = self._stop_reason(gh)
+            if not rec.done.is_set():
+                rec.canceled = rec.canceled or stop == 'CANCELED'
+                reason = stop or 'RECOVERING 두 팔 복귀 진행 중'
+            else:
+                reason = rec.reason if rec.reason != 'OK' else stop or 'OK'
+                if self._recovery is rec:       # 답 대기: 답하는 지금 큐를 정함
+                    rec.arms.add(gh.request.arm_id)
+                    if reason != 'OK' or not rec.goals:
+                        self._close_recovery(rec, reason)
+        # 멈출 사유는 큐를 정할 때 함께 봤음. 여기서 다시 보면 큐와 답이 어긋남
+        return self._finish(gh, gh.request.job, reason, recheck=False)
+
+    def _recover_run(self, rec: _Recovery) -> None:
+        """복귀 스레드: 끝까지 하고 결과를 남긴다."""
+        while not rec.done.is_set():
+            manual = rec.manual
+            try:
+                reason = self._recover_all(rec)
+            except Exception as exc:   # noqa: BLE001  표시가 남아 팔이 잠기지 않게
+                reason = f'RECOVER_ERROR {type(exc).__name__}: {exc}'
+            with self._busy_lock:
+                # 자동 확인에 사람의 RECOVER 가 붙었으면 다시 함(웍 팔 base 까지)
+                if manual or not rec.manual or reason not in ('OK', WAIT_RECOVER):
+                    self._end_recovery(rec, reason)
+        self.get_logger().info(f'두 팔 복귀({"관제" if rec.manual else "자동 확인"}) -> {rec.reason}')
+
+    def _end_recovery(self, rec: _Recovery, reason: str) -> None:
+        """복귀 결과를 정한다. 성공인데 답할 목표가 있으면 답할 때까지 두 팔을 쥔다(잠금은 부르는 쪽이 잡음)."""
+        if reason == 'OK':
+            reason = self._stop_reason(rec) or 'OK'     # 마지막 확인 뒤에 온 정지
+        if rec.notice:
+            # 접시가 남아 있음. 다른 팔이 실패해도 잊지 않고 사유에 함께 알림
+            self._clear_first = True
+            clear = f'{rec.notice} (치운 뒤 다시 대기 자세로)'
+            reason = f'NEED_PERSON {clear}' if reason == 'OK' else f'{reason}; {clear}' if rec.manual else reason
+        if rec.moved or rec.manual or reason in HARD_STOPS:
+            self._auto_ok = False
+        again = self._order.waiting() or not self._plan_seen
+        self._check_at = time.monotonic() + self._ready_sec if again else math.inf
+        rec.reason = reason
+        if reason != 'OK' or not rec.goals:
+            self._close_recovery(rec, reason)
+        rec.done.set()
+
+    def _ask_arms(self, rec: _Recovery, job: str) -> tuple:
+        """두 팔에 움직이지 않는 작업(READY, RECOVER_PLAN)을 묻는다. (실패 사유, {팔: 결과})."""
+        arms = cook_order.recover_arms(self._recover_steps)
+        requests = {a: (ArmJob.Goal(task_id=rec.request.task_id, arm_id=a, job=job), None) for a in arms}
+        return self._dispatch(rec, requests, self._ready_sec)
+
+    def _recover_plans(self, rec: _Recovery) -> tuple:
+        """두 팔의 RECOVER_PLAN 을 읽는다.
+
+        Returns:
+            (실패 사유, {팔: 계획}). 사람이 해야 할 일이 있으면 사유가 'NEED_PERSON <이유>'.
+        """
+        reason, replies = self._ask_arms(rec, cook_order.RECOVER_PLAN)
+        if reason:
+            return reason, {}
+        try:
+            plans = {a: cook_order.read_plan(r.reason) for a, r in replies.items()}
+        except ValueError as exc:
+            return f'RECOVER_PLAN_BAD {exc}', {}
+        self.get_logger().info(f'RECOVER_PLAN {plans}')
+        with self._busy_lock:
+            self._plan_seen = True
+        for plan in plans.values():
+            if plan.get('need_person'):
+                return f'NEED_PERSON {plan["need_person"]}', plans
+            if plan['holding'] == 'unknown':
+                return 'NEED_PERSON 무엇을 들고 있는지 모름', plans
+            # 접시를 되돌리지 않고 두고 오면 사람이 치워야 함
+            left = self._poured is not False and set(plan['parts']) & set(plan.get('skip', ()))
+            rec.notice = rec.notice or str(plan.get('notice') or '') or (
+                '접시에 볶음밥이 담겼을 수 있음, 접시를 치워야 함' if left else '')
+        return '', plans
+
+    def _recover_all(self, rec: _Recovery) -> str:
+        """두 팔을 정한 순서로 대기 자세까지 되돌린다.
+
+        순서마다 계획을 다시 읽고, 그 팔이 다음에 할 part 일 때만 보낸다. 한 팔이 실패하면 거기서 끝낸다.
+
+        Returns:
+            'OK'(두 팔이 빈손·대기 자세인 것을 확인함), WAIT_RECOVER(자동으로 하면 안 됨) 또는 실패 사유.
+        """
+        def stopped() -> str:
+            return self._stop_reason(rec)
+
+        reason = self._fms.wait_first(lambda: bool(stopped())) or stopped()
+        if reason:
+            return reason
+        # 정지 미확인·연결 끊김은 구동부가 READY 에서 풀어 줌. 앞 작업의 정지 확인이 action_wait 의 취소 대기(2 s)보다
+        # 길면 구동부가 아직 그 작업을 쥐고 있어 거절함: 움직이지 않는 READY 만 ready_timeout_sec 까지 다시 물음
+        end = time.monotonic() + self._ready_sec
+        while True:
+            reason, _ = self._ask_arms(rec, joint_motion.READY_JOB)
+            reason = stopped() or reason
+            if reason != 'REJECTED' or time.monotonic() >= end:
+                break
+            time.sleep(self._ready_sec / 10)
+        if reason:
+            return reason
+        reason, plans = self._recover_plans(rec)
+        if reason:
+            return reason
+
+        def left() -> dict:
+            return cook_order.recover_todo(self._recover_steps, plans, rec.manual, self._poured)
+
+        if not rec.manual:
+            if self._clear_first or rec.notice:
+                return WAIT_RECOVER
+            if not all(p['auto'] or cook_order.at_rest(p) and not left()[a] for a, p in plans.items()):
+                return WAIT_RECOVER
+            if any(left().values()):
+                reason = self._auto_allowed(rec)
+                if reason:
+                    return reason
+        for step in self._recover_steps:
+            todo = left()
+            lanes = cook_order.recover_lanes(step, todo)
+            if not lanes:
+                continue
+            rec.moved = True
+            reason = self._run_lanes(rec, step.name, lanes, {}, 0.0, 0.0)
+            if reason != 'OK':
+                return reason
+            reason, plans = self._recover_plans(rec)
+            if reason:
+                return reason
+        off = [a for a, p in plans.items() if not cook_order.at_rest(p)]
+        return f'NOT_AT_REST {", ".join(off)}' if off else stopped() or 'OK'
+
+    def _auto_allowed(self, rec: _Recovery) -> str:
+        """스스로 움직여도 되는지 본다.
+
+        관제의 전체 정지는 작업 취소가 먼저 오고 정지 목록(생존 신호)이 뒤에 올 수 있다. 멈춘 뒤 생존 신호를 두 번
+        받아(두 번째는 멈춘 뒤에 보낸 것) 정지가 아닌 것을 확인하고 움직인다.
+
+        Returns:
+            '' 면 움직여도 됨. 아니면 WAIT_RECOVER 또는 멈출 사유.
+        """
+        while True:
+            reason = self._stop_reason(rec)
+            if reason:
+                return reason
+            with self._busy_lock:
+                if rec.manual:
+                    return ''
+                if not self._auto_ok:
+                    return WAIT_RECOVER
+                if not self._fms.ever or self._beats >= self._pause_beat + 2:
+                    return ''
+            time.sleep(_POLL_SEC)
+
     def _expire_pending(self):
         # 수락 응답 전송 자체가 실패하면 rclpy는 execute 콜백을 호출하지 않는다.
         with self._busy_lock:
             for key, (goal, accepted) in list(self._pending.items()):
                 if time.monotonic() - accepted > self._accept_sec:
                     del self._pending[key]
-                    if key in self._order.waiting() or key == self._order.inserted:
+                    if goal.job == cook_order.RECOVER and key in self._recover_goals:
+                        # [수정 2026-12-23] 시작하지 못한 두 팔 복귀
+                        rec = self._recover_goals.pop(key)
+                        del rec.goals[key]
+                        if not rec.goals and rec is self._recovery and (rec.done.is_set() or not rec.started):
+                            self._close_recovery(rec, rec.reason or 'ARM_TIMEOUT')
+                    elif key in self._order.waiting() or key == self._order.inserted:
                         self._order.leave(key)      # 큐에서 기다리던 주문: 팔 표시는 앞 조리의 것
                     else:
                         self._order.leave(key)
@@ -516,14 +1063,23 @@ class ArmMasterController(Node):
                             self._busy.pop(arm, None)
                     self.get_logger().warning(f'{goal.job} 실행 전 수락 만료')
 
-    def _release(self, goal: ArmJob.Goal, ok: bool = False) -> None:
+    def _release(self, goal: ArmJob.Goal, ok: bool = False, reason: str = '') -> None:
         """작업이 쓰던 팔 표시를 지운다(결과를 돌려주기 전)."""
         with self._busy_lock:
             # 볶음밥 사이에 끼운 튀김이면 팔 표시는 볶음밥의 것이라 그대로 둠
             if self._plan.pop(id(goal), None) is None:
                 for a in self._goal_arms(goal):
                     self._busy.pop(a, None)
+            # [수정 2026-12-23] 멈춘 큐를 이어 갈 수 있는지 볼 준비
+            if id(goal) in (self._order.now, self._order.inserted):
+                if not ok:
+                    if not self._order.paused:
+                        self._auto_ok, self._plan_seen = True, False
+                    if reason in HARD_STOPS:
+                        self._auto_ok = False
+                    self._pause_beat, self._check_first = self._beats, False     # 실패 뒤의 확인이 대신함
             self._order.end(id(goal), ok)
+            self._check_at = 0.0        # 팔을 쓰던 작업이 끝났으니 다시 확인
 
     # [수정 2026-12-11] 작업 지시 47 C-5(T-109): 본문은 _run_goal, 여기서는
     # 끝난 뒤(결과를 돌려주기 전) 팔 표시를 지움
@@ -534,30 +1090,51 @@ class ArmMasterController(Node):
             gh: Task Manager 가 보낸 목표의 핸들.
 
         Returns:
-            _run_goal 의 결과.
+            _run_goal 의 결과. [수정 2026-12-23] 팔에 움직이는 목표를 보낸 적 없이 끝난 조리는 어떤 길로 끝나도,
+            움직였어도 접시가 인계 자리에 갈 수 있는 동작(handoff_from) 전에 취소·정지된 조리는 사유가
+            NOT_STARTED(관제가 받는 곳 칸을 돌려줌). 실제 사유는 로그에 남긴다. 큐를 멈추는 판정(_release)은 이미
+            실제 사유로 끝났으므로 이 답에 영향받지 않는다.
         """
+        goal, key = gh.request, id(gh.request)
+        if self._recover_off(goal):
+            return self._finish(gh, goal.job, self._cook_off)
         with self._busy_lock:
-            claim = self._pending.pop(id(gh.request), None)
-            queued = (id(gh.request) in self._order.waiting()
-                      or id(gh.request) == self._order.inserted)
+            claim = self._pending.pop(key, None)
+            queued = key in self._order.waiting() or key == self._order.inserted
+            rec = self._recover_goals.pop(key, None) if goal.job == cook_order.RECOVER and claim else None
+        if rec is not None:     # [수정 2026-12-23] 두 팔 복귀
+            return self._execute_recover(gh, rec, claim[1])
+        result = self._execute_claimed(gh, claim, queued)
+        with self._busy_lock:
+            moved, out = self._order.pop_moved(key)
+        if (goal.arm_id == CELL_ID and goal.job in cook_order.JOBS and not result.success
+                and (not moved or not out and result.reason in ('CANCELED', *HARD_STOPS))):
+            self.get_logger().info(f'{goal.job}({goal.task_id}) '
+                                   f'{"접시를 내놓기 전에 멈춤" if moved else "시작하지 않음"}: {result.reason}')
+            result.reason = cook_order.NOT_STARTED
+        return result
+
+    def _execute_claimed(self, gh: ServerGoalHandle, claim, queued: bool) -> ArmJob.Result:
+        """받은 작업 하나를 차례를 기다려 실행한다. claim: _pending 의 값(만료됐으면 None), queued: 큐에 섰는지."""
+        job = gh.request.job
         if claim is None:
-            return self._finish(gh, gh.request.job, 'REJECTED')
+            return self._finish(gh, job, 'REJECTED')
         if queued:      # [수정 2026-12-23] 큐에 선 조리: 차례가 될 때까지 쥐고 있음
             reason = self._wait_turn(gh)
             if reason:
-                result = self._finish(gh, gh.request.job, reason)
-                if reason == 'CANCELED':
-                    result.reason = cook_order.NOT_STARTED
-                return result
-        ok = False
+                return self._finish(gh, job, reason)
+        ok, why = False, ''
         try:
+            if self._cook_off and job in cook_order.JOBS:
+                ok = True       # 움직이지 않았으니 큐를 멈추지 않음
+                return self._finish(gh, job, self._cook_off)
             if not queued and time.monotonic() - claim[1] > self._accept_sec:
-                return self._finish(gh, gh.request.job, 'ARM_TIMEOUT')
+                return self._finish(gh, job, 'ARM_TIMEOUT')
             result = self._run_goal(gh)
-            ok = bool(getattr(result, 'success', False))
+            ok, why = bool(getattr(result, 'success', False)), getattr(result, 'reason', '')
             return result
         finally:
-            self._release(gh.request, ok)
+            self._release(gh.request, ok, why)
 
     def _run_goal(self, gh: ServerGoalHandle) -> ArmJob.Result:
         """작업을 해당 팔에 넘기고 끝날 때까지 기다린다.
@@ -610,10 +1187,19 @@ class ArmMasterController(Node):
         # [수정 2026-12-19] stop: 멈출 사유를 돌려주는 함수(이름 동작 순서에서 다른 팔
         # 목록이 실패하면 이 팔도 멈추게). 없으면 상위 목표의 취소·정지·종료만 봄
         return action_wait.dispatch(
-            self._arms, requests, stop or (lambda: self._stop_reason(gh)), self.get_logger(),
+            {a: _ArmClient(self._arms[a], lambda child: self._mark_moved(gh, child)) for a in requests},
+            requests, stop or (lambda: self._stop_reason(gh)), self.get_logger(),
             server_wait=self._server_wait, accept_sec=self._accept_sec,
             result_sec=timeout or self._result_sec, pulse=pulse,
             on_fail=on_fail)
+
+    def _mark_moved(self, gh, child: ArmJob.Goal):
+        """조리가 팔에 움직이는 목표(child)를 보냄(NOT_STARTED 로 끝낼지 가르는 데만 씀). 되돌리기 함수를 돌려준다."""
+        goal = getattr(gh, 'request', None)
+        if goal is not None and goal.job in cook_order.JOBS:
+            first = self._handoff_from.get(self._plan.get(id(goal), goal.job), child.job)
+            return self._order.mark_moved(id(goal), child.job == first)
+        return lambda: None
 
     def _check_arms(self, gh, motion):
         """그리퍼 전용 단계도 포함한다. 구버전의 일반 OK는 준비 응답이 아니다."""
@@ -787,6 +1373,7 @@ class ArmMasterController(Node):
 
         시작 전에 순서의 팔 모두에 준비 확인(READY)을 보낸다. 구간마다 팔별
         목록을 동시에 실행하고, 구간의 팔이 모두 끝나야 다음 구간으로 간다.
+        [수정 2026-12-24] 볶음밥이 접시를 놓은 뒤에는 하던 웍질을 기다리지 않고 주걱으로 간다(_after_plate).
 
         Args:
             gh: 셀 작업 목표 핸들.
@@ -803,9 +1390,10 @@ class ArmMasterController(Node):
         # (관제가 speed 를 보내도 넘기지 않음: 속도는 각 팔의 설정)
         up = job_params.load_or_empty(goal.params_json)
         base = {k: up[k] for k in NAMED_PASS_KEYS if k in up}
+        if goal.job == cook_order.RICE:
+            self._poured = False
         if goal.job == cook_order.FRY and 'fry_time' in base:
-            # [수정 2026-12-23] 큐에서 기다리는 동안 이미 튀겨진 시간을 뺌
-            base['fry_time'] = max(0.1, base['fry_time'] - self._order.fried_sec(id(goal)))
+            base['fry_time'] = self._fry_left(goal)     # 시작할 때 남은 시간(계획용). 대기할 때 다시 계산함
         def seconds(item):
             return wait_sec(item, base) if item[0] == 'wait' else item[-1]
 
@@ -816,14 +1404,19 @@ class ArmMasterController(Node):
             f'named order {goal.job}: {len(lens)} phase(s), {total:.1f} s planned, '
             f'arms {", ".join(tool_motion.named_arms(m))}')
         started = time.monotonic()
-        for (name, lanes), ph_len in zip(m['phases'], lens):
+        for n, ((name, lanes), ph_len) in enumerate(zip(m['phases'], lens)):
             # [수정 2026-12-23] 볶음밥은 주걱을 잡기 직전에 큐를 보고 튀김이 있으면 먼저 함
-            if goal.job == cook_order.RICE and any(
-                    i[0] == 'motion' and i[1] == cook_order.TURNER
-                    for lane in lanes.values() for i in lane):
-                reason = self._fry_first(gh)
-                if reason != 'OK':
-                    return reason
+            if goal.job == cook_order.RICE:
+                if _has_turner(lanes):
+                    carry = self._carry
+                    reason = (self._after_plate(gh, carry) if carry is not None and carry.thread
+                              else self._fry_first(gh))
+                    if reason != 'OK':
+                        return reason
+                else:       # [수정 2026-12-24] 다음이 주걱 구간이면 웍질을 이어 갈 준비
+                    after = m['phases'][n + 1][1] if n + 1 < len(lens) else {}
+                    arm = self._carry_arm(lanes, after)
+                    self._carry = _Carry(gh, arm) if arm else None
             t0 = time.monotonic()
             self.get_logger().info(f'{goal.job}/{name} start: ' + '; '.join(
                 f'{arm}=' + ' > '.join(f'wait{seconds(i):g}' if i[0] == 'wait' else item_text(i)
@@ -836,6 +1429,10 @@ class ArmMasterController(Node):
                 return reason
             done += ph_len
         return 'OK'
+
+    def _fry_left(self, goal: ArmJob.Goal) -> float:
+        """[수정 2026-12-23] 관제 fry_time 에서 지금까지 튀겨진 시간(큐에서 기다림·접시 준비 포함)을 뺀 남은 대기(초)."""
+        return max(0.1, job_params.load_or_empty(goal.params_json)['fry_time'] - self._order.fried_sec(id(goal)))
 
     def _run_lanes(self, gh: ServerGoalHandle, phase: str, lanes: dict,
                    base: dict, done: float, total: float) -> str:
@@ -855,10 +1452,15 @@ class ArmMasterController(Node):
             done: 앞 구간들의 예상 시간 합(초, 진행률용).
             total: 전체 예상 시간(초).
 
+        [수정 2026-12-24] 이어 가는 웍질(_carry)이 있으면, 접시 구간은 그 팔을 기다리지 않고 끝나고 주걱
+        구간은 그 팔에 새로 보내지 않고 돌던 웍질이 끝나기를 기다린다. 실패·멈춤은 두 구간이 함께 본다.
+
         Returns:
             'OK' 또는 첫 실패 사유.
         """
-        failed, lock, halt = [], threading.Lock(), threading.Event()
+        carry = self._carry if self._carry is not None and self._carry.gh is gh else None
+        resumed = carry is not None and carry.thread is not None
+        failed, lock, halt = carry.sync if carry else ([], threading.Lock(), threading.Event())
         # [수정 2026-12-22] 다른 팔에 맞출 때 봄: 동작 이름 → 출발 시각, 끝남
         began = {i[1]: threading.Event() for lane in lanes.values()
                  for i in lane if i[0] == 'motion'}
@@ -872,20 +1474,26 @@ class ArmMasterController(Node):
         def repeat(arm: str, item: tuple, offset: float) -> str:
             _, job, until, rest, sec = item
             count = 0
+            mine = carry if carry and arm == carry.arm else None
+
+            def over() -> bool:
+                return mine.over(ended[until]) if mine else ended[until].is_set()
+
             while True:
-                reason = self._named_motion(gh, arm, job, sec, phase, base, stop,
-                                            (offset, sec, total), on_fail=fail)
+                at, before = mine and mine.where or (phase, offset)
+                reason = self._named_motion(gh, arm, job, sec, at, base, stop,
+                                            (before, sec, total), on_fail=fail)
                 if reason != 'OK':
                     return reason
                 count += 1
                 # 쉬는 동안 끝 동작이 끝나면 바로 넘어감
                 rest_end = time.monotonic() + rest
-                while not ended[until].is_set() and time.monotonic() < rest_end:
+                while not over() and (time.monotonic() < rest_end or mine and mine.holding(ended[until])):
                     reason = stop()
                     if reason:
                         return reason
                     time.sleep(_POLL_SEC)
-                if ended[until].is_set():
+                if over():
                     self.get_logger().info(f'{gh.request.job}/{phase} {arm} {job} {count}번')
                     return stop() or 'OK'
 
@@ -909,9 +1517,12 @@ class ArmMasterController(Node):
             offset = done
             try:
                 for item in lane:
+                    sec = item[-1]
                     if item[0] == 'wait':
                         # [수정 2026-12-21] params 값 대기(예: 관제 fry_time)
-                        reason = self._named_wait(wait_sec(item, base), stop)
+                        sec = (self._fry_left(gh.request) if gh.request.job == cook_order.FRY
+                               and item[1] == 'fry_time' and 'fry_time' in base else wait_sec(item, base))
+                        reason = self._named_wait(sec, stop)
                     elif item[0] == 'after':
                         reason = after(item)
                     elif item[0] == 'repeat':
@@ -926,16 +1537,26 @@ class ArmMasterController(Node):
                     if item[0] == 'motion':
                         on_begin(item[1])     # 피드백을 못 받았어도 끝났으면 출발한 것
                         ended[item[1]].set()
-                    offset += wait_sec(item, base) if item[0] == 'wait' else item[-1]
+                    offset += sec
             except Exception as exc:   # noqa: BLE001  다른 팔도 멈추게 사유로 남김
                 fail(f'{type(exc).__name__}: {exc}')
 
-        threads = [threading.Thread(target=run, args=(arm, lane), daemon=True,
-                                    name=f'lane-{arm}') for arm, lane in lanes.items()]
-        for t in threads:
+        if resumed:
+            lane = lanes[carry.arm]
+            carry.decide(ended[lane[-1][2]], (phase, done + sum(i[-1] for i in lane[:-1])))
+        threads = {arm: threading.Thread(target=run, args=(arm, lane), daemon=True, name=f'lane-{arm}')
+                   for arm, lane in lanes.items() if not (resumed and arm == carry.arm)}
+        if carry and not resumed:
+            carry.thread = threads[carry.arm]
+        for t in threads.values():
             t.start()
-        for t in threads:
-            t.join()
+        for t in threads.values():
+            if not carry or t is not carry.thread:
+                t.join()
+        if carry:
+            reason = self._stop_reason(gh)
+            if resumed or failed or reason:
+                carry.finish(reason)        # 멈출 사유가 있으면 웍질도 멈춘 뒤 끝냄
         return failed[0] if failed else (self._stop_reason(gh) or 'OK')
 
     def _named_motion(self, gh: ServerGoalHandle, arm: str, job: str, sec: float,
@@ -960,9 +1581,13 @@ class ArmMasterController(Node):
             'OK'(팔이 정확히 성공을 돌려줌) 또는 실패 사유.
         """
         goal = gh.request
-        child = ArmJob.Goal(task_id=goal.task_id, arm_id=arm, job=job,
+        # [수정 2026-12-23] 'RECOVER:<part>' 는 구동부 작업 RECOVER 에 part 만 실음
+        name, _, part = job.partition(':')
+        if name == cook_order.POUR:
+            self._poured = True         # 보내기 전에 적음(보냈는지 불확실해도 부은 쪽으로 봄)
+        child = ArmJob.Goal(task_id=goal.task_id, arm_id=arm, job=name,
                             duration=float(sec), params_json=json.dumps(
-                                dict(base, cell_job=goal.job, phase=phase)))
+                                {'part': part} if part else dict(base, cell_job=goal.job, phase=phase)))
         self.get_logger().info(f'sub-goal {goal.job}/{phase} -> /{arm}/arm_job job={job}')
         t0 = time.monotonic()
 
@@ -993,9 +1618,9 @@ class ArmMasterController(Node):
             time.sleep(min(_POLL_SEC, left))
 
     def _finish(self, gh: ServerGoalHandle, job: str,
-                reason: str) -> ArmJob.Result:
-        """셀 작업 목표를 끝낸다(성공·취소·중단)."""
-        if reason == 'OK':
+                reason: str, recheck: bool = True) -> ArmJob.Result:
+        """셀 작업 목표를 끝낸다(성공·취소·중단). recheck: OK 여도 끝내기 전에 멈출 사유를 한 번 더 볼지."""
+        if reason == 'OK' and recheck:
             reason = self._stop_reason(gh) or reason
         self.get_logger().info(f'{job} -> {reason}')
         if reason == 'OK':
@@ -1137,6 +1762,12 @@ class ArmMasterController(Node):
 
 # [수정 2026-12-11] 작업 지시 48 E(T-115): _SubGoal(TimelineRun 의 하위 작업
 # 객체) 삭제
+
+
+# [수정 2026-12-24] 신규: _run_named 에 있던 확인을 옮김
+def _has_turner(lanes: dict) -> bool:
+    """구간의 팔별 할 일에 주걱 잡기가 있는지."""
+    return any(i[:2] == ('motion', cook_order.TURNER) for lane in lanes.values() for i in lane)
 
 
 # [수정 2026-12-04] 신규: 구간 길이(가장 긴 하위 작업, 초)

@@ -87,12 +87,13 @@ except ImportError:
     chicken_order_sim = None
 from frybot_arm import team_motion
 from frybot_arm.core import ros_compat, wok_sync
+from frybot_arm.core.held_state import HeldState, state_path
 # [수정 2026-12-10] 젯코봇 도구 동작 자세 단위
 from frybot_arm import tool_motion
 from frybot_arm.arm_motion import JOINTS
 from frybot_arm.arm_motion import cook_status_state
 from frybot_arm.fms_watch import FmsWatch
-from frybot_arm.core.sdk_transport import GripperUnconfirmed, sdk_call
+from frybot_arm.core.sdk_transport import GripperUnconfirmed, sdk_call, short_call
 from frybot_interfaces.action import ArmJob
 from frybot_interfaces.msg import ArmStatus
 from frybot_interfaces.msg import FleetHeartbeat
@@ -112,6 +113,10 @@ _TRAJ_FB_SEC = 0.2
 # 에서 base 로 가는 직선 이동의 두 팔·웍 간섭은 검증되지 않음(실기기 확인
 # 필요). 이동 제한 시간은 move_timeout 과 RECOVER_TIMEOUT 중 큰 값
 RECOVER_JOB = 'RECOVER'
+RECOVER_PLAN_JOB = 'RECOVER_PLAN'   # [추가 2026-12-23] 복귀 계획 읽기(움직이지 않음)
+# 계획을 읽을 때 팔이 멈추기를 기다리는 최대 시간(초). 마스터가 답을 기다리는 5초(ready_timeout_sec)에서
+# 응답 없는 SDK 읽기 한 번(0.5초 x 3)을 빼고 그 안. 이동 제한(15초)까지 기다리면 마스터가 먼저 포기함
+PLAN_STILL_SEC = 3.0
 RECOVER_SPEED = 20
 RECOVER_TIMEOUT = 30.0
 # [수정 2026-12-10] 젯코봇 도구 동작 자세 단위(젯코봇 도구 server.py 와 같은 값)
@@ -125,21 +130,18 @@ STILL_DEG, STILL_N = 0.3, 6   # 관절이 이만큼 안 변하는 읽기가 N �
 # [수정 2026-12-14] 보낸 뒤 이 시간(초) 전에는 '멈춤'으로 보지 않음(팔이 움직이기
 # 시작하는 지연). 젯코봇 도구 wait_done 과 같은 값(0.4 s + 0.2 s × 3)
 STILL_MIN_SEC = 1.0
-# [수정 2026-12-19] 출발 안 한 이동을 1번만 다시 보내는 팔(사용자 결정, aab4 만).
-# aab4 시험(experiments/aab4/nostart_20261219): 비동기 send_angles 30번 중 1번은 팔이 4초 동안
-# 전혀 안 움직였음. PC 가 보낸 바이트는 성공한 같은 명령과 똑같았고, 같은 명령을 다시 보내자
-# 0.3초에 출발 → USB 또는 팔 제어보드가 명령 하나를 가끔 놓침(펌웨어는 이동 명령에 응답을 안 줌).
-RESEND_NO_START_ARMS = ('cook_arm_b',)
-# [수정 2026-12-21] 궤적 재생 끝 도착 첫 조회를 늦출 팔(aa85 C0001 ARM_OFFLINE)
-PLAY_FIRST_READ_DELAY_ARMS = ('cook_arm_a',)
-# [수정 2026-12-21] 궤적 재생 끝(_wait)에서 멈춰 버린 축을 같은 목표로 1번 다시 보낼 팔.
-# aa85 튀김 C0005(10:35) plate_obs: J1 만 4.48° 모자란 채 30 s 서서 ARM_TIMEOUT(조회 정상,
-# 접촉 없음, 온도 32°C). 멈춤 STALL_SEC 지나면 같은 끝 자세를 1번 보냄(목표 너머로 밀지 않음)
-STALL_RESEND_ARMS = ('cook_arm_a',)
-# [수정 2026-12-23] 멈춤 확인(12-22 aa85 Pi 에만 들어 있던 기능을 옮김): 정지 명령의 응답이
-# 확인되지 않으면 준비 확인과 관절 정지 확인이 될 때까지 다음 동작을 막을 팔.
-# 다른 팔은 실물에서 켜 본 적이 없어 aa85 만 켬
-STOP_CONFIRM_ARMS = frozenset({'cook_arm_a'})
+# 팔별 성질: 자세 파일의 팔 구역에서 켬(없으면 끔). [수정 2026-12-23] 전에는 팔 이름 목록이었음
+# resend_no_start: 출발 안 한 이동을 1번만 다시 보냄. aab4 시험(experiments/aab4/nostart_20261219): 비동기
+#   send_angles 30번 중 1번은 팔이 4초 동안 전혀 안 움직였음. PC 가 보낸 바이트는 성공한 같은 명령과
+#   똑같았고, 다시 보내자 0.3초에 출발 → USB 또는 팔 제어보드가 명령 하나를 가끔 놓침
+# stall_resend: 궤적 재생 끝(_wait)에서 멈춰 버린 축을 같은 목표로 1번 다시 보냄. aa85 튀김 C0005(12-21 10:35)
+#   plate_obs: J1 만 4.48° 모자란 채 30 s 서서 ARM_TIMEOUT(조회 정상, 접촉 없음). 목표 너머로 밀지 않음
+# stop_confirm: 정지 명령의 응답도, 정지 직후의 관절 정지 확인도 안 되면 준비 확인 때까지 다음 동작을 막음
+# play_hold: 궤적 재생이 읽기에 막히면 앞 자세로 건너뛰지 않고 이어 감
+# skip_arrived: 이름 동작에서 이미 도착한 moveJ 를 보내지 않음(joint_motion.execute)
+# cartesian_jobs: 직교 좌표 이동 작업(MOTION_MOVE_XY·Z)을 받음
+ARM_FLAGS = ('resend_no_start', 'stall_resend', 'stop_confirm', 'play_hold', 'skip_arrived',
+             'cartesian_jobs')
 STALL_SEC = 1.0
 NO_START_DEG = joint_motion.NO_START_DEG   # [수정 2026-12-21] aa1f 이송과 같은 값(core.joint_motion)
 # [수정 2026-12-14] 이 프로세스가 마지막으로 보낸 서보 명령(CookArmDriver.servo_cmd)
@@ -151,18 +153,11 @@ JS_CACHE_SEC = 0.3
 # [수정 2026-12-14 2차] 이동 중 오류 코드는 이 간격(초)마다 읽음. 관절값·오류
 # 코드를 연달아 READ_FAIL_MAX 번 못 읽으면 STATE_UNCONFIRMED 로 멈춤(한 번의
 # 무응답은 SDK 재시도 지연일 수 있어 바로 실패로 보지 않음, 정상으로도 보지 않음)
+# [수정 2026-12-23] 결정 11: 이동 중 관절값은 팀 원래 방식대로 이동 제한 시간까지 계속 다시 읽음
+# (0.5초 읽기 제한과 그 예외 삭제). READ_FAIL_MAX 는 오류 코드와, 이동 전 관절 조회에만 씀
 PLAY_RESUME_CHECK_SEC = 1.0   # 재생이 이보다 오래 막혔으면 자세를 확인한 뒤 이어 감(초)
 ERROR_POLL_SEC = 0.5
 READ_FAIL_MAX = 2
-# 한 표본의 최초 조회와 재조회 전체에 적용한다. SDK 동기 호출은 반환 직후 검사.
-ANGLE_READ_SEC = ERROR_POLL_SEC
-# [수정 2026-12-21] pymycobot 4.0.7 common.read 가 Linux 에서 응답을 기다리는 시간(wait_time).
-# 응답이 없으면 _res 가 같은 요청을 다시 보낸다(최대 3번). aa85·aab4 실물(12-21): 이동 명령 직후 첫
-# get_angles 7번이 0.52~0.54 s(= 이 값 + 정상 읽기 11~31 ms)로 끝나 맞는 각도를 돌려줬는데,
-# ANGLE_READ_SEC(0.5) 를 넘겨 ARM_OFFLINE 이 됨(ai_notes/results/2026-12-21/read_latency_*.md).
-# 그래서 기한을 넘겼어도 SDK 가 맞는 각도를 돌려주면 받아들이고(늦은 읽기로 기록),
-# 다른 스레드가 잠금을 쥐고 SDK 재시도 중일 수 있어 잠금은 이만큼 더 기다린다.
-SDK_READ_WAIT_SEC = 0.5
 # [수정 2026-12-14] 작업 지시 54(T-122): 노드 종료(SIGINT·SIGTERM)로 멈춘 작업의
 # 결과 사유. 취소 요청이 없던 목표라 canceled 가 아닌 abort 로 돌려줌
 SHUTDOWN_REASON = 'SHUTDOWN'
@@ -299,14 +294,12 @@ def load_arm_config(path: str, arm_id: str) -> dict:
         return seg
 
     serving = _serving_config(arm_id, a.get('serving'))
-    # 이송 팔의 재전송 설정만 읽는다. 조리 팔은 기존 정책을 유지한다.
+    # [수정 2026-12-23] 팔별 성질(ARM_FLAGS). 전의 팔 이름 목록 대신 모든 팔을 같은 방식으로 읽음
     flags = {}
-    if arm_id == joint_motion.TRANSFER_ARM:
-        for key in ('resend_no_start', 'stall_resend'):
-            value = a.get(key, True)
-            if type(value) is not bool:
-                raise ValueError(f'{arm_id}.{key}: true/false 필요')
-            flags[key] = value
+    for key in ARM_FLAGS:
+        flags[key] = a.get(key, False)
+        if type(flags[key]) is not bool:
+            raise ValueError(f'{arm_id}.{key}: true/false 필요')
     jobs = {}
     for job, val in (a.get('jobs') or {}).items():
         spec = val if isinstance(val, dict) else {'steps': val}
@@ -697,6 +690,16 @@ class MyCobotBackend:
         return self.mc.is_free_mode()
 
 
+    # [추가 2026-12-24] 재생 중 조회. 확인한 SDK(4.0.7)에서만 씀
+    def short_reads(self) -> bool:
+        """짧은 조회(short_read)를 쓸 수 있는지."""
+        return self.version == '4.0.7' and hasattr(self.mc, '_serial_port')
+
+    def short_read(self, name: str, limit: float):
+        """조회(get_angles 등)를 한 번만 보내고 limit 초까지만 기다린다. 놓치면 None."""
+        return short_call(self, getattr(MyCobotBackend, name).__get__(self), limit)
+
+
 class TeamArrival:
     """팀 agent.wait_done의 0.4초 대기와 0.2초 관찰을 기존 읽기로 수행한다."""
 
@@ -730,6 +733,12 @@ FOLLOW_SPEED = (10, 50)            # 너무 느리면 목표 앞에서 섬(12-23
 FOLLOW_MIN_STEP_DEG = 1.5          # 서보 무시 폭 0.75도(aa1f 실측)의 2배
 FOLLOW_LEAD = (0.3, 0.6)           # 앞서 보내는 시간(초)의 범위
 FOLLOW_HOLD_SEC = 0.15             # 읽기에 막혀 이보다 늦으면 건너뛰지 않고 이어 감
+
+# [추가 2026-12-24] 재생 중 조회(오류·관절)는 재생 스레드가 다음 전송 직전 빈틈에 한 번씩 짧게 함
+PLAY_READ_SEC = 0.06               # 응답을 기다리는 시간. 정상 응답은 0.009~0.024초(12-21 aa85 실측)
+PLAY_READ_LEAD = 0.025             # 다음 전송보다 이만큼 먼저 물음(전송 바로 뒤의 조회가 응답을 놓치기 쉬움)
+PLAY_READ_MISS = 3                 # 오류 조회를 이만큼 잇달아 놓치면 예전처럼 SDK 재시도로 읽고 판정
+PLAY_JS_STALE_SEC = 1.0            # 재생 중 관절값이 이보다 오래되면 발행 쪽이 예전처럼 직접 읽음
 
 
 def follow_lead(angles, dur, lead) -> float:
@@ -771,34 +780,26 @@ class JobRunner:
             lock: 백엔드 호출을 묶는 잠금(관절값 읽기와 섞이지 않게).
         """
         self.b = backend
-        # [수정 2026-12-23] 멈춤 확인(STOP_CONFIRM_ARMS). stop_pending 은 정지 응답 미확인 상태
-        self.stop_confirm = False
-        self.stop_pending = False
+        # [추가 2026-12-23] 들고 있는 물건 기록. 노드는 파일에 남는 것으로 바꿈
+        self.held = HeldState()
         self.cfg = cfg
-        # [수정 2026-12-21] 궤적 재생(_play) 끝 도착 조회 전 지연(초). 0 이면 예전과 같음.
-        # aa85 C0001(09:18) PICK_PLATE slot1_up12 의 도착 첫 조회 0.5217 s > 0.5 s ARM_OFFLINE
-        # (팔은 도착해 있었음) → 구동부가 aa85 에만 joint_motion.FIRST_READ_DELAY_SEC 를 줌
-        self.play_first_read_delay = 0.0
+        # [수정 2026-12-23] 팔별 성질은 설정(ARM_FLAGS)에서. stop_pending 은 정지 미확인 상태
+        self.stop_confirm = cfg.get('stop_confirm', False)
+        self.stop_pending = False
+        self.closing = lambda: False   # 구동부 종료 중이면 True(노드가 바꿈). 정지 확인을 오래 하지 않음
         # [수정 2026-12-22] 궤적 재생이 이 시간(초)보다 늦어지면 그만큼 궤적 시계를
-        # 멈춤(_play). 0 이면 쓰지 않음(예전 동작). aab4 웍질·붓기·복귀만 켬
-        self.play_hold = 0.0
-        # [수정 2026-12-21] _settle 첫 조회 지연 기본값(초). 0 이면 동작별 목록(FIRST_READ_DELAY_JOBS)만.
-        # aa85 TOOL_STEP 후퇴(10:20·10:26·10:29) 첫 조회 0.538 s 로 ARM_OFFLINE → aa85 는 모든 이동에 줌
-        self.settle_first_read_delay = 0.0
-        # [수정 2026-12-21] True 면 _wait 이 멈춰 버린 끝 자세를 1번 다시 보냄(STALL_RESEND_ARMS)
-        self.stall_resend = False
-        # [수정 2026-12-21] 이 시각(monotonic)까지 joint_states 발행이 시리얼을 읽지 않음.
-        # aa85 C0002(09:38) MOVE_FOOD_PLATE POSE_3 도착 첫 조회가 lock_timeout 0.45 s:
-        # 첫 조회 지연(50 ms) 동안 캐시가 0.3 s 보다 오래돼 발행 스레드가 잠금을 잡고 이동 직후
-        # 느린 조회(~0.5 s)를 함 → 작업의 첫 조회가 잠금을 못 잡음. 첫 표본을 읽을 때까지 막음
-        self.js_hold_until = 0.0
+        # 멈춤(_play). 0 이면 쓰지 않음(예전 동작). aab4 웍질·붓기·복귀는 동작이 스스로 켬
+        self.play_hold = FOLLOW_HOLD_SEC if cfg.get('play_hold') else 0.0
+        # [수정 2026-12-21] True 면 _wait 이 멈춰 버린 끝 자세를 1번 다시 보냄
+        self.stall_resend = cfg.get('stall_resend', False)
         self.lock = lock or threading.Lock()
-        # [수정 2026-12-19] True 면 _settle 이 출발 안 한 이동을 1번만 다시 보냄(노드가 팔 이름으로 켬)
-        self.resend_no_start = False
+        # [수정 2026-12-19] True 면 _settle 이 출발 안 한 이동을 1번만 다시 보냄
+        self.resend_no_start = cfg.get('resend_no_start', False)
         # [수정 2026-12-14] 마지막으로 읽은 관절값과 시각(monotonic). 작업 중
         # joint_states 를 이 값으로 발행(시리얼을 두 번 읽지 않음)
         self.last_angles = None
         self.last_t = 0.0
+        self.play_reads = False   # [추가 2026-12-24] True 면 재생 스레드가 관절값을 읽는 중(발행은 캐시만)
         self.trace = None
 
     def record_stage(self, stage, **fields):
@@ -809,30 +810,24 @@ class JobRunner:
         return row
 
     # [수정 2026-12-14] 신규: 관절값 읽기(잠금 + 캐시)
-    def read_angles(self, blocking: bool = True, *, sample=None, deadline=math.inf,
-                    accept_by=None):
+    def read_angles(self, blocking: bool = True, *, sample=None, deadline=math.inf):
         """관절값(도)을 읽고 캐시에 남긴다.
 
         Args:
             blocking: False 면 잠금이 바쁠 때 기다리지 않고 None.
             sample: 진단용 SDK 반환값을 잠금 안에서 복사할 곳.
                 [수정 2026-12-21] lock_wait_sec(잠금 대기)·sdk_sec(get_angles 시간)도 남긴다.
-                sdk_sec 가 SDK_READ_WAIT_SEC 의 배수 근처면 SDK 안에서 다시 보낸 것.
-            deadline: 이 시각이 지나면 새로 읽기 시작하지 않는다.
-            accept_by: [수정 2026-12-21] 이 시각 전에 돌아온 표본은 받아들인다(기본 deadline).
-                deadline 을 넘긴 표본도 여기까지는 버리지 않는다(늦은 읽기).
+                sdk_sec 가 0.5초(pymycobot 응답 대기)의 배수 근처면 SDK 안에서 다시 보낸 것.
+            deadline: 이 시각이 지나면 새로 읽지 않고, 지나서 돌아온 값도 쓰지 않는다.
 
         Returns:
             관절값 6개 또는 None(응답 없음·잠금 바쁨).
         """
-        accept_by = deadline if accept_by is None else accept_by
         t_call = time.monotonic()
         if not blocking:
             acquired = self.lock.acquire(blocking=False)
         elif math.isfinite(deadline):
-            # [수정 2026-12-21] 잠금을 쥔 쪽이 SDK 재시도 중이면 SDK_READ_WAIT_SEC 더 걸림
-            wait_until = min(accept_by, deadline + SDK_READ_WAIT_SEC) if accept_by > deadline else deadline
-            acquired = self.lock.acquire(timeout=max(0., wait_until - time.monotonic()))
+            acquired = self.lock.acquire(timeout=max(0., deadline - time.monotonic()))
         else:
             acquired = self.lock.acquire()
         if sample is not None:
@@ -842,14 +837,14 @@ class JobRunner:
                 sample['lock_timeout'] = True
             return None
         try:
-            if time.monotonic() >= accept_by:
+            if time.monotonic() >= deadline:
                 return None
             t_sdk = time.monotonic()
             a = self.b.get_angles()
             if sample is not None:
                 sample['sdk'] = getattr(self.b, 'angle_reply', a)
                 sample['sdk_sec'] = round(time.monotonic() - t_sdk, 4)
-            if time.monotonic() >= accept_by:
+            if time.monotonic() >= deadline:
                 return None
             if a is not None:
                 if not isinstance(a, (list, tuple)) or len(a) != 6 or not all(
@@ -860,91 +855,86 @@ class JobRunner:
         finally:
             self.lock.release()
 
-    # [수정 2026-12-21] read_by 추가: 이 표본의 조회 기한(절대 시각). deadline(자세 제한,
-    # 넘으면 ARM_TIMEOUT)과 따로 둬서 이른 표본 기한이 ARM_TIMEOUT 으로 분류되지 않게 함
-    def motion_angles(self, row, phase, canceled, deadline=math.inf,
-                      read_by=math.inf):
-        """일시적인 관절 무응답만 한 번 재조회한다. 캐시와 이동 재전송은 쓰지 않는다.
+    # [수정 2026-12-23] 결정 11: 0.5초 읽기 제한 삭제. 이동 중에는 팀 원래 방식(제한 시간까지 다시 읽음)
+    def motion_angles(self, row, phase, canceled, deadline=math.inf):
+        """관절값을 읽는다. 못 읽으면 다시 읽고, 캐시와 이동 재전송은 쓰지 않는다.
+
+        deadline 이 있으면(이동 중) 그때까지 계속 다시 읽는다. 그사이 취소와 0 이 아닌
+        오류 코드가 오면 바로 끝낸다. 없으면(이동 전) READ_FAIL_MAX 번까지만 읽는다.
+        SDK 읽기 한 번은 응답이 없어도 스스로 끝나므로(3번 재시도) 끝없이 막히지 않는다.
 
         Args:
             row: 기록 행(dict). 실패 표본과 마지막 값이 들어간다.
             phase: 표본 이름(before_send, moving 등).
             canceled: 멈춰야 하면 True 를 돌려주는 함수.
             deadline: 자세 제한 시각(time.monotonic). 넘으면 ARM_TIMEOUT.
-            read_by: 이 표본의 조회 기한(time.monotonic). 기본은 호출 + ANGLE_READ_SEC.
 
         Returns:
             (관절값 또는 None, 사유 문자열). 사유가 '' 이면 정상.
         """
-        start = time.monotonic()
-        end = min(start + ANGLE_READ_SEC, deadline, read_by)
-        for attempt in range(1, READ_FAIL_MAX + 1):
+        moving = math.isfinite(deadline)
+        attempt = 0
+        while True:
+            attempt += 1
             if canceled():
                 return None, 'CANCELED'
-            if time.monotonic() >= end:
-                break
+            if time.monotonic() >= deadline:
+                row['read_timeout'] = phase
+                return None, 'ARM_TIMEOUT'
             sample = dict(phase=phase, attempt=attempt)
             t = time.monotonic()
             try:
-                # [수정 2026-12-21] 조회 기한(end)을 넘겨도 자세 제한(deadline) 전에 돌아온 맞는 각도는 받음
-                a = self.read_angles(sample=sample, deadline=end, accept_by=deadline)
+                a = self.read_angles(sample=sample, deadline=deadline)
             except Exception as exc:
                 sample.update(exception=type(exc).__name__, seconds=round(time.monotonic() - t, 4))
                 row.setdefault('angle_failures', []).append(sample)
                 if not isinstance(exc, OSError):
                     raise
                 return None, 'ARM_OFFLINE'
-            now = time.monotonic()
-            sample['seconds'] = round(now - t, 4)
-            row['last_read_sec'] = sample['seconds']
+            sample['seconds'] = row['last_read_sec'] = round(time.monotonic() - t, 4)
             if canceled():
                 return None, 'CANCELED'
-            if a is not None and (now < end or now < deadline):
+            if a is not None:
                 try:
-                    joint_motion.check_angles(a)
+                    joint_motion.check_read(a)
                 except ValueError as exc:
                     row.setdefault('angle_failures', []).append(sample)
                     return None, str(exc)
-                if now >= end:
-                    # [수정 2026-12-21] 늦은 읽기: SDK 가 응답을 기다렸다 다시 보내 맞는 각도를 받음(팔은 응답함)
-                    sample['late'] = True
-                    row['late_reads'] = row.get('late_reads', 0) + 1
-                    row.setdefault('late_samples', []).append(sample)
                 row['last_angles_deg'] = list(a)
                 if attempt > 1:
                     row['recovered_reads'] = row.get('recovered_reads', 0) + 1
                 return a, ''
             row.setdefault('angle_failures', []).append(sample)
-            if now >= end or sample.get('lock_timeout'):
-                break
-            raw = sample['sdk']
-            if raw is not None and not (type(raw) is int and raw == -1):
-                if phase == 'ready':
+            if not moving:
+                raw = sample.get('sdk')
+                if raw is not None and not (type(raw) is int and raw == -1):
+                    return None, ('ARM_OFFLINE' if phase == 'ready'
+                                  else 'STATE_UNCONFIRMED invalid angles')
+                if attempt >= READ_FAIL_MAX:
                     return None, 'ARM_OFFLINE'
-                return None, 'STATE_UNCONFIRMED invalid angles'
-            if attempt == READ_FAIL_MAX:
-                return None, 'ARM_OFFLINE'
+            elif time.monotonic() >= deadline:
+                continue
             code = sample['error'] = joint_motion.read_error(self)
             fault = joint_motion.error_reason(code)
-            if fault or canceled():
-                return None, fault or 'CANCELED'
-            time.sleep(min(.05, max(0., end - time.monotonic())))
-        row['read_timeout'] = phase
-        return None, 'ARM_TIMEOUT' if time.monotonic() >= deadline else 'ARM_OFFLINE'
+            # 이동 중 오류 코드까지 못 읽은 것은 관절값처럼 다시 읽음. 0 이 아닌 코드는 바로 멈춤
+            if fault and (not moving or (type(code) is int and code > 0)):
+                return None, fault
+            time.sleep(min(.05, max(0., deadline - time.monotonic())))
 
     def js_angles(self):
         """[수정 2026-12-21] joint_states 발행용 관절값.
 
-        캐시(JS_CACHE_SEC 안)가 있으면 그 값. 없으면 잠금이 비었을 때만 읽는다. 단
-        작업의 첫 도착 조회를 기다리는 동안(js_hold_until 전)은 시리얼을 읽지 않고 None.
+        캐시(JS_CACHE_SEC 안)가 있으면 그 값. 없으면 잠금이 비었을 때만 읽는다.
+        [수정 2026-12-24] 재생 중에는 재생 스레드가 읽어 둔 값만 쓴다(직접 읽으면 자세 명령이
+        밀림). PLAY_JS_STALE_SEC 넘게 새 값이 없으면 2초 감시에 걸리지 않게 직접 읽는다.
 
         Returns:
             관절값 6개 또는 None(이번 발행은 건너뜀).
         """
         a = self.recent_angles()
-        if a is not None or time.monotonic() < self.js_hold_until:
-            return a
-        return self.read_angles(blocking=False)
+        if a is None and self.play_reads and time.monotonic() - self.last_t <= PLAY_JS_STALE_SEC:
+            return None
+        return a if a is not None else self.read_angles(blocking=False)
 
     def recent_angles(self, max_age: float = JS_CACHE_SEC):
         """max_age 초 안에 읽은 관절값(없으면 None)."""
@@ -983,7 +973,9 @@ class JobRunner:
         if fault:
             return fault
         if job == RECOVER_JOB:
-            return self._recover(canceled, fb)
+            # [수정 2026-12-23] 물건을 든 채 그리퍼를 열지 않음
+            need = joint_motion.recover_plan(self.held.get())['need_person']
+            return f'{joint_motion.NEED_PERSON} {need}' if need else self._recover(canceled, fb)
         spec = self.spec(job, phase, menu)
         # [수정 2026-12-04] 궤적 재생 작업도 받음
         if spec is None or (not spec['steps'] and not spec['hold']
@@ -1070,35 +1062,18 @@ class JobRunner:
         return self._wait(target, canceled)
 
     # [수정 2026-12-05] 작업 지시 35 C: timeout 인자(RECOVER 가 더 길게 씀)
-    def _wait(self, target, canceled, timeout: float | None = None, *,
-              first_read_delay: float = 0.0) -> str:
-        """[수정 2026-12-04] _move 에서 나눔: 닿기·취소·시간 초과 대기.
-
-        [수정 2026-12-21] first_read_delay(초) > 0 이면 첫 도착 조회를 그만큼 늦춤.
-        첫 표본 기한은 늦추기 전 시각 + ANGLE_READ_SEC 그대로(_settle 의 (b) 와 같음).
-        """
+    def _wait(self, target, canceled, timeout: float | None = None) -> str:
+        """[수정 2026-12-04] _move 에서 나눔: 닿기·취소·시간 초과 대기."""
         limit = self.cfg['move_timeout'] if timeout is None else timeout
         t0 = time.monotonic()
         row = self.record_stage('arrival', target_deg=target)
         tol = self.cfg['tolerance_deg']
-        read_by = math.inf
         prev, still_since = None, None   # [수정 2026-12-21] 멈춤 재전송(stall_resend)
-        if first_read_delay > 0:
-            row['first_read_delay_s'] = first_read_delay
-            read_by = t0 + ANGLE_READ_SEC
-            # [수정 2026-12-21] 지연·첫 표본 동안 발행 스레드가 시리얼을 잡지 않게
-            self.js_hold_until = read_by
-            time.sleep(first_read_delay)
         while True:
             if canceled():
-                self.js_hold_until = 0.0
                 self._halt()
                 return 'CANCELED'
-            try:
-                a, fault = self.motion_angles(row, 'arrival', canceled, t0 + limit, read_by)
-            finally:
-                self.js_hold_until = 0.0
-            read_by = math.inf   # 첫 표본에만
+            a, fault = self.motion_angles(row, 'arrival', canceled, t0 + limit)
             if not fault:
                 fault = joint_motion.error_reason(joint_motion.read_error(self))
             if fault or canceled() or time.monotonic() >= t0 + limit:
@@ -1118,6 +1093,12 @@ class JobRunner:
                             code = self.b.get_error_information()
                             row['stall_error'] = code
                             if type(code) is int and code == 0 and not canceled():
+                                # [수정 2026-12-24] 같은 목표만 다시 보내면 안 움직임(12-24 튀김 2번).
+                                # 지금 자세를 먼저 보내 목표가 바뀌게 한 뒤 끝 자세를 보냄
+                                here = joint_motion.into_limits(a)
+                                if here is not None:
+                                    self.b.send_angles(here, self.cfg['speed'])
+                                    time.sleep(0.1)
                                 self.b.send_angles(list(target), self.cfg['speed'])
                                 row['stall_resent_at'] = round(now - t0, 3)
                                 row['stall_short_deg'] = [round(y - x, 2) for x, y in zip(a, target)]
@@ -1383,9 +1364,8 @@ class JobRunner:
     # 한 번이라도 0·1 이 아니면(응답 없음 -1) STATE_UNCONFIRMED 로 멈췄음.
     # is_moving 은 실물 이동 중 응답이 확인되지 않았고 도구는 쓰지 않음.
     # 오류 코드는 ERROR_POLL_SEC 마다 읽고, 0 이 아닌 값이면 바로 멈춤
-    # [수정 2026-12-21] first_read_delay 추가(aa85 ARM_OFFLINE, joint_motion.FIRST_READ_DELAY_JOBS)
-    def _settle(self, target, canceled, speed: int, *, recover=False,
-                first_read_delay: float = 0.0) -> str:
+    # [수정 2026-12-23] 결정 11: 첫 조회 지연·0.5초 읽기 제한 삭제
+    def _settle(self, target, canceled, speed: int, *, recover=False) -> str:
         """send_angles 1번 뒤 닿거나 멈출 때까지 관절값으로 지켜본다.
 
         Args:
@@ -1393,8 +1373,6 @@ class JobRunner:
             canceled: 멈춰야 하면 True 를 돌려주는 함수.
             speed: send_angles 속도.
             recover: 복귀는 기존 제한 시간과 매 표본 오류 검사를 유지한다.
-            first_read_delay: 전송 뒤 첫 관절 조회까지 기다릴 시간(초). 0 이면 바로
-                조회(기존). 첫 조회 기한은 전송 시각 + ANGLE_READ_SEC 로 그대로다.
 
         Returns:
             'OK', 'CANCELED', 'ARM_OFFLINE', 'ARM_TIMEOUT', 'J6_BOUNDARY',
@@ -1404,8 +1382,6 @@ class JobRunner:
         limit = self.cfg['move_timeout']
         if recover:
             limit = max(limit, RECOVER_TIMEOUT)
-        # [수정 2026-12-21] 팔 기본 지연(aa85: 모든 이동). 동작별 값이 있으면 그 값
-        first_read_delay = first_read_delay or self.settle_first_read_delay
         row = self.record_stage('moveJ', target_deg=target,
                                 speed=speed, sent=False, team=None, tolerance_deg=tol)
         start, fault = self.motion_angles(row, 'before_send', canceled)
@@ -1432,28 +1408,12 @@ class JobRunner:
         prev, still = None, 0
         e_miss = 0
         next_err = t0 + ERROR_POLL_SEC
-        # [수정 2026-12-21] aa85 ARM_OFFLINE: 고른 동작만 첫 조회를 늦춤. 첫 표본 기한은
-        # 전송 시각 기준(t0 + ANGLE_READ_SEC)으로 유지하고, 자세 제한(t0 + limit)과
-        # 오류 확인 일정(next_err)은 뒤로 밀지 않음
-        read_by = math.inf
-        if first_read_delay > 0:
-            row['first_read_delay_s'] = first_read_delay
-            read_by = t0 + ANGLE_READ_SEC
-            # [수정 2026-12-21] 지연·첫 표본 동안 발행 스레드가 시리얼을 잡지 않게
-            self.js_hold_until = read_by
-            time.sleep(first_read_delay)
         while True:
             if canceled():
-                self.js_hold_until = 0.0
                 self._halt()
                 return 'CANCELED'
             prior = row.get('recovered_reads', 0)
-            try:
-                a, fault = self.motion_angles(row, 'moving', canceled, t0 + limit,
-                                              read_by)
-            finally:
-                self.js_hold_until = 0.0
-            read_by = math.inf   # 첫 표본에만
+            a, fault = self.motion_angles(row, 'moving', canceled, t0 + limit)
             if fault:
                 self._halt()
                 return fault
@@ -1550,12 +1510,17 @@ class JobRunner:
                 first = list(q)
             if max(abs(a - b) for a, b in zip(first, q, strict=True)) >= STILL_DEG:
                 return 'ARM_MOVING'
+            self.last_angles, self.last_t = list(q), time.monotonic()
             if index < STILL_N:
                 time.sleep(STILL_MIN_SEC / STILL_N)
         return 'CANCELED' if canceled() else ''
 
     def _halt(self) -> None:
-        """팔을 그 자리에 세운다."""
+        """팔을 그 자리에 세운다.
+
+        [수정 2026-12-23] 결정 9: stop_confirm 팔은 정지 응답이 맞거나, 정지 직후 관절이
+        멈춰 있는 것(verify_stationary)이 확인되면 통과. 둘 다 아니면 다음 동작을 막는다.
+        """
         started = time.monotonic()
         stop = {}
         # [수정 2026-12-23] 멈춤 확인: 단계 기록이 아직 비어 있어도 정지 결과를 남김
@@ -1568,18 +1533,29 @@ class JobRunner:
                 stop['lock_wait_sec'] = round(time.monotonic() - started, 4)
                 with sdk_call(self.b, stop):
                     stop['sdk'] = self.b.stop()
-                # [수정 2026-12-23] 멈춤 확인: 응답이 맞지 않으면 다음 동작을 막음
-                if self.stop_confirm and isinstance(self.b, MyCobotBackend):
-                    reply = stop.get('serial', {}).get('rx')
-                    if stop['sdk'] in (-1, None) or reply != 'matched':
-                        stop['ack'] = 'UNCONFIRMED'
-                        self.stop_pending = True
+                acked = (stop['sdk'] not in (-1, None)
+                         and stop.get('serial', {}).get('rx') == 'matched')
             except Exception as exc:
                 self.stop_pending = self.stop_pending or self.stop_confirm
                 stop['exception'] = type(exc).__name__
                 raise
             finally:
                 stop['seconds'] = round(time.monotonic() - started, 4)
+        if not self.stop_confirm or not isinstance(self.b, MyCobotBackend):
+            return
+        if not acked:
+            stop['ack'] = 'UNCONFIRMED'
+            # 확인이 끝나기 전에 예외가 나도 막힌 채로 남음
+            self.stop_pending = True
+            try:
+                failure = self.verify_stationary(self.closing)
+            except Exception as exc:   # noqa: BLE001  읽기 예외는 미확인. 원래 실패 사유를 바꾸지 않음
+                failure = f'STATE_UNCONFIRMED {type(exc).__name__}'
+            stop['stationary'] = failure
+            stop['seconds'] = round(time.monotonic() - started, 4)
+            if failure:
+                return
+        self.stop_pending = False
 
     # [수정 2026-12-14] 작업 지시 54(T-122): 신규. 종료 신호 처리
     # (CookArmDriver.begin_shutdown)는 멈춤 표시를 켠 뒤 같은 잠금을 잡고
@@ -1618,7 +1594,7 @@ class JobRunner:
         if q is None:
             return 'ARM_OFFLINE'
         try:
-            joint_motion.check_angles(q)
+            joint_motion.check_read(q)
         except ValueError as exc:
             return str(exc)
         off = max(abs(a - b) for a, b in zip(q, target, strict=True))
@@ -1628,6 +1604,46 @@ class JobRunner:
         # 세운 채 버티는 처짐(1~2도)은 지나가게 도착 허용값의 두 배
         if off >= 2 * self.cfg['tolerance_deg']:
             return f'RESUME_MISMATCH {off:.2f}deg'
+        return ''
+
+    # [추가 2026-12-24] 신규
+    def _play_poll(self, st) -> str:
+        """재생 중 때가 된 조회 하나(오류 우선, 다음은 관절)를 짧게 한다.
+
+        놓치면 자세 명령을 계속 보내며 다음 차례에 다시 묻는다. 오류 조회를
+        PLAY_READ_MISS 번 잇달아 놓치면 read_error(SDK 재시도)로 읽어 예전과 같이 판정한다.
+
+        Args:
+            st: 조회 상태(error_at, angles_at: 다음 시각, miss: 잇단 놓침,
+                error_miss, angle_miss, full: 기록용 횟수, max_sec: 가장 긴 조회).
+
+        Returns:
+            '' 이면 정상, 아니면 멈출 사유.
+        """
+        began = time.monotonic()
+        if began >= st['error_at']:
+            with self.lock:
+                code = self.b.short_read('get_error_information', PLAY_READ_SEC)
+            st['max_sec'] = max(st['max_sec'], time.monotonic() - began)
+            if type(code) is not int or code < 0:
+                st['miss'] += 1
+                st['error_miss'] += 1
+                if st['miss'] < PLAY_READ_MISS:
+                    return ''
+                st['full'] += 1
+                code = joint_motion.read_error(self)
+            st['miss'], st['error_at'] = 0, time.monotonic() + ERROR_POLL_SEC
+            return joint_motion.error_reason(code)
+        if began >= st['angles_at']:
+            with self.lock:
+                q = self.b.short_read('get_angles', PLAY_READ_SEC)
+            now = time.monotonic()
+            st['max_sec'] = max(st['max_sec'], now - began)
+            if q is None:
+                st['angle_miss'] += 1
+            else:
+                self.last_angles, self.last_t = list(q), now
+                st['angles_at'] = now + JS_CACHE_SEC
         return ''
 
     def _play(self, seg, canceled, fb) -> str:
@@ -1655,7 +1671,8 @@ class JobRunner:
         follow = hint.get('follow')
         if follow:
             lead = follow_lead(seg.angles, seg.duration, lead)
-        hold = self.play_hold or (FOLLOW_HOLD_SEC if follow else 0.0)
+        # [수정 2026-12-23] hold: 속도를 높인 직선(aa85 주걱 넣기)도 막히면 건너뛰지 않고 이어 감
+        hold = self.play_hold or (FOLLOW_HOLD_SEC if follow or hint.get('hold') else 0.0)
         sent = None
         grip = self.cfg['gripper']
         if grip and seg.grip0 is not None:
@@ -1666,7 +1683,7 @@ class JobRunner:
         if q is None:
             return 'ARM_OFFLINE'
         try:
-            joint_motion.check_angles(q)
+            joint_motion.check_read(q)
         except ValueError as exc:
             return str(exc)
         start = seg.angles[0]
@@ -1691,13 +1708,27 @@ class JobRunner:
         try:
             t0 = next_check = time.monotonic()
             nxt, last_fb = t0, -1.0
+            # [수정 2026-12-24] 조회를 재생 스레드의 짧은 조회로(_play_poll). 못 쓰는 백엔드는 예전 방식
+            quick = getattr(self.b, 'short_reads', lambda: False)()
+            poll = dict(error_at=t0, angles_at=t0, miss=0, error_miss=0, angle_miss=0,
+                        full=0, max_sec=0.0)
+            if quick:
+                if time.monotonic() - self.last_t > JS_CACHE_SEC:
+                    self.last_angles, self.last_t = list(q), t0   # 위에서 막 읽은 시작 자세
+                self.play_reads = True
+                fault = self._play_poll(poll)   # 첫 자세를 보내기 전 오류 확인(예전과 같음)
+                if fault:
+                    self._halt()
+                    return fault
+                t0 = nxt = time.monotonic()
+            send_max = 0.0              # 자세 명령 하나를 보내는 데 걸린 최대 시간(잠금 대기 포함)
             late_max, late_n = 0.0, 0   # [추가 2026-12-23] 전송이 늦은 최대 시간(초)과 횟수를 기록
             target = start      # 마지막에 보낸 자세
             while True:
                 if canceled():
                     self._halt()
                     return 'CANCELED'
-                if time.monotonic() >= next_check:
+                if not quick and time.monotonic() >= next_check:
                     fault = joint_motion.error_reason(joint_motion.read_error(self))
                     if fault:
                         self._halt()
@@ -1729,10 +1760,12 @@ class JobRunner:
                 if follow:
                     speed = follow_speed(seg, t + lead)
                 # [수정 2026-12-14] 작업 지시 54(T-122)
+                began = time.monotonic()
                 if send and not self._cmd(canceled, self.b.stream_angles,
                                           [round(v, 2) for v in target], speed):
                     self._halt()
                     return 'CANCELED'
+                send_max = max(send_max, time.monotonic() - began)
                 while pend and pend[0][0] <= t:
                     _, gv = pend.pop(0)
                     if grip and not self._cmd(canceled, self.b.set_gripper_value,
@@ -1745,8 +1778,15 @@ class JobRunner:
                 if t >= dur:
                     break
                 nxt += period
+                if quick and nxt - PLAY_READ_LEAD >= min(poll['error_at'], poll['angles_at']):
+                    time.sleep(max(0.0, nxt - PLAY_READ_LEAD - time.monotonic()))
+                    fault = '' if canceled() else self._play_poll(poll)
+                    if fault:
+                        self._halt()
+                        return fault
                 time.sleep(max(0.0, nxt - time.monotonic()))
         finally:
+            self.play_reads = False
             if isinstance(prev_mode, int) and 0 <= prev_mode != 1:
                 with self.lock:
                     self.b.set_fresh_mode(prev_mode)
@@ -1756,10 +1796,12 @@ class JobRunner:
                 self._halt()
                 return 'CANCELED'
         if late_n:
-            self.record_stage('play_late', max_sec=round(late_max, 3), count=late_n)
-        # [수정 2026-12-21] aa85 만 도착 첫 조회 지연(play_first_read_delay)
-        reason = self._wait(seg.angles[-1], canceled,
-                            first_read_delay=self.play_first_read_delay)
+            self.record_stage('play_late', max_sec=round(late_max, 3), count=late_n,
+                              send_max_sec=round(send_max, 3))
+        if poll['error_miss'] or poll['angle_miss']:   # [추가 2026-12-24] 어느 조회가 응답을 놓쳤는지
+            self.record_stage('play_read', error_miss=poll['error_miss'], angle_miss=poll['angle_miss'],
+                              full=poll['full'], max_sec=round(poll['max_sec'], 3))
+        reason = self._wait(seg.angles[-1], canceled)
         if reason == 'OK':
             fb('traj', 1.0)
         return reason
@@ -1796,7 +1838,7 @@ class CookArmDriver(Node):
             # [수정 2026-12-17] 궤적 재생 동작(aab4 웍질, joint_motion.tracks_for)
             self.motion_jobs.update({joint_motion.PREFIX + k.upper(): k
                                      for k in joint_motion.tracks_for(self.arm_id)})
-            if self.arm_id == 'cook_arm_a':
+            if self.cfg['cartesian_jobs']:   # [수정 2026-12-23] 팔 이름 대신 설정
                 self.motion_jobs.update({k: k for k in cartesian_job.JOBS})
         if not 1 <= self.cfg['speed'] <= 100:
             raise ValueError('speed 범위 1~100')
@@ -1817,19 +1859,15 @@ class CookArmDriver(Node):
                 f'pymycobot {self.backend.version} ({sys.executable})')
         self.lock = threading.Lock()
         self.runner = JobRunner(self.backend, self.cfg, self.lock)
-        self.runner.resend_no_start = self.arm_id in RESEND_NO_START_ARMS  # [수정 2026-12-19]
-        # [수정 2026-12-21] aa85 궤적 재생(카메라 접시 잡기 등 Live 이동) 도착 첫 조회 지연
-        if self.arm_id in PLAY_FIRST_READ_DELAY_ARMS:
-            # [수정 2026-12-23] 읽기에 막히면 앞 자세로 건너뛰지 않고 이어 감(aa85 모든 재생)
-            self.runner.play_hold = FOLLOW_HOLD_SEC
-            self.runner.play_first_read_delay = joint_motion.FIRST_READ_DELAY_SEC
-            # [수정 2026-12-21] 모든 _settle 이동(JOBS·TOOL_STEP·RECOVER)에도 같은 첫 조회 지연
-            self.runner.settle_first_read_delay = joint_motion.FIRST_READ_DELAY_SEC
-        self.runner.stall_resend = self.arm_id in STALL_RESEND_ARMS
-        self.runner.stop_confirm = self.arm_id in STOP_CONFIRM_ARMS  # [수정 2026-12-23]
-        if self.arm_id == joint_motion.TRANSFER_ARM:
-            self.runner.resend_no_start = self.cfg['resend_no_start']
-            self.runner.stall_resend = self.cfg['stall_resend']
+        # [추가 2026-12-23] 팔별 상태 폴더의 held.json(재시작해도 남음)와 팔 모듈의 복귀
+        device = {v: k for k, v in joint_motion.DEVICE_IDS.items()}.get(self.arm_id, self.arm_id)
+        path_held = state_path(device)
+        if backend == 'fake':   # 가짜 팔의 기록이 실물 기록과 섞이지 않게
+            path_held = path_held.with_name('held_fake.json')
+        self.runner.held = HeldState(path_held)
+        self.guard = joint_motion.guard_for(self.arm_id)
+        self.recover_module = (joint_motion.recover_module(self.arm_id)
+                               if self.named_motions else None)
         # 공정 경계가 확인되기 전까지 가상 오른팔의 관제 주문에만 적용한다.
         self._chicken_sim = None
         if (chicken_order_sim is not None and type(self.backend) is FakeBackend
@@ -1847,6 +1885,7 @@ class CookArmDriver(Node):
         # [수정 2026-12-01] 작업 지시 24 F2: 노드를 끌 때(Ctrl+C·SIGTERM)
         # 실행 중인 작업도 멈추게 하는 표시
         self.stopping = threading.Event()
+        self.runner.closing = self.stopping.is_set   # [수정 2026-12-23]
         self.job, self.task_id, self.error = 'IDLE', '', ''
         # [수정 2026-12-05] 작업 지시 28 10.2 2번: 관제 생존 신호 감시. 한 번
         # 받은 뒤 fms_timeout(s, 0 이하면 끊김은 안 봄) 넘게 끊기거나 정지
@@ -2092,7 +2131,9 @@ class CookArmDriver(Node):
             return GoalResponse.REJECT
         # 독립 팔에 조리 셀의 TOOL_STEP 등 임의 관절 명령이 들어오지 않도록 한다.
         if (self.arm_id == joint_motion.TRANSFER_ARM
-                and goal.job != joint_motion.READY_JOB and goal.job not in self.motion_jobs):
+                and goal.job != joint_motion.READY_JOB and goal.job not in self.motion_jobs
+                # [수정 2026-12-23] 복귀 방법을 내놓은 팔은 복귀 작업도 받음
+                and not (self.recover_module and goal.job in (RECOVER_JOB, RECOVER_PLAN_JOB))):
             return GoalResponse.REJECT
         if goal.job != joint_motion.READY_JOB and goal.job.startswith(joint_motion.PREFIX):
             if goal.job not in self.motion_jobs:
@@ -2344,6 +2385,114 @@ class CookArmDriver(Node):
             self.runner._halt()
             return f'{type(exc).__name__}: {exc}'
 
+    # [추가 2026-12-23] 팔을 움직이는 모든 작업이 지나는 한 곳
+    def _guard(self, job: str, stop) -> str:
+        """지금 자세에서 하면 안 되는 작업을 팔 모듈의 guard 로 거절한다(움직이지 않음).
+
+        Args:
+            job: 받은 작업 이름. 이름 동작이면 guard 에는 짧은 이름(예: 'home')을 넘긴다.
+            stop: 멈춰야 하면 True 를 돌려주는 함수.
+
+        Returns:
+            '' 이면 해도 됨, 아니면 거절 사유(관절값을 못 읽은 사유 포함).
+        """
+        if self.guard is None:
+            return ''
+        start, why = self.runner.motion_angles(self.runner.record_stage('guard'), 'guard', stop)
+        return why or self.guard(self.runner, self.motion_jobs.get(job, job), start)
+
+    # [추가 2026-12-23]
+    def _release_record(self, state: dict) -> dict:
+        """관절값만으로 정리된 것이 확인되면 남은 기록을 지운다(움직이지 않음).
+
+        팔 모듈이 release_at_rest(state) 를 내놓은 팔만. 물건을 쥐지 않아 쉬는 자세면
+        되돌릴 것이 없는 팔(aab4)이 옛 단계·깨진 기록 때문에 계속 막히지 않게 한다.
+
+        Args:
+            state: 멈춘 것을 확인한 관절값(angles)이 든 기록. angles 가 없으면 지우지 않음.
+
+        Returns:
+            지웠으면 새 기록, 아니면 받은 그대로. 지우지 못하면 기록은 'unknown' 이 됨.
+        """
+        release = getattr(self.recover_module, 'release_at_rest', None)
+        if release is None or 'angles' not in state or not release(state):
+            return state
+        try:
+            self.runner.held.clear()
+        except OSError:
+            pass   # 기록이 'unknown' 이 되어 사람을 기다림
+        self.runner.record_stage('held_released', before={k: state[k] for k in ('holding', 'stage')})
+        return {**self.runner.held.get(), 'angles': state['angles']}
+
+    # [추가 2026-12-23]
+    def _recover_plan_job(self, stop) -> str:
+        """RECOVER_PLAN: 멈춘 것을 확인한 관절값으로 복귀 계획을 답한다(움직이지 않음).
+
+        PLAN_STILL_SEC 안에 멈춤이 확인되지 않으면 관절값 없이 계획을 세우고
+        at_rest·auto 를 false 로 답한다.
+
+        Args:
+            stop: 멈춰야 하면 True 를 돌려주는 함수.
+
+        Returns:
+            'PLAN ' + JSON 또는 'CANCELED'.
+        """
+        end = time.monotonic() + PLAN_STILL_SEC
+        why = 'STATE_UNCONFIRMED'
+        while why and time.monotonic() < end:
+            why = self.runner.verify_stationary(lambda: stop() or time.monotonic() >= end)
+            if stop():
+                return 'CANCELED'
+            if why:
+                time.sleep(0.05)
+        self.runner.record_stage('plan_still', reason=why)
+        state = self.runner.held.get()
+        if not why:
+            state['angles'] = list(self.runner.last_angles)
+        state = self._release_record(state)
+        todo = joint_motion.recover_plan(state, self.recover_module)
+        todo['at_rest'] = joint_motion.at_rest(state, self.cfg, self.recover_module)
+        todo['auto'] = todo['auto'] and not why
+        return 'PLAN ' + json.dumps(todo, ensure_ascii=False)
+
+    # [추가 2026-12-23] 팔 모듈의 복귀
+    def _recover_job(self, params: dict, stop, fb) -> str:
+        """RECOVER: 준비 확인 뒤 팔 모듈의 복귀(없으면 전의 방식)를 실행한다.
+
+        Args:
+            params: params_json. part(없으면 남은 것 모두), speed(없으면 RECOVER_SPEED).
+            stop: 멈춰야 하면 True 를 돌려주는 함수.
+            fb: (단계 이름, 진행률) 을 받는 함수.
+
+        Returns:
+            'OK' 또는 실패 사유.
+        """
+        part = params.get('part')
+        if part is not None and not isinstance(part, str):
+            return 'BAD_PARAMS'
+        if self.recover_module is None:
+            if part not in (None, 'base'):
+                return f"BAD_PART {part!r} parts=['base']"
+            return self.runner.run(RECOVER_JOB, '', 0.0, stop, fb)
+        # 멈추는 중에 읽은 자세로 복귀 방법을 고르지 않게, 멈춘 것을 먼저 확인
+        why = self.runner.verify_stationary(stop)
+        if why:
+            return why
+        # 사람이 해야 하는 상태면 준비 확인보다 먼저 그 이유를 알림
+        state = self._release_record(joint_motion.recover_state(self.runner))
+        need = joint_motion.recover_plan(state, self.recover_module)['need_person']
+        if need:
+            return f'{joint_motion.NEED_PERSON} {need}'
+        why = joint_motion.check_ready(self.runner)
+        if why:
+            return why
+        try:
+            speed = self._motion_speed({'speed': RECOVER_SPEED, **params})
+        except ValueError:
+            return 'BAD_PARAMS'
+        return joint_motion.recover(self.runner, self.arm_id, self.recover_module, part,
+                                    stop, fb, speed)
+
     def _job(self, gh: ServerGoalHandle) -> ArmJob.Result:
         """작업 하나를 실행한다(자세 목록대로, 키프레임은 쓰지 않음)."""
         g = gh.request
@@ -2407,8 +2556,15 @@ class CookArmDriver(Node):
                 # ([수정 2026-12-21] GitHub 에서 합침. GitHub 과 같이 모든 작업
                 # 앞에서 확인)
                 lost = self.fms.wait_first(stop)
+                # [추가 2026-12-23] 들고 있는 것의 기록에 주문 번호. 읽기·복귀 작업은 바꾸지 않음
+                moves = direct not in joint_motion.DIRECT_JOBS and g.job not in (
+                    joint_motion.READY_JOB, RECOVER_JOB, RECOVER_PLAN_JOB, wok_sync.CHECK)
+                if not lost and moves:
+                    self.runner.held.set(task_id=self.task_id)
                 if lost:
                     reason = lost
+                elif g.job == RECOVER_PLAN_JOB:   # [추가 2026-12-23] 읽기만
+                    reason = self._recover_plan_job(stop)
                 elif (self.runner.stop_pending and g.job != joint_motion.READY_JOB
                       and direct != 'read_state'):   # [수정 2026-12-23] 멈춤 확인
                     reason = 'ARM_OFFLINE STOP_UNCONFIRMED'
@@ -2429,6 +2585,11 @@ class CookArmDriver(Node):
                             self.runner.record_stage('stationary_verified', stop_ack='UNCONFIRMED')
                 elif self.error == 'ARM_OFFLINE':
                     reason = 'ARM_OFFLINE'
+                elif (moves or g.job == RECOVER_JOB and self.recover_module is None) and (
+                        blocked := self._guard(g.job, stop)):   # [추가 2026-12-23]
+                    reason = blocked
+                elif g.job == RECOVER_JOB:   # [수정 2026-12-23]
+                    reason = self._recover_job(params, stop, fb)
                 elif (self._chicken_sim is not None
                       and g.job in chicken_order_sim.STAGES.get(menu, {})):
                     reason = self._chicken_sim.run(self, g, params, stop, fb)
@@ -2489,7 +2650,8 @@ class CookArmDriver(Node):
             if self.busy.locked():
                 self.busy.release()
         # [수정 2026-12-14] 직접 작업은 'OK ...'(뒤에 값) 도 성공
-        success = reason in ('OK', joint_motion.READY_OK) or (direct in joint_motion.DIRECT_JOBS + cartesian_job.JOBS
+        success = reason in ('OK', joint_motion.READY_OK) or (
+            g.job == RECOVER_PLAN_JOB and reason.startswith('PLAN ')) or (direct in joint_motion.DIRECT_JOBS + cartesian_job.JOBS
                                      and reason.startswith('OK '))
         if success:
             gh.succeed()
@@ -2635,7 +2797,6 @@ class CookArmDriver(Node):
         if getattr(self, '_simulate_motion', False):
             a = self.backend.get_angles()
         else:
-            # [수정 2026-12-21] 작업 첫 도착 조회 대기 중에는 시리얼을 읽지 않음(js_angles)
             a = self.runner.js_angles()
         if a is None:
             if stats is not None:

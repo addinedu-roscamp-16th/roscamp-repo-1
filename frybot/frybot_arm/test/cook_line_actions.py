@@ -2,6 +2,7 @@
 
 LOCALHOST 와 가상 시험 도메인(181~189)에서만 돈다. 팔은 카메라 동작을 흉내 낼 수 없어 시간만 재는 대역이다.
 """
+import json
 import os
 import threading
 import time
@@ -37,6 +38,11 @@ class Arm:
         if g.job == 'MOTION_CHECK_READY':
             gh.succeed()
             return ArmJob.Result(success=True, reason='OK READY')
+        if g.job == 'RECOVER_PLAN':     # [수정 2026-12-23] 읽기만: 중간에 멈춘 적이 있으면 사람의 RECOVER 를 기다림
+            rest = not any(e[2] == 'canceled' for e in self.log)
+            gh.succeed()
+            return ArmJob.Result(success=True, reason='PLAN ' + json.dumps(dict(
+                holding=None, stage='', auto=rest, parts=[] if rest else ['base'], need_person='', at_rest=rest)))
         assert not self.busy, f'{self.arm} 작업 겹침 {g.job}'
         self.busy = True
         self.log.append((self.arm, g.job, 'start'))
@@ -59,7 +65,9 @@ class Arm:
 def main():
     assert os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') == 'LOCALHOST'
     assert 181 <= int(os.environ['ROS_DOMAIN_ID']) <= 189
-    rclpy.init(args=['--ros-args', '-p', 'cooking:=true', '-p', 'auto_home:=false', '-p', 'cook_time_scale:=300.0'])
+    # [수정 2026-12-23] 설치된 옛 설정이 아니라 이 저장소의 순서로 확인
+    cell = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'config', 'cell_motions.yaml')
+    rclpy.init(args=['--ros-args', '-p', f'cell_motions:={cell}', '-p', 'cooking:=true', '-p', 'auto_home:=false', '-p', 'cook_time_scale:=300.0'])
     node, log = rclpy.create_node('fake_arms'), []
     arms = [Arm(node, a, log) for a in ('cook_arm_a', 'cook_arm_b')]
     manager, master = TaskManager(), ArmMasterController()
@@ -82,7 +90,9 @@ def main():
          or 'SUSPENDED' in (fry.state, rice.state), 45)
     assert (rice.state, fry.state) == ('DONE', 'DONE'), (rice.reason, fry.reason)
     a = [j for arm, j, k in log if arm == 'cook_arm_a' and k == 'end']
-    want = ['MOTION_PICK_PLATE', 'MOTION_PLACE_PLATE', 'MOTION_COOK_FRIED_CHICKEN', 'MOTION_CELL_RETURN',
+    # [수정 2026-12-23] 튀김 앞에 1번 칸 접시 준비
+    want = ['MOTION_PICK_PLATE', 'MOTION_PLACE_PLATE', 'MOTION_READY_FRY_PLATE', 'MOTION_COOK_FRIED_CHICKEN',
+            'MOTION_CELL_RETURN',
             'MOTION_PICK_TURNER', 'MOTION_SERVE_RICE', 'MOTION_PLACE_TURNER', 'MOTION_MOVE_FOOD_PLATE',
             'MOTION_CELL_RETURN']
     assert a == want, a
@@ -112,7 +122,8 @@ def main():
     n = len(log)
     assert core.command('RESUME', 'ALL')[0]
     time.sleep(2.5)
-    assert len(log) == n and {rice.state, fry.state} == {'SUSPENDED'}
+    assert len(log) == n, log[n:]
+    assert {rice.state, fry.state} == {'SUSPENDED'}
     print('2 정지 OK', rice.reason, fry.reason, flush=True)
     os._exit(0)
 

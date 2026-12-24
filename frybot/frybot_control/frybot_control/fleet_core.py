@@ -69,10 +69,11 @@ COOK_ARM_IDS = {'A': 'cook_arm_a', 'B': 'cook_arm_b', 'CELL': 'cook_cell'}
 # 셀 작업 하나가 6~15 s, 구동부 자세 하나 제한 15 s × 셀 작업 자세 최대 6개 =
 # 90 s 라 구동부의 ARM_TIMEOUT 이 먼저 나오게 120 s. 셀 작업은 계획 시간이
 # 0 이라 하한만 적용
+# [수정 2026-12-24] 셀 작업(CELL: 볶음밥·튀김)에는 적용하지 않음
 COOK_ARM_TIMEOUT_MIN = 120.0
 COOK_ARM_TIMEOUT_FACTOR = 3.0
 # [수정 2026-12-21] 셀 튀김(COOK_FRIED_CHICKEN) 계획 시간(초)과 배율 적용 전 튀김 대기(fry_time).
-# 팔 제한 = 튀김 대기 + max(120, 3 × 140)(튀김 동작 180~210 s 추정 + 접시 대기 여유).
+# [수정 2026-12-24] 팔 제한은 없앰(전: 튀김 대기 + max(120, 3 × 140)). 계획 시간으로만 보냄
 # 2026-12-21 실물(C0001~C0005)에서 관제 메시지 1개로 마스터가 튀김을 맡는 것을 확인
 FRY_CELL_SEC = 140.0
 FRY_UNSCALED_SEC = 600.0
@@ -507,8 +508,8 @@ class FleetCore:
         block_detour_max: 막힌 길 우회 한도(임무·목적지 단위). 넘으면 서서
             PATH_BLOCKED 알람.
         block_retry_sec: 알람 뒤 처음부터 다시 시도하는 간격(초).
-        cell_cook_sec: 볶음밥 셀 작업(COOK_FRIED_RICE)의 계획 시간(초, 팔
-            작업 시간 제한과 모의 팔 시간, T-109).
+        cell_cook_sec: 볶음밥 셀 작업(COOK_FRIED_RICE)의 계획 시간(초,
+            모의 팔 시간, T-109).
         cook_arm_base: 조리 팔 대기 자세(도) {팔: 관절 6개}. None 이면
             COOK_ARM_BASE_DEG(T-109).
         cook_arm_tol: 대기 자세 닿음 기준(도, T-109).
@@ -3239,6 +3240,10 @@ class FleetCore:
                   and (o.route or not self._stands_aside(o))]
         if not others:
             return None
+        # [수정 2026-12-24] T-160: 입구 옆 자리를 잡은 안내가 있으면 공동
+        # 계획을 건너뜀. 공동 계획은 이 자리를 몰라 두 대가 서로 기다렸음
+        if self.greet.held:
+            return None
         reqs = [req] + [self._request(o, o.pending_goal[0] if o.pending_goal else o.goal,
                                       o.pending_goal[1] if o.pending_goal else o.mode) for o in others]
         plans = self.planner.plan_joint(self.graph, reqs, self._table(r, exclude={o.id for o in others}))
@@ -5165,7 +5170,7 @@ class FleetCore:
         #   통째 하나(셀 작업 COOK_FRIED_RICE, 두 팔·자세 50개, 도구 미리보기
         #   약 100초). Master 가 config/cell_motions.yaml 로 풀어 자세마다 그
         #   팔에 보냄. 두 팔·웍을 처음부터 끝까지 잡음. 계획 시간 100초는
-        #   팔 작업 시간 제한(3배 = 300초)에만 씀
+        #   팔 작업 시간 제한(3배 = 300초)에만 썼음. [수정 2026-12-24] 제한을 없앰
         # [수정 2026-12-11] 작업 지시 47 C-10(T-109): cook_cell 조건 삭제(늘
         # 셀 공정). 계획 시간은 cell_cook_sec(기본 100초, 모의 fast 15초)
         # [수정 2026-12-23] 사용자: 볶음밥은 한 건을 한 번만 보냄(12-22 에 둘로 나눴던 것을 되돌림)
@@ -5208,12 +5213,17 @@ class FleetCore:
             busy = any(j.busy and j.arm == other for j in self.cook_jobs)
             if busy or (rep and rep['job'] and rep['job'] != 'IDLE'):
                 return f'{other} 작업 중: 다른 팔 작업이 끝난 뒤 다시'
+        # [수정 2026-12-23] 마스터의 주문 큐에 보낸 조리('line')는 여기서 막지 않음: 큐에서 기다리기만
+        # 해도 busy·IN_PROGRESS 라 멈춘 두 팔의 복귀가 거절됐음. 조리 중이면 마스터가 거절함
+        lined = {j.task.id for j in self.cook_jobs
+                 if j.ops and j.ops[0][0] == 'line'}
         for j in self.cook_jobs:
-            if j.busy and j.arm in (arm, COOK_ARM_IDS['CELL']):
+            if (j.busy and j.task.id not in lined
+                    and j.arm in (arm, COOK_ARM_IDS['CELL'])):
                 return f'{arm} 작업 중({j.task.id} {j.label})'
         owner = self.res_owner.get(RECOVER_RES[arm])
         t = self.tasks.get(owner) if owner else None
-        if t is not None and t.state == 'IN_PROGRESS':
+        if t is not None and t.state == 'IN_PROGRESS' and t.id not in lined:
             return f'{arm} 를 잡은 조리 {t.id} 진행 중(보류·취소 뒤 가능)'
         rep = self._arm_report(arm)
         if rep and rep['job'] and rep['job'] != 'IDLE':
@@ -5527,20 +5537,16 @@ class FleetCore:
                     # 취소되면 접시가 있을 수 있음 → PLACE_HANDOFF 와 같이 칸 유지
                     if op[2] in ('PLACE_HANDOFF', 'COOK_FRIED_CHICKEN'):
                         j.placed = True
-                    # [수정 2026-12-23] 마스터 주문 큐에서 앞 조리를 기다리는
-                    # 시간이 제한 시간에 들어가 줄 선 조리가 시작도 전에
-                    # ARM_TIMEOUT 으로 보류됐음(튀김 2 뒤 볶음밥). 같은 팔에
-                    # 먼저 보낸 조리가 있으면 그 제한 시각부터 잼.
-                    # 전: self.now + max(...)
-                    ahead = [o.deadline for o in self.cook_jobs
-                             if o is not j and o.busy and o.arm == arm_id
-                             and o.deadline]
-                    j.deadline = max([self.now] + ahead) + max(
-                        COOK_ARM_TIMEOUT_MIN,
-                        COOK_ARM_TIMEOUT_FACTOR * op[3])
-                    # 셀 작업은 마스터가 튀김 대기까지 담당한다.
-                    if op[2] == 'COOK_FRIED_CHICKEN':
-                        j.deadline += params['fry_time']
+                    # [수정 2026-12-24] 셀 조리(볶음밥·튀김)는 관제 시간 제한을 두지 않음
+                    # (관제 담당 요청): 볶음밥 중간에 끼운 튀김 시간까지 세어 300초에
+                    # 멀쩡한 조리가 ARM_TIMEOUT 으로 취소됐음. 동작마다의 제한은 마스터가 봄.
+                    # 전: max([self.now] + 앞 조리의 제한 시각) + max(120, 3 × 계획) (+ 튀김 대기)
+                    if op[1] == 'CELL':
+                        j.deadline = 0.0     # 0 = 검사하지 않음
+                    else:
+                        j.deadline = self.now + max(
+                            COOK_ARM_TIMEOUT_MIN,
+                            COOK_ARM_TIMEOUT_FACTOR * op[3])
                     self.io.arm_job(arm_id, t.id, op[2], op[3], params)
                     self.io.log('COOK_STEP', task_id=t.id,
                                 order_id=t.order_id, robot_id=arm_id,

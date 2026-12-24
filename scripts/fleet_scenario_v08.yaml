@@ -1,11 +1,14 @@
 # [수정 2026-12-17] 작업 지시 73: 신규. 세 대 20분 시나리오의 기본 설정.
 # 지도만 test_map_v08 이고 나머지 값은 fleet_scenario_v07.yaml 과 같음
 map_id: test_map_v08
-robots: [pinky1, pinky2, pinky3]
+# [수정 2026-12-24] pinky1 사용 불가(사용자 지시): 세 대 -> 두 대.
+# 시뮬은 이름이 늘 pinky1 부터라 대수만 씀(fleet_run.py)
+robots: [pinky2, pinky3]
 scenario:
   duration: 1200.0        # 새 임무를 내는 시간(초)
   tables: [4, 1, 6, 2, 5, 3]   # 처음 안내할 순서. 비면 다시 안내함
-  max_tasks: 3            # 동시에 두는 임무 수(로봇 수와 같게)
+  # [수정 2026-12-24] 로봇이 두 대라 3 -> 2
+  max_tasks: 2            # 동시에 두는 임무 수(로봇 수와 같게)
   max_tables: 4           # 손님이 있는 테이블 수의 상한
   meal_sec: 20.0          # 서빙이 끝난 뒤 회수를 낼 때까지(초)
   submit_gap: 2.0         # 임무를 내는 최소 간격(초)

@@ -11,6 +11,7 @@ import threading
 import time
 import types
 
+import pytest
 import rclpy
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
@@ -57,6 +58,7 @@ class _NoServer:
 def _ctrl(msg=None, age=0.0):
     c = mcm.MobileController.__new__(mcm.MobileController)
     c.rid, c.measured_map, c.have_truth = 'pinky1', False, True
+    c.serving_arm = ''  # [수정 2026-12-24] virtual 추가로 필요
     c.arm_link_msg = msg
     c.arm_link_t = None if msg is None else time.monotonic() - age
     c.pub_arm_status, c.get_clock = _Pub(), _Clock
@@ -158,3 +160,14 @@ def test_sim_publishes_status_topic():
     assert len(got) >= 2
     assert (got[0].arm_id, got[0].state) == ('pinky1', 'IDLE')
 
+
+# [수정 2026-12-24] 신규: 팔 없는 로봇을 팔이 있는 것으로 봄(pinky3)
+@pytest.mark.parametrize('mode, want', [('virtual', 'IDLE'),
+                                        ('real', 'OFFLINE'),
+                                        ('', 'OFFLINE')])
+def test_virtual_arm_never_reports_offline(mode, want):
+    """virtual 은 팔 보고가 없거나 끊겨도 IDLE, 나머지는 예전대로."""
+    for msg, age in ((None, 0.0), (_st(), 100.0), (_st('OFFLINE'), 0.0)):
+        c = _ctrl(msg, age)
+        c.serving_arm = mode
+        assert c._arm_link()[0] == want

@@ -45,3 +45,26 @@ def test_small_move_still_sends_goal():
 def test_without_follow_is_unchanged():
     _, sent = _play([20.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     assert {v for _, v in sent} == {50}
+
+
+@pytest.mark.parametrize('hold', [True, False])
+def test_hold_does_not_skip_when_a_read_stalls(hold):
+    """[추가 2026-12-23] 읽기가 0.5초 막혀도 hold 면 다음 자세로 건너뛰지 않음(주걱 넣기)."""
+    import time
+    b = _Rec([0.0] * 6, 0.05)
+    n = [0]
+    real = b.get_error_information
+
+    def slow():
+        n[0] += 1
+        if n[0] == 3:
+            time.sleep(0.5)
+        return real()
+    b.get_error_information = slow
+    r = drv.JobRunner(b, dict(gripper=False, speed=20, tolerance_deg=3.0, move_timeout=5.0), threading.Lock())
+    times, angles = aa85_smooth.plan([[0.0] * 6, [30.0] + [0.0] * 5], 1.0)
+    seg = team_motion.Segment(times=times, angles=angles, grips=[], grip0=None, windows=[[0.0, times[-1]]],
+                              hint=dict(speed=50, lead=0.12, hz=20, hold=hold))
+    assert r._play(seg, lambda: False, lambda *_: None) == 'OK'
+    jump = max(abs(q[0] - p[0]) for (p, _), (q, _) in zip(b.sent, b.sent[1:]))
+    assert (jump < 4.0) if hold else (jump > 6.0)

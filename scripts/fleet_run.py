@@ -779,6 +779,11 @@ class Session:
         self.real = a.command == 'real'
         self.robots = (a.robots.split(',') if a.robots
                        else list(config['robots']))
+        # [수정 2026-12-24] pinky1 사용 불가로 설정이 pinky2·pinky3 이 됨.
+        # 시뮬은 robots:=N 이 늘 pinky1..N 이라 같은 대수의 이름으로 봄
+        if not self.real and not a.robots:
+            self.robots = [f'pinky{i + 1}'
+                           for i in range(len(config['robots']))]
         self.run_dir = a.run_dir.resolve()
         self.interrupted = threading.Event()
         self.sides: dict[str, rs.RobotSide] = {}
@@ -1179,7 +1184,7 @@ def main() -> int:
     ap.add_argument('--config', type=pathlib.Path, default=fs.CONFIG)
     ap.add_argument('--stage', choices=('ready', 'dock', 'full'),
                     default='full')
-    ap.add_argument('--robots', default='', help='쉼표. 비우면 설정의 세 대')
+    ap.add_argument('--robots', default='', help='쉼표. 비우면 설정의 로봇')
     ap.add_argument('--domain', type=int, default=0,
                     help='estop 을 보낼 ROS 도메인. 0 이면 실기기. '
                     'sim 에 주면 그 도메인·LOCALHOST 로 격리(작업 지시 89)')

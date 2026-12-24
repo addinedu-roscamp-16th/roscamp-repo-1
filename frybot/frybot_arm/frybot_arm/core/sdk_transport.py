@@ -127,3 +127,57 @@ def sdk_call(backend, row, *, gripper=False):
         monitor.finish()
     if gripper and monitor.log['rx'] != 'matched':
         raise GripperUnconfirmed('GRIPPER_UNCONFIRMED invalid reply')
+
+
+# [추가 2026-12-24] 재생 중 짧은 조회. SDK 는 응답을 놓치면 0.5초를 다 기다린 뒤 다시 보내고(최대 3번),
+# 그동안 잠금을 쥐어 다음 자세 명령이 못 나갔음
+class ReplyMissed(RuntimeError):
+    """정해진 시간 안에 조회의 응답이 오지 않았다."""
+
+
+class _ShortPort:
+    """조회 한 번만 보내고 limit 초까지만 응답을 기다리는 시리얼 포트 대역."""
+
+    def __init__(self, port, limit):
+        self.port, self.limit, self.deadline = port, limit, None   # deadline 은 보낸 때 정함
+
+    def __getattr__(self, name):
+        return getattr(self.port, name)
+
+    def write(self, data):
+        if self.deadline is not None:      # SDK 의 다시 보내기는 여기서 끊음(다시 묻기는 부른 쪽이 정함)
+            raise ReplyMissed('no matching reply')
+        self.deadline = time.monotonic() + self.limit
+        return self.port.write(data)
+
+    def read(self, size=1):
+        while not self.port.in_waiting:
+            if self.deadline is None or time.monotonic() >= self.deadline:
+                raise ReplyMissed(f'no reply in {self.limit:g}s')
+            time.sleep(.001)
+        return self.port.read(size)
+
+
+def short_call(backend, query, limit):
+    """조회 하나를 짧은 제한 시간으로 한 번만 부른다(통신 잠금 안에서 사용).
+
+    응답의 틀·명령 번호 검사는 SDK 그대로다. 늦게 온 응답은 다음 조회가 보내기 전에
+    수신 버퍼를 비워 버린다.
+
+    Args:
+        backend: MyCobotBackend.
+        query: 인자 없는 조회 함수.
+        limit: 응답을 기다릴 최대 시간(초).
+
+    Returns:
+        조회 결과. 응답을 놓치면 None.
+    """
+    mc = backend.mc
+    original = mc._serial_port
+    mc._serial_port = _ShortPort(original, limit)
+    try:
+        return query()
+    except ReplyMissed:
+        return None
+    finally:
+        mc._serial_port = original

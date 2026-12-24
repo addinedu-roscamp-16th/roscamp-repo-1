@@ -246,7 +246,7 @@ ros2 run frybot_sim scenario --scenario demo        # 다른 터미널: 자동 �
 | 인자 | 기본값 | 내용 |
 | --- | --- | --- |
 | `map_id` | `proto` (시뮬) | 지도 이름. `maps/`의 폴더 이름. 시뮬은 비워 두면 환경 변수 `FRYBOT_MAP_ID`, 그것도 없으면 `proto`. 실기기는 필수 |
-| `robots` | `3` (시뮬) | AMR 대수. 이름은 `pinky1..N`. 실기기는 `robots:=2` 또는 `robots:=pinky1,pinky3` |
+| `robots` | `3` (시뮬) | AMR 대수. 이름은 `pinky1..N`. 실기기의 `robots:=2`는 등록부에서 켜진 로봇의 앞 2대(2026-12-24부터 pinky2·pinky3, pinky1은 `enabled: false`), 이름으로 고르면 `robots:=pinky2,pinky3` |
 | `scheduler` | `min_cost_eta_rh` | `min_cost`, `min_cost_eta`, `min_cost_eta_rh`, `priority_greedy`, `fifo_nearest` |
 | `planner` | `ccbs` | `sipp`, `ccbs`, `cbs`, `od_id`, `mstar` (기본은 2026-12-09 T-103부터 `ccbs`, 이전 `sipp`. `od_id`·`mstar`는 2026-12-15 작업 지시 56에서 더한 비교용, 기준선 A*는 같은 지시로 지움. `cooperative_astar`는 2026-12-11 작업 지시 48로 지움, T-117) |
 | `rviz` | `true` | RViz 표시 |
@@ -362,7 +362,7 @@ ros2 run frybot_sim scenario --scenario demo        # 다른 터미널: 자동 �
 # 관제 + config/registry/robots.yaml 에 등록된 Pinky 전부(SSH)
 ros2 launch frybot_bringup real.launch.py map_id:=test_map_v001
 # 로봇과 출발 위치 지정 (노드 이름, 선택으로 :방향(도))
-ros2 launch frybot_bringup real.launch.py map_id:=test_map_v001 robots:=pinky1,pinky3 poses:=pinky1:A2,pinky3:W3
+ros2 launch frybot_bringup real.launch.py map_id:=test_map_v001 robots:=pinky2,pinky3 poses:=pinky2:A2,pinky3:W3
 # 로봇 코드 배포 / 점검 / 정지
 ros2 run frybot_bringup robot_remote --all --deploy
 ros2 run frybot_bringup robot_remote --all --check
