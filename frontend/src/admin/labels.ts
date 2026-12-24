@@ -118,7 +118,9 @@ export const OFFLINE: [string, Tone] = ['연결 안 됨', 'gray']
 export function stateChip(r: RobotView, offline = false): [string, Tone] {
   if (offline) return OFFLINE
   if (r.type === 'AMR') {
-    const [label, tone] = AMR_STATE[r.state]
+    // [수정 2026-12-24] T-162: 표에 없는 상태(MOVING·COLLECTING)가 오면 화면
+    // 전체가 비었음. 모르는 상태는 이름 그대로 표시
+    const [label, tone] = AMR_STATE[r.state] ?? [r.state, 'gray' as Tone]
     if (r.state === 'ARRIVED') return [label, 'green']
     return [label, tone]
   }

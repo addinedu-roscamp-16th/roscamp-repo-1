@@ -28,7 +28,8 @@ LOAD2 = ['MOTION_TRAY_OBS', 'MOTION_TRANSFER_PLATE2', 'MOTION_REST']   # 오른�
 class _GH:
     """서빙 목표 핸들 대역(AMR 제어기가 넘긴 목표)."""
 
-    def __init__(self, job: str, arm_id: str = 'pinky1') -> None:
+    # [수정 2026-12-23] 짝 AMR 이 pinky2 로 바뀜(pinky1 사용 불가)에 맞춤
+    def __init__(self, job: str, arm_id: str = 'pinky2') -> None:
         self.request = type('Goal', (), {
             'job': job, 'task_id': 'S1', 'duration': 3.0, 'arm_id': arm_id,
             'params_json': json.dumps({'table': 2})})()
@@ -76,7 +77,8 @@ def node():
     rclpy.shutdown()
 
 
-def _serve(n, job, arm_id='pinky1'):
+# [수정 2026-12-23] 짝 AMR 이 pinky2 로 바뀜(pinky1 사용 불가)에 맞춤
+def _serve(n, job, arm_id='pinky2'):
     gh = _GH(job, arm_id)
     if n._serving_goal(gh.request) != GoalResponse.ACCEPT:
         return None, gh
@@ -84,9 +86,10 @@ def _serve(n, job, arm_id='pinky1'):
 
 
 def test_config_serving_section():
-    """자세 파일의 aa1f 구역: 짝 AMR pinky1, LOAD = 대기 자세 → 이송 → 0 자세."""
+    """자세 파일 aa1f 구역: 짝 AMR pinky2, LOAD = 대기 자세 → 이송 → 0 자세."""
     cfg = load_arm_config(POSES, 'jetcobot_aa1f')['serving']
-    assert cfg['robot'] == 'pinky1'
+    # [수정 2026-12-23] 짝 AMR 이 pinky2 로 바뀜(pinky1 사용 불가)에 맞춤
+    assert cfg['robot'] == 'pinky2'
     assert cfg['jobs'] == {'LOAD': LOAD, 'LOAD/slot2': LOAD2, 'UNLOAD': [], 'REST': ['MOTION_REST'],
                            'HOME': ['MOTION_REST']}
     assert load_arm_config(POSES, 'cook_arm_a')['serving'] is None
@@ -121,10 +124,11 @@ def test_serving_needs_named_motions():
 
 def test_serving_topic_names(node):
     """예전 serving_arm_driver 와 같은 이름(AMR 제어기 수정 없음)."""
-    assert node.pub_serving_status.topic_name == '/pinky1/serving_arm/status'
-    assert node.pub_serving_js.topic_name == '/pinky1/serving_arm/joint_states'
+    # [수정 2026-12-23] 짝 AMR 이 pinky2 로 바뀜(pinky1 사용 불가)에 맞춤
+    assert node.pub_serving_status.topic_name == '/pinky2/serving_arm/status'
+    assert node.pub_serving_js.topic_name == '/pinky2/serving_arm/joint_states'
     names = [n for n, _ in node.get_topic_names_and_types()]
-    assert '/pinky1/serving_arm/arm_job/_action/status' in names
+    assert '/pinky2/serving_arm/arm_job/_action/status' in names
 
 
 def test_load_runs_transfer_in_order(node):
@@ -161,8 +165,9 @@ def test_rest_home_go_to_zero_pose(node, job):
 
 
 @pytest.mark.parametrize('job, arm_id', [
-    ('COLLECT_DISHES', 'pinky1'), ('RETURN_DISHES', 'pinky1'),
-    ('MOTION_TRANSFER_PLATE', 'pinky1'), ('LOAD', 'pinky2'),
+    # [수정 2026-12-23] 짝 AMR 이 pinky2 로 바뀜(pinky1 사용 불가)에 맞춤
+    ('COLLECT_DISHES', 'pinky2'), ('RETURN_DISHES', 'pinky2'),
+    ('MOTION_TRANSFER_PLATE', 'pinky2'), ('LOAD', 'pinky1'),
 ])
 def test_unknown_job_or_robot_rejected(node, job, arm_id):
     """설정에 없는 작업·다른 AMR 의 목표는 수락 단계에서 거절, 잠금을 잡지 않는다."""
@@ -224,7 +229,8 @@ def test_status_states(node):
     node.pub_serving_status = type('P', (), {'publish': lambda self, m: got.append(m)})()
     node._serving_status()
     assert got[-1].state == 'OFFLINE' and got[-1].error == 'COMMUNICATION_ERROR'
-    assert got[-1].arm_id == 'pinky1'
+    # [수정 2026-12-23] 짝 AMR 이 pinky2 로 바뀜(pinky1 사용 불가)에 맞춤
+    assert got[-1].arm_id == 'pinky2'
     node._publish()
     node._serving_status()
     assert got[-1].state == 'IDLE'

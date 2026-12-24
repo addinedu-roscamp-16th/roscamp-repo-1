@@ -25,7 +25,8 @@ def check():
     print('SIM',sim_ok,ui['run_id'],'admin',admin,'DB',api['schema_version'],'8095 off',off)
     hw = get('8181/status')
     ros = hw['ros']
-    missing = sorted({'pinky1','pinky2','pinky3'} -
+    # [수정 2026-12-24] pinky1 사용 불가(사용자 지시): 실물 점검에서 뺌
+    missing = sorted({'pinky2','pinky3'} -
                      {d['name'] for d in hw['devices'] if d['kind']=='robot' and d['age']<3 and not d.get('error')})
     fms = ros['channels'].get('fms',0)
     print('REAL',ros['domain'],'missing or faulted',missing,'FMS publishers',fms,'monitoring',hw.get('monitoring'), 'control',hw['control'])

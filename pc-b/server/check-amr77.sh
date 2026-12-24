@@ -33,7 +33,8 @@ try:
     now=time.monotonic()
     for row in rows.values():
         row['age_s']=round(now-row.pop('last'),3)
-    for i in range(1,4):
+    # [수정 2026-12-24] pinky1 사용 불가(사용자 지시): 2·3 만 늘 표시
+    for i in range(2,4):
         rows.setdefault('pinky'+str(i),{'count':0})
     pubs=[p.node_namespace.rstrip('/')+'/'+p.node_name for p in node.get_publishers_info_by_topic(topic)]
     dt=datetime.datetime.now().astimezone()

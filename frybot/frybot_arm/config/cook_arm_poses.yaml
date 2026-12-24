@@ -69,7 +69,9 @@ arms:
     #   UNLOAD: aa1f 는 테이블에 가지 않음 → 움직이지 않고 성공
     #   REST·HOME: AMR 이 주행 전 접기·충전소 펴기로 보냄 → 0 자세(이미 0 이면 움직이지 않음)
     serving:
-      robot: pinky1
+      # [수정 2026-12-23] pinky1 사용 불가, 짝 AMR 을 pinky2 로(사용자 지시,
+      # 이전 pinky1)
+      robot: pinky2
       jobs:
         LOAD: [MOTION_TRAY_OBS, MOTION_TRANSFER_PLATE, MOTION_REST]
         # [수정 2026-12-23] 작업 지시 99·결정 12: LOAD 한 번에 접시 한 개.

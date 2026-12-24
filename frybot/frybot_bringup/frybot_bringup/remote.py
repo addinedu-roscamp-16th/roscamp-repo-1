@@ -130,12 +130,31 @@ def _arm_processes(names: list, robots_file: str) -> list:
 
 
 def pick_robots(arg, reg):
-    """Robot ids for a launch: 'pinky1,pinky3' = exactly these, '2' = pinky1..pinky2, '' = all registered ones."""
+    """이번 런치에 쓸 로봇 이름을 고른다.
+
+    Args:
+        arg: 런치 인자 robots. 'pinky2,pinky3' 은 그 로봇들, '2' 는 등록부에서
+            켜진 로봇의 앞에서부터 2대, 빈 값은 켜진 로봇 전부.
+        reg: registered() 가 돌려준 등록부. 비었으면 '2' 는 pinky1..pinky2.
+
+    Returns:
+        로봇 이름 목록.
+
+    Raises:
+        ValueError: 숫자가 1 보다 작거나 켜진 로봇보다 많을 때.
+    """
     from frybot_control.layout import robot_ids
     arg = arg.strip()  # 런치 인자 robots 의 값
     if arg and not arg.isdigit():  # 'pinky1,pinky3': 적은 이름 그대로
         return [s.strip() for s in arg.split(',') if s.strip()]
-    if arg:  # 숫자 N: pinky1..pinkyN (범위 밖이면 ValueError)
+    # [수정 2026-12-24] pinky1 사용 불가: robots:=2 가 꺼 둔 pinky1 을
+    # 고르지 않게, 등록부가 있으면 켜진 로봇의 앞에서부터 N대
+    if arg and reg:
+        if not 1 <= int(arg) <= len(reg):
+            raise ValueError(f'robots:={arg}: 등록부에서 켜진 로봇은 '
+                             f'{len(reg)}대입니다({", ".join(reg)})')
+        return list(reg)[:int(arg)]
+    if arg:  # 등록부 없음: pinky1..pinkyN (범위 밖이면 ValueError)
         return robot_ids(arg)
     return list(reg) or robot_ids(1)  # 빈 값: 등록부 전부, 없으면 pinky1
 

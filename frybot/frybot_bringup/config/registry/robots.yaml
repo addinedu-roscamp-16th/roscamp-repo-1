@@ -15,6 +15,9 @@ defaults:
 # 주소는 robots_ax6000.yaml 과 같음. AIE_509_5G 는 robots_509.yaml 사용
 robots:
   pinky1:
+    # [수정 2026-12-24] pinky1 사용 불가(사용자 지시): 기동 대상에서 뺌.
+    # 다시 쓰려면 아래 줄을 지움
+    enabled: false
     host: 192.168.0.25           # PP26081, 로봇 자체 Wi-Fi pinky_e9ca
     wheel_radius: 0.02743
     wheel_separation: 0.0966
@@ -23,6 +26,9 @@ robots:
     wheel_radius: 0.02735
     wheel_separation: 0.0977
   pinky3:
+    # [수정 2026-12-24] 임시(사용자 지시): 팔이 없지만 있는 것으로 보고
+    # ARM_OFFLINE 을 내지 않음(안내용). 서빙은 serving_robots 가 막음
+    launch_args: {serving_arm: virtual}
     host: 192.168.0.22          # PP25012, pinky_2a01
     wheel_radius: 0.02737
     wheel_separation: 0.0983
@@ -52,7 +58,8 @@ arms:
     # [수정 2026-11-28] T-61 3단계: 팔을 pinky1 으로 옮김(사용자 지시, 이전 [pinky2])
     # [수정 2026-12-10] 팔을 pinky2 로 옮김(사용자 지시, 이전 [pinky1])
     # [수정 2026-12-21] 팔이 실제로 pinky1 에 있음(사용자 확인, 이전 [pinky2])
-    mount: [pinky1]                # 팔을 올린 AMR. 2026-11-20: pinky2 에는 팔이 없다고 가정(사용자 지시). 목록·문자열 모두 됨
+    # [수정 2026-12-23] pinky1 사용 불가, 팔을 pinky2 로(사용자 지시, 이전 [pinky1])
+    mount: [pinky2]                # 팔을 올린 AMR. 2026-11-20: pinky2 에는 팔이 없다고 가정(사용자 지시). 목록·문자열 모두 됨
   # [수정 2026-11-20] jetcobot2 등록: 조리 구역의 웍 팔(관제의 cook_arm_b 자리).
   # 실물 조리 팔 구동부는 아직 없어 접속 정보만 둠
   jetcobot2:

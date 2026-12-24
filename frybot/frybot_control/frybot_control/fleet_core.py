@@ -3240,6 +3240,10 @@ class FleetCore:
                   and (o.route or not self._stands_aside(o))]
         if not others:
             return None
+        # [수정 2026-12-24] T-160: 입구 옆 자리를 잡은 안내가 있으면 공동
+        # 계획을 건너뜀. 공동 계획은 이 자리를 몰라 두 대가 서로 기다렸음
+        if self.greet.held:
+            return None
         reqs = [req] + [self._request(o, o.pending_goal[0] if o.pending_goal else o.goal,
                                       o.pending_goal[1] if o.pending_goal else o.mode) for o in others]
         plans = self.planner.plan_joint(self.graph, reqs, self._table(r, exclude={o.id for o in others}))
