@@ -92,8 +92,8 @@ def test_config_serving_section():
     cfg = load_arm_config(POSES, 'jetcobot_aa1f')['serving']
     # [수정 2026-12-23] 짝 AMR 이 pinky2 로 바뀜(pinky1 사용 불가)에 맞춤
     assert cfg['robot'] == 'pinky2'
-    assert cfg['jobs'] == {'LOAD': LOAD, 'LOAD/slot2': LOAD2, 'UNLOAD': [], 'COLLECT_DISHES': [],
-                           'RETURN_DISHES': [], 'REST': ['MOTION_FOLD'],
+    assert cfg['jobs'] == {'LOAD': LOAD, 'LOAD/slot2': LOAD2, 'UNLOAD': [], 'COLLECT_DISHES': ['MOTION_COLLECT_DISHES'],
+                           'RETURN_DISHES': ['MOTION_RETURN_DISHES'], 'REST': ['MOTION_FOLD'],
                            'HOME': ['MOTION_STAND']}
     assert load_arm_config(POSES, 'cook_arm_a')['serving'] is None
 
@@ -313,10 +313,10 @@ def test_bad_slot_is_refused(node, slot):
 # ---- [추가 2026-12-24] AMR 연계: 예전 serving_arm_driver 처럼 되는지 ----
 
 @pytest.mark.parametrize('job', ['COLLECT_DISHES', 'RETURN_DISHES'])
-def test_dishes_are_accepted_without_moving(node, job):
-    """회수·반납: 거절하지 않고 움직이지 않은 채 성공."""
+def test_dishes_do_placeholder_motion(node, job):
+    """회수·반납: 예전 자리 표시 동작을 하고 성공."""
     res, gh = _serve(node, job)
-    assert res.success and gh.ended == 'succeed' and node.calls == []
+    assert res.success and gh.ended == 'succeed' and node.calls == [f'MOTION_{job}']
 
 
 def test_amr_estop_stops_serving_job(node):

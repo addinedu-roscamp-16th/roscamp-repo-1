@@ -79,10 +79,10 @@ arms:
         # 그 홈이 이미 차 있으면 놓지 않음
         LOAD/slot2: [MOTION_TRAY_OBS, MOTION_TRANSFER_PLATE2, MOTION_FOLD]
         UNLOAD: []
-        # [수정 2026-12-24] 회수·반납: 거절하면 관제의 회수 임무가 멈춤. 예전 구동부처럼 받아서 성공으로
-        # 답함(예전 것도 자리 표시 동작, 그릇을 집지 않음). 접은 채로 움직이지 않음
-        COLLECT_DISHES: []
-        RETURN_DISHES: []
+        # [수정 2026-12-24] 회수·반납: 거절하면 관제의 회수 임무가 멈춤. 예전 구동부의
+        # 자리 표시 동작(한 번 까딱한 뒤 접음, 그릇을 집지 않음)
+        COLLECT_DISHES: [MOTION_COLLECT_DISHES]
+        RETURN_DISHES: [MOTION_RETURN_DISHES]
         # [수정 2026-12-24] 사용자: 주행 전 접기는 팀의 접은 자세로(12-21 부터 0 자세로 가던 것).
         # LOAD 가 성공하면 AMR 은 접힌 것으로 보고 REST 를 다시 보내지 않으므로 LOAD 도 접고 끝냄
         REST: [MOTION_FOLD]

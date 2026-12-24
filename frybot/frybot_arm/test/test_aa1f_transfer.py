@@ -33,7 +33,7 @@ def _runner(start):
 
 
 def test_tracks_registered():
-    assert set(joint_motion.tracks_for(joint_motion.TRANSFER_ARM)) == {'transfer_plate', 'transfer_plate2', 'tray_obs', 'rest', 'fold', 'stand'}
+    assert set(joint_motion.tracks_for(joint_motion.TRANSFER_ARM)) == {'transfer_plate', 'transfer_plate2', 'tray_obs', 'rest', 'fold', 'stand', 'collect_dishes', 'return_dishes'}
     assert joint_motion.jobs_for(joint_motion.TRANSFER_ARM) == {}     # 고정값 원본은 실행 작업 아님
 
 
@@ -1430,11 +1430,9 @@ def test_fold_when_folded_does_nothing(tr):
     assert names == [] and not any(x[0] == 'gripper' for x in fake.log)
 
 
-def test_fold_stays_when_low_or_holding(tr):
-    """접시 높이보다 낮은 모르는 자세, 접시를 든 때는 움직이지 않음."""
-    for start, grip, why in (([60.0, -60.0, -60.0, 30.0, 0.0, 0.0], 100, 'REST_START_UNKNOWN'),
-                             (M.POSE_TRAY_OBS, 30, 'FOLD_HOLDING_PLATE')):
+def test_fold_is_not_refused(tr):
+    """[수정 2026-12-24] 예전 구동부처럼 그리퍼 값·낮은 자세로 거절하지 않음."""
+    for start, grip in (([60.0, -60.0, -60.0, 30.0, 0.0, 0.0], 100), (M.POSE_REST, 64), (M.POSE_TRAY_OBS, 30)):
         job, fake, names = _rest_job(tr, start, grip=grip)
-        with pytest.raises(tr.Stop, match=why):
-            job.fold()
-        assert names == [] and np.allclose(fake.get_angles(), start)
+        job.fold()
+        assert names[-1] == 'fold' and np.allclose(fake.get_angles(), M.POSE_FOLD, atol=0.05)

@@ -1345,20 +1345,13 @@ class Transfer:
 
         fold=False(MOTION_STAND): 똑바로 세운 0도(POSE_STAND)까지만.
 
-        접시를 들었거나 덜 가면 그 자리에 섬(AMR 은 접기가 실패하면 출발하지 않음).
+        [수정 2026-12-24] 사용자: 예전 serving_arm_driver 처럼 그리퍼 값으로 거절하지 않음(반쯤 열린 64 를
+        접시로 잘못 보고 거절해 AMR 이 출발하지 못함). 덜 가면 그 자리에 섬.
         그리퍼는 팀이 실물로 확인한 대로 완전히 닫고 접음(serving_arm.yaml rest_gripper).
         """
         goal = np.asarray(M.POSE_FOLD if fold else M.POSE_STAND, float)
         if float(np.max(np.abs(self.read() - goal))) <= M.REST_TOL:
             return
-        try:
-            hold = self.holding()
-        except Stop as why:
-            if not str(why).startswith(HOLDING):
-                raise
-            hold = True
-        if hold:
-            raise Stop(f'FOLD_HOLDING_PLATE grip={self.grip_value()}')
         tries, self.move_tries = self.move_tries, 0
         try:
             q = self.read()
@@ -1379,19 +1372,16 @@ class Transfer:
     def fold_route(self, q):
         """[추가 2026-12-24] 접으려고 똑바로 세우기까지의 [(이름, 명령값)].
 
-        아는 길(rest_route)이 아니어도, 제자리에서 J2~J4 를 펴는 동안 플랜지가 거치대·쟁반 접시 위
-        높이보다 늘 높으면 세움. 낮으면(접시 옆일 수 있음) REST_START_UNKNOWN 으로 그 자리.
+        [수정 2026-12-24] 사용자: 예전 serving_arm_driver 처럼 어느 자세에서든 접음. 아는 길(rest_route)이
+        아니면 높이로 거절하지 않고 제자리에서 J2~J4 를 폄.
         """
         try:
             return self.rest_route(q)[:-1]
         except Stop as why:
-            up = np.array([q[0], 0.0, 0.0, 0.0, q[4], q[5]])
-            clear = max(GZ0[2] + GR['lift_h'], TR['z_rel'] + TR['pre_h'][0])
-            low = min(FK(q + (up - q) * u - BIAS)[2, 3] for u in np.linspace(0.0, 1.0, 41))
-            self.log(step='fold_route', q=q, low=float(low), clear=float(clear), why=str(why))
-            if not str(why).startswith('REST_START_UNKNOWN') or low < clear:
+            if not str(why).startswith('REST_START_UNKNOWN'):
                 raise
-            return [('fold_up', up)]
+            self.log(step='fold_route', q=q, why=str(why))
+            return [('fold_up', np.array([q[0], 0.0, 0.0, 0.0, q[4], q[5]]))]
 
     def rest_route(self, q):
         """[수정 2026-12-21] 지금 자세(명령값 q)에서 0 자세(POSE_REST)로 가는 경유점 [(이름, 명령값)].
@@ -2312,14 +2302,35 @@ def play_rest(runner, canceled, feedback, speed=None) -> str:
         job.close()
 
 
-def play_fold(runner, canceled, feedback, speed=None, fold=True) -> str:
-    """[추가 2026-12-24] MOTION_FOLD: 주행용 접은 자세(POSE_FOLD)로. fold=False(MOTION_STAND): 0도로(카메라 안 씀)."""
-    why = _start(runner, canceled, 'fold' if fold else 'stand')
+def _start_fold(runner, canceled, name):
+    """[추가 2026-12-24] 접기·펴기 시작: 예전 serving_arm_driver 처럼 전원·움직임으로 거절하지 않고 서보 전원을 켬."""
+    if canceled():
+        return 'CANCELED'
+    if runner.read_angles() is None:
+        return 'ARM_OFFLINE'
+    with runner.lock:
+        if canceled():
+            return 'CANCELED'
+        runner.b.power_on()
+        runner.record_stage('focus', sdk=runner.b.focus_all_servos(), motion=name)
+    return ''
+
+
+def play_fold(runner, canceled, feedback, speed=None, fold=True, via=None) -> str:
+    """[추가 2026-12-24] MOTION_FOLD: 주행용 접은 자세(POSE_FOLD)로. fold=False(MOTION_STAND): 0도로(카메라 안 씀).
+
+    via: 회수·반납 자리 표시 자세. 있으면 0도 → via → 0도 를 지난 뒤 접음(예전 serving_arm.yaml).
+    """
+    why = _start_fold(runner, canceled, 'fold' if fold else 'stand')
     if why:
         return why
     job = Transfer(runner, canceled, feedback)
     try:
         feedback('fold', 0.0)
+        if via is not None:
+            job.fold(False)
+            job.raw('dishes', via, one=True)
+            job.raw('dishes_back', M.POSE_STAND, one=True)
         job.fold(fold)
         feedback('fold', 1.0)
         return 'OK'
