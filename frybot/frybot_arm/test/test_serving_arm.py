@@ -73,6 +73,7 @@ def node():
         return n.results.get(job, 'OK')
 
     n._named = named
+    n.fms.beat([])   # [수정 2026-12-24] AMR 이 보낸 작업은 관제 신호를 받은 뒤에 시작
     yield n
     n.destroy_node()
     rclpy.shutdown()
@@ -91,7 +92,8 @@ def test_config_serving_section():
     cfg = load_arm_config(POSES, 'jetcobot_aa1f')['serving']
     # [수정 2026-12-23] 짝 AMR 이 pinky2 로 바뀜(pinky1 사용 불가)에 맞춤
     assert cfg['robot'] == 'pinky2'
-    assert cfg['jobs'] == {'LOAD': LOAD, 'LOAD/slot2': LOAD2, 'UNLOAD': [], 'REST': ['MOTION_FOLD'],
+    assert cfg['jobs'] == {'LOAD': LOAD, 'LOAD/slot2': LOAD2, 'UNLOAD': [], 'COLLECT_DISHES': [],
+                           'RETURN_DISHES': [], 'REST': ['MOTION_FOLD'],
                            'HOME': ['MOTION_STAND']}
     assert load_arm_config(POSES, 'cook_arm_a')['serving'] is None
 
@@ -167,7 +169,7 @@ def test_rest_folds_home_stands(node, job, motion):
 
 @pytest.mark.parametrize('job, arm_id', [
     # [수정 2026-12-23] 짝 AMR 이 pinky2 로 바뀜(pinky1 사용 불가)에 맞춤
-    ('COLLECT_DISHES', 'pinky2'), ('RETURN_DISHES', 'pinky2'),
+    ('NO_SUCH_JOB', 'pinky2'),
     ('MOTION_TRANSFER_PLATE', 'pinky2'), ('LOAD', 'pinky1'),
 ])
 def test_unknown_job_or_robot_rejected(node, job, arm_id):
@@ -306,3 +308,46 @@ def test_bad_slot_is_refused(node, slot):
     """칸이 1 이상 정수가 아니면 움직이지 않고 NO_POSE."""
     res, _ = _serve_slot(node, 'LOAD', slot)
     assert res.reason == 'NO_POSE' and node.calls == []
+
+
+# ---- [추가 2026-12-24] AMR 연계: 예전 serving_arm_driver 처럼 되는지 ----
+
+@pytest.mark.parametrize('job', ['COLLECT_DISHES', 'RETURN_DISHES'])
+def test_dishes_are_accepted_without_moving(node, job):
+    """회수·반납: 거절하지 않고 움직이지 않은 채 성공."""
+    res, gh = _serve(node, job)
+    assert res.success and gh.ended == 'succeed' and node.calls == []
+
+
+def test_amr_estop_stops_serving_job(node):
+    """정지 목록에 짝 AMR 이름만 있어도 하던 작업을 멈추고, 풀리면 다시 접음."""
+    node.during = lambda job: node.fms.beat(['pinky2'])
+    res, gh = _serve(node, 'REST')
+    assert not res.success and res.reason == 'MOTION_FOLD: E_STOP' and gh.ended == 'abort'
+    assert _serve(node, 'REST')[0] is None      # 정지 중에는 받지 않음
+    node.during = None
+    node.fms.beat(['pinky3'])                   # 다른 AMR 의 정지는 상관없음
+    assert _serve(node, 'REST')[0].success
+
+
+def test_serving_needs_first_heartbeat(node, monkeypatch):
+    """관제 신호를 한 번도 못 받았으면 AMR 의 작업을 시작하지 않고 잠금을 놓음."""
+    from frybot_arm import cook_arm_driver as drv
+    monkeypatch.setattr(drv, 'FIRST_WAIT', 0.1)
+    node.fms._last = None
+    res, gh = _serve(node, 'REST')
+    assert res.reason == 'FMS_LOST' and gh.ended == 'abort'
+    assert node.calls == [] and not node.busy.locked()
+
+
+def test_link_loss_recovers_by_itself(node):
+    """통신이 한 번 끊겼어도 관절값이 읽히면 상태가 돌아오고, 다음 접기가 준비 확인 뒤 됨."""
+    node.results['MOTION_FOLD'] = 'ARM_OFFLINE'
+    assert not _serve(node, 'REST')[0].success and node.error == 'ARM_OFFLINE'
+    sent = []
+    node.pub_serving_status.publish = sent.append
+    node._publish()
+    node._serving_status()
+    assert (sent[-1].state, sent[-1].error) == ('IDLE', '')
+    node.results.clear()
+    assert _serve(node, 'REST')[0].success and node.error == ''

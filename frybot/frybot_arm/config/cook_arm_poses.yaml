@@ -64,7 +64,7 @@ arms:
     # (예전 frybot_mobile serving_arm_driver 자리, 같은 시리얼이라 둘 중 하나만 켬).
     #   robot: 짝 AMR 이름. 액션·상태·관절 토픽 접두어 /<robot>/serving_arm
     #   jobs : 서빙 작업 이름 → 차례로 실행할 이름 동작. 빈 목록은 움직이지 않고 성공.
-    #          목록에 없는 작업(COLLECT_DISHES·RETURN_DISHES 등)은 거절(REJECTED). 관제 팀 답 대기
+    #          목록에 없는 작업은 거절(REJECTED)
     #   LOAD  : 픽업 도착 → 대기 자세 → 거치대 접시를 쟁반 홈에 → 접은 자세(AMR 출발 전)
     #   UNLOAD: aa1f 는 테이블에 가지 않음 → 움직이지 않고 성공
     #   REST: AMR 이 주행 전 접기로 보냄 → 접은 자세. HOME: 충전소 펴기 → 0도(이미 그 자세면 안 움직임)
@@ -79,6 +79,10 @@ arms:
         # 그 홈이 이미 차 있으면 놓지 않음
         LOAD/slot2: [MOTION_TRAY_OBS, MOTION_TRANSFER_PLATE2, MOTION_FOLD]
         UNLOAD: []
+        # [수정 2026-12-24] 회수·반납: 거절하면 관제의 회수 임무가 멈춤. 예전 구동부처럼 받아서 성공으로
+        # 답함(예전 것도 자리 표시 동작, 그릇을 집지 않음). 접은 채로 움직이지 않음
+        COLLECT_DISHES: []
+        RETURN_DISHES: []
         # [수정 2026-12-24] 사용자: 주행 전 접기는 팀의 접은 자세로(12-21 부터 0 자세로 가던 것).
         # LOAD 가 성공하면 AMR 은 접힌 것으로 보고 REST 를 다시 보내지 않으므로 LOAD 도 접고 끝냄
         REST: [MOTION_FOLD]

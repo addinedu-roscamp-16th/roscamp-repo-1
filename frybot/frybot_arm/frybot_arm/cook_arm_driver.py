@@ -92,6 +92,8 @@ from frybot_arm.core.held_state import HeldState, state_path
 from frybot_arm import tool_motion
 from frybot_arm.arm_motion import JOINTS
 from frybot_arm.arm_motion import cook_status_state
+from frybot_arm.fms_watch import FIRST_WAIT
+from frybot_arm.fms_watch import FMS_LOST
 from frybot_arm.fms_watch import FmsWatch
 from frybot_arm.core.sdk_transport import GripperUnconfirmed, sdk_call, short_call
 from frybot_interfaces.action import ArmJob
@@ -1893,8 +1895,11 @@ class CookArmDriver(Node):
         # [수정 2026-12-17] 작업 지시 71(T-134): fms_required 면 신호를 한 번도
         # 못 받았을 때 시작하지 않음(매장 기동에서 켬)
         # ([수정 2026-12-21] GitHub Pjt_1_20261219 fb8dc9c 에서 합침)
+        # [수정 2026-12-24] 서빙 팔 겸용이면 짝 AMR 이름도 봄(serving_arm_driver 와 같음):
+        # AMR 제어기가 죽어 취소를 못 보내도 그 AMR 의 비상 정지에 팔이 섬
+        names = [self.arm_id] + ([self.cfg['serving']['robot']] if self.cfg['serving'] else [])
         self.fms = FmsWatch(float(p('fms_timeout', 3.0).value),
-                            [self.arm_id], p('fms_required', False).value)
+                            names, p('fms_required', False).value)
         self.fms_warned = False   # 생존 신호 없이 작업한다는 경고를 냈는지
         cb = ReentrantCallbackGroup()
         # [수정 2026-12-05] 작업 지시 35 A(T-99): 타이머와 생존 신호 구독을
@@ -2043,8 +2048,15 @@ class CookArmDriver(Node):
             gh.succeed()
             self.get_logger().info(f'서빙 {g.job} ({g.task_id}): OK (움직이지 않음)')
             return ArmJob.Result(success=True, reason='OK')
+        # [추가 2026-12-24] 통신이 끊겼던 뒤면 준비 확인부터(읽기만). 정상이면 끊김이 풀려 이어 감.
+        # 전에는 사람이 MOTION_CHECK_READY 를 보내기 전까지 AMR 의 접기도 거절했음
+        if self.error == 'ARM_OFFLINE':
+            steps = [joint_motion.READY_JOB, *steps]
         self.serving_cur = (g.job, g.task_id)
-        reason, ok = 'OK', True
+        reason, ok = self._serving_wait_fms(gh), True
+        if reason:
+            self.busy.release()
+            steps, ok = [], False
         try:
             for i, motion in enumerate(steps):
                 sub = _ServingStep(gh, ArmJob.Goal(
@@ -2080,6 +2092,29 @@ class CookArmDriver(Node):
             self.get_logger().warning(f'서빙 {g.job} ({g.task_id}): {reason}')
         return ArmJob.Result(success=ok, reason=reason)
 
+    # [추가 2026-12-24]
+    def _serving_wait_fms(self, gh) -> str:
+        """AMR 이 보낸 작업은 관제 신호를 한 번은 받은 뒤에 시작(매장 기동의 fms_required 와 같음).
+
+        이름 동작을 직접 보내는 팔 단독 점검은 fms_required 설정을 그대로 따른다.
+
+        Args:
+            gh: 서빙 목표 핸들.
+
+        Returns:
+            시작하면 안 되면 사유(CANCELED, SHUTDOWN, FMS_LOST), 아니면 ''.
+        """
+        end = time.monotonic() + FIRST_WAIT
+        while not self.fms.ever:
+            if gh.is_cancel_requested:
+                return 'CANCELED'
+            if self.stopping.is_set():
+                return SHUTDOWN_REASON
+            if time.monotonic() >= end:
+                return FMS_LOST
+            time.sleep(0.02)
+        return ''
+
     def _serving_status(self) -> None:
         """/<robot>/serving_arm/status: 예전 serving_arm_driver 와 같은 상태 이름."""
         cur, now = self.serving_cur, time.monotonic()
@@ -2091,12 +2126,14 @@ class CookArmDriver(Node):
         elif self.job != 'IDLE':
             # 서빙이 아닌 작업(도구·점검 등) 중: 서빙 작업은 거절됨
             st.state, st.job = 'ARM_OPERATING', self.job
-        elif (self.error == 'ARM_OFFLINE'
+        # [수정 2026-12-24] 관절값이 다시 읽히면 IDLE 로 돌아옴(serving_arm_driver 와 같음). 전에는 지난
+        # 통신 실패(self.error)가 남아 계속 OFFLINE 이라 AMR 이 접기를 보내지도 못했음
+        elif (self.runner.stop_pending
               or now - getattr(self, '_js_last', -1e9) > SERVING_JS_STALE_SEC):
             # 쉬는 중인데 관절값을 읽지 못함(전원·USB): 팔을 쓸 수 없음
             st.state, st.error = 'OFFLINE', 'COMMUNICATION_ERROR'
         else:
-            st.error = self.error
+            st.error = '' if self.error == 'ARM_OFFLINE' else self.error
         self.pub_serving_status.publish(st)
 
     @staticmethod

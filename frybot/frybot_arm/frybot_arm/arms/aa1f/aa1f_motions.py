@@ -58,6 +58,7 @@ POSE_REST = [105.1, 0.0, 0.0, 0.0, 0.4, -121.9]   # 대기(쉬는) 자세 = 0 �
 # 값과 길(똑바로 선 0도 ↔ 접은 자세)은 팀이 11-20 실물로 정한 frybot_mobile/config/serving_arm.yaml 의 home·rest 그대로
 POSE_STAND = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 POSE_FOLD = [0.0, 122.0, -148.0, 143.0, 0.0, 60.0]
+FOLD_GRIP = 0          # 접기 전 그리퍼(serving_arm.yaml rest_gripper)
 REST_TOL = 5.0      # 지금 자세가 POSE_REST 에서 이만큼(도) 안이면 움직이지 않음(12-21 도착 차이 최대 1.93)
 
 

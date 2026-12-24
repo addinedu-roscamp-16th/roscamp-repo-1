@@ -1408,3 +1408,33 @@ def test_first_place_opens_only_when_tray_same(tr, monkeypatch, moved, opened):
         with pytest.raises(tr.Stop, match='HOLDING_PLATE .*PLACE_TRAY_CHANGED'):
             arm.job.deliver()
         assert arm.fake.get_gripper_value() < tr.GR['open_min']
+
+
+# ---- [추가 2026-12-24] MOTION_FOLD: AMR 주행용 접은 자세 ----
+
+@pytest.mark.parametrize('start', [
+    M.POSE_REST, M.POSE_TRAY_OBS, M.POSE_STAND, [0.0, 61.0, -74.0, 71.5, 0.0, 30.0],
+    [105.1, 33.6, -63.2, 8.2, 0.4, -121.9], [104.5, 28.0, -88.0, -4.9, 0.8, -76.0],
+    [60.0, 10.0, -30.0, 10.0, 0.0, 0.0],
+], ids=['rest', 'tray_obs', 'stand', 'folding', 'to_tray_obs', 'to_pose24', 'by_hand'])
+def test_fold_from_where_it_stopped(tr, start):
+    job, fake, names = _rest_job(tr, start)
+    job.fold()
+    assert names[-1] == 'fold' and np.allclose(fake.get_angles(), M.POSE_FOLD, atol=0.05)
+    assert fake.log.count(('gripper', M.FOLD_GRIP, 50)) == 1
+
+
+def test_fold_when_folded_does_nothing(tr):
+    job, fake, names = _rest_job(tr, M.POSE_FOLD)
+    job.fold()
+    assert names == [] and not any(x[0] == 'gripper' for x in fake.log)
+
+
+def test_fold_stays_when_low_or_holding(tr):
+    """접시 높이보다 낮은 모르는 자세, 접시를 든 때는 움직이지 않음."""
+    for start, grip, why in (([60.0, -60.0, -60.0, 30.0, 0.0, 0.0], 100, 'REST_START_UNKNOWN'),
+                             (M.POSE_TRAY_OBS, 30, 'FOLD_HOLDING_PLATE')):
+        job, fake, names = _rest_job(tr, start, grip=grip)
+        with pytest.raises(tr.Stop, match=why):
+            job.fold()
+        assert names == [] and np.allclose(fake.get_angles(), start)
