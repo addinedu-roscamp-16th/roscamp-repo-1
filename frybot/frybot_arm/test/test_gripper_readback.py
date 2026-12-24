@@ -185,9 +185,10 @@ def test_fault_overrides_readback(at):
 
 def test_post_command_joint_loss():
     runner, mc = make_runner()
-    mc.get_angles.side_effect = [[0.] * 6, None, None]
+    mc.get_angles.side_effect = [[0.] * 6, None, None, None]
     assert run_step(runner) == 'ARM_OFFLINE'
-    assert mc.get_angles.call_count == 3
+    # [수정 2026-12-23] 정지 응답이 없어 정지 확인으로 한 번 더 읽음. 못 읽었으니 다음 동작은 막힘(결정 9)
+    assert mc.get_angles.call_count == 4 and runner.stop_pending
     mc.set_gripper_value.assert_called_once()
     mc.stop.assert_called_once()
     mc.get_gripper_value.assert_not_called()

@@ -1,5 +1,7 @@
 # aa1f(jetcobot_aa1f) 카메라 보정 자료
 
+[수정 2026-12-23] 한 번에 접시 한 개: `MOTION_TRANSFER_PLATE` = 왼쪽 홈, `MOTION_TRANSFER_PLATE2` = 오른쪽 홈. 재시도 횟수는 `retry`, 접시를 든 채 기다리는 높이는 `tray.wait_up`, 든 채 홈을 다시 보는 값은 `tray.edge`(접시를 집은 채 `held_pre` 사진으로 잼, 카메라를 다시 달면 새로 잴 것)이다. 들고 있는 것의 기록은 상태 폴더의 `held.json`.
+
 [신규 2026-12-18] 접시 옮기기(`MOTION_TRANSFER_PLATE`, `aa1f_motions.transfer_plate` → `aa1f_transfer.py`)가 쓰는 자료다. 다른 팔의 자료는 `arm_data/<팔 이름>/`에 따로 둔다(aa85는 `cook_arm_a`). 코드에서는 `arm_vision.calib('jetcobot_aa1f')`, `arm_vision.data_file('jetcobot_aa1f', 이름)`으로 읽는다.
 
 | 파일 | 내용 |

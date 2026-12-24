@@ -40,22 +40,20 @@ import subprocess
 import time
 from pathlib import Path
 
+from frybot_arm.core.held_state import HeldState, UNKNOWN
+
 # 프로젝트와 MyCobot280 SDK 4.0.7의 허용 범위 교집합(도).
 LIMITS_DEG = ((-168, 168), (-135, 135), (-150, 150), (-145, 145),
               (-155, 160), (-180, 180))
+# [추가 2026-12-24] 읽은 값만 이만큼 넘는 것을 봐줌(J1~J5). 보내는 목표는 늘 LIMITS_DEG 안
+READ_OVER_DEG = 2.0
 FIRST_SPEED = 20      # 동작의 첫 이동 속도 상한(젯코봇 도구 '첫 자세는 20')
 # [수정 2026-12-22] 사용자: aa85 이동 1.7배(첫 이동 상한도 함께). 표에 없는 팔은 그대로.
 # 궤적 동작(aa85_live)은 이 값을 읽어 따로 곱함
-JOB_SPEED_X = {'cook_arm_a': 1.7}
-# [수정 2026-12-18] 이미 도착한 moveJ 를 보내지 않는 팔(execute 참고). aab4 만(사용자 결정)
-SKIP_ARRIVED_ARMS = ('cook_arm_b',)
-# [수정 2026-12-21] aa85 ARM_OFFLINE(12-19 HOME, 전송 직후 첫 관절 조회 0.528 s > 0.5 s):
-# 이 (팔, 동작)만 이동 전송 뒤 첫 조회를 FIRST_READ_DELAY_SEC 늦춤(Codex 검토안 b,
-# ai_notes/results/2026-12-19/codex_angle_read.md). 첫 조회 기한(전송 + 0.5 s)·도착 판정·
-# 자세 제한 시간은 그대로. 다른 팔·동작은 바꾸지 않음. 효과는 실물 HOME 단독 시험으로 확인
-FIRST_READ_DELAY_SEC = 0.05
-FIRST_READ_DELAY_JOBS = frozenset({('cook_arm_a', 'home'), ('cook_arm_a', 'serve_rice'),
-                                   ('cook_arm_a', 'cell_return')})   # [수정 2026-12-22] place_turner 는 TRACKS 로 옮겨 뺌
+# [수정 2026-12-24] 사용자: 전체 속도 1.5배(aa85 1.7 -> 2.55, aab4 1.0 -> 1.5). 잡기·놓기·꽂기·붓기·쓸어 담기는 그대로
+JOB_SPEED_X = {'cook_arm_a': 2.55, 'cook_arm_b': 1.5}
+# [수정 2026-12-23] 동작별 배수 표(MOTION_SPEED_X)는 팔 모듈의 segment_speeds(이동 하나마다 배수)로 바꿈(speeds_for).
+# 건너뛰기 팔 목록(SKIP_ARRIVED_ARMS)은 자세 파일의 skip_arrived 로, 첫 조회 지연은 삭제(결정 11)
 # [수정 2026-12-21] 모든 관절이 출발 자세에서 이만큼(도)도 안 움직였으면 '출발 안 함'(보드가 명령을 놓침).
 # 구동부(cook_arm_driver._settle)와 aa1f 이송(aa1f_transfer.settle)이 같은 값을 씀
 NO_START_DEG = 0.5
@@ -130,6 +128,33 @@ def check_angles(q) -> None:
             raise ValueError(f'JOINT_LIMIT J{j}={v!r} (허용 {limit})')
 
 
+def check_read(q) -> None:
+    """읽은 관절값을 확인한다. J1~J5 는 한계를 READ_OVER_DEG 까지 넘어 선 것을 허용한다.
+
+    [추가 2026-12-24] aa85 튀김에서 J4 가 목표 143 도를 지나 146.25 도에 섰고, 읽은 값 검사에 막혀
+    되돌아오는 이동도 못 했다. 목표는 check_angles 가 그대로 막으므로 한계 안으로 가는 이동만 된다.
+
+    Raises:
+        ValueError: 형식이 틀리거나 허용값보다 더 넘었을 때.
+    """
+    try:
+        check_angles(q)
+    except ValueError:
+        near = into_limits(q)
+        if near is None or max(abs(a - b) for a, b in zip(q, near)) > READ_OVER_DEG:
+            raise
+
+
+def into_limits(q):
+    """읽은 관절값에서 한계를 넘은 J1~J5 만 한계로 당긴 값(형식이 틀리거나 J6 가 넘으면 None)."""
+    if not isinstance(q, (list, tuple)) or len(q) != 6 or any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in q):
+        return None
+    if not LIMITS_DEG[5][0] <= q[5] <= LIMITS_DEG[5][1]:
+        return None
+    return [min(max(float(v), lo), hi) for v, (lo, hi) in zip(q, LIMITS_DEG)]
+
+
 def j6_problem(start, target, source='current', dest='target'):
     """최단 변화는 진단용이다. 제한 관절의 절대 목표를 자동으로 바꾸지 않는다."""
     for label, angle in ((source, start), (dest, target)):
@@ -182,8 +207,10 @@ class Commands:
     동작 파일의 함수가 받는 `robot` 이 이 객체다.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, held=None) -> None:
         self.steps = []
+        # [수정 2026-12-23] robot.held: set·clear 는 단계로 남아 앞 단계가 끝난 뒤 실행됨. get 은 읽는 때의 기록
+        self.held = _HeldSteps(self.steps, held or HeldState())
 
     def moveJ(self, goal, only=None) -> None:
         """관절 이동.
@@ -211,9 +238,24 @@ class Commands:
         self.steps.append(('gripper', GRIP_CLOSED))
 
 
-def record(action) -> list:
+class _HeldSteps:
+    """Commands 의 held: 기록 바꾸기를 단계 목록에 넣는다."""
+
+    def __init__(self, steps, held) -> None:
+        self._steps, self.get = steps, held.get
+
+    def set(self, *args, **kwargs) -> None:
+        """HeldState.set 과 같은 인자. 앞 단계가 끝난 뒤 저장된다."""
+        self._steps.append(('held', ('set', args, kwargs)))
+
+    def clear(self) -> None:
+        """앞 단계가 끝난 뒤 기록을 지운다."""
+        self._steps.append(('held', ('clear', (), {})))
+
+
+def record(action, held=None) -> list:
     """동작 함수를 단계 목록으로 읽는다(로봇은 안 움직임)."""
-    commands = Commands()
+    commands = Commands(held)
     action(commands)
     if not commands.steps:
         raise ValueError('EMPTY_JOB')
@@ -229,13 +271,13 @@ def plan(steps, start, has_gripper: bool) -> list:
         has_gripper: 그리퍼가 있는 팔인지.
 
     Returns:
-        [('moveJ', 관절값 6개), ('gripper', 값), ('hold', 초)].
+        [('moveJ', 관절값 6개), ('gripper', 값), ('hold', 초), ('held', 기록 바꾸기)].
 
     Raises:
         ValueError: 관절 한계·J6 경계·그리퍼·hold 값이 잘못됐을 때.
     """
-    check_angles(start)
-    last = [float(v) for v in start]
+    check_read(start)
+    last = into_limits(start)      # 일부 관절만 움직여도 목표가 한계를 넘지 않게
     out = []
     for i, (kind, value) in enumerate(steps, 1):
         if kind == 'moveJ':
@@ -252,6 +294,8 @@ def plan(steps, start, has_gripper: bool) -> list:
         elif kind == 'hold':
             if not 0 < value <= HOLD_MAX:
                 raise ValueError(f'BAD_HOLD step {i}: {value}')
+            out.append((kind, value))
+        elif kind == 'held':   # [수정 2026-12-23] 들고 있는 것 기록(움직이지 않음)
             out.append((kind, value))
         else:
             raise ValueError(f'UNKNOWN_STEP step {i}: {kind}')
@@ -338,8 +382,156 @@ def tracks_for(arm_id: str) -> dict:
     return getattr(importlib.import_module(MOTION_MODULES[arm_id]), 'TRACKS', {})
 
 
+# [추가 2026-12-23] 결정 8: 이동 하나마다 속도 배수
+def speeds_for(arm_id: str, name: str):
+    """팔 모듈 segment_speeds(name): moveJ 순서대로의 배수(1.0 = 받은 속도 그대로), 없으면 None."""
+    import importlib
+    fn = getattr(importlib.import_module(MOTION_MODULES[arm_id]), 'segment_speeds', None)
+    return fn(name) if fn else None
+
+
+def guard_for(arm_id: str):
+    """[추가 2026-12-23] 팔 모듈의 guard(runner, name, start) -> '' 또는 거절 사유. 없으면 None.
+
+    구동부(CookArmDriver._guard)가 팔을 움직이는 모든 작업 앞에서 한 번 부른다.
+    """
+    import importlib
+    if arm_id not in MOTION_MODULES:
+        return None
+    return getattr(importlib.import_module(MOTION_MODULES[arm_id]), 'guard', None)
+
+
+# [추가 2026-12-23] 결정 3·5·7: 든 물건을 떨어뜨리지 않는 대기 자세 복귀
+NEED_PERSON = 'NEED_PERSON'
+
+
+def recover_module(arm_id: str):
+    """recover 와 recover_plan 을 모두 내놓는 팔 동작 모듈, 없으면 None."""
+    import importlib
+    module = importlib.import_module(MOTION_MODULES[arm_id])
+    return module if hasattr(module, 'recover') and hasattr(module, 'recover_plan') else None
+
+
+def recover_state(runner) -> dict:
+    """들고 있는 것의 기록에 지금 관절값(angles, 못 읽으면 키 없음)을 더한다."""
+    state = runner.held.get()
+    angles = runner.read_angles()
+    try:
+        check_read(angles)
+        state['angles'] = [float(v) for v in angles]
+    except ValueError:
+        pass
+    return state
+
+
+def at_rest(state: dict, cfg: dict, module=None) -> bool:
+    """관절이 base 또는 팔 모듈의 rest_poses() 중 하나와 tolerance_deg 안인지(못 읽으면 False)."""
+    if 'angles' not in state:
+        return False
+    poses = [cfg['base'], *(module.rest_poses() if hasattr(module, 'rest_poses') else [])]
+    return any(max(abs(a - b) for a, b in zip(state['angles'], q, strict=True))
+               < cfg['tolerance_deg'] for q in poses)
+
+
+def recover_plan(state: dict, module=None) -> dict:
+    """복귀 계획을 만든다(움직이지 않음).
+
+    Args:
+        state: HeldState.get() 또는 recover_state() 결과.
+        module: recover_module() 결과. None 이면 전의 RECOVER(그리퍼 열고 base)만 쓴다.
+
+    Returns:
+        {'holding', 'stage', 'auto', 'parts', 'need_person', 'skip', 'notice'}. 기록을 믿을 수 없거나
+        든 물건을 놓을 방법이 없으면 parts 가 비고 need_person 에 이유가 있다.
+    """
+    out = {'holding': state['holding'], 'stage': state['stage'], 'auto': False,
+           'parts': [], 'need_person': '',
+           'skip': [], 'notice': ''}
+    if state['holding'] == UNKNOWN:
+        # 사람이 할 일은 팔마다 다르므로 팔 모듈의 UNKNOWN_HELP(없어도 됨)를 붙임
+        out['need_person'] = ('무엇을 들고 있는지 기록을 믿을 수 없음'
+                              + getattr(module, 'UNKNOWN_HELP', ''))
+    elif module is not None:
+        out.update(module.recover_plan(state))
+        if out['need_person']:
+            out.update(auto=False, parts=[])
+    elif state['holding'] is not None:
+        out['need_person'] = f"{state['holding']} 을(를) 들고 있음"
+    else:
+        out['parts'] = ['base']
+    return out
+
+
+class RecoverRobot:
+    """팔 모듈의 recover(robot, part) 가 받는 객체.
+
+    held(HeldState, 바로 저장됨), runner(JobRunner), canceled(), feedback(이름, 0~1),
+    speed(SDK 속도)를 읽고, 이동은 run 또는 track 으로만 한다. 둘 다 'OK' 또는 실패 사유를
+    돌려주며, 실패하면 팔은 이미 서 있다.
+    """
+
+    def __init__(self, runner, arm_id, canceled, feedback, speed) -> None:
+        self.runner, self.arm_id, self.held = runner, arm_id, runner.held
+        self.canceled, self.feedback, self.speed = canceled, feedback, speed
+
+    def run(self, action, speed=None, speeds=None) -> str:
+        """JOBS 와 같은 동작 함수(moveJ·gripper_open·hold)를 이름 동작과 같은 검사로 실행한다.
+
+        Args:
+            action: 함수(robot).
+            speed: SDK 속도. 기본은 self.speed. 첫 이동은 FIRST_SPEED 이하.
+            speeds: moveJ 마다의 배수. 기본은 모두 1.0.
+        """
+        return execute(self.runner, self.arm_id, getattr(action, '__name__', 'recover'),
+                       self.canceled, self.feedback, speed or self.speed,
+                       action=action, speeds=speeds)
+
+    def track(self, fn, speed=None) -> str:
+        """TRACKS 와 같은 함수(runner, canceled, feedback, speed)를 실행한다."""
+        if self.canceled():
+            return 'CANCELED'
+        return fn(self.runner, self.canceled, self.feedback, speed or self.speed)
+
+
+def recover(runner, arm_id: str, module, part, canceled, feedback, speed: int) -> str:
+    """팔 모듈의 복귀를 계획 순서대로 실행한다.
+
+    Args:
+        runner: JobRunner.
+        arm_id: 팔 이름.
+        module: recover_module() 결과.
+        part: 할 부분 하나. None 이면 남은 것을 모두. 순서를 건너뛰지 못한다.
+        canceled: 멈춰야 하면 True 를 돌려주는 함수.
+        feedback: (단계 이름, 진행률) 을 받는 함수.
+        speed: SDK 속도.
+
+    Returns:
+        'OK', 'CANCELED', 'NEED_PERSON <이유>', 'BAD_PART ...' 또는 실패 사유.
+    """
+    todo = recover_plan(recover_state(runner), module)
+    if todo['need_person']:
+        return f"{NEED_PERSON} {todo['need_person']}"
+    parts = todo['parts']
+    # skip: 팔 혼자 해도 되는지 모르는 부분(예: 웍이 이미 부었을 수 있는 접시 되돌리기).
+    # 부르는 쪽(마스터)이 그 이름을 적어 보낸 때만 하고, 아니면 건너뜀
+    parts = [p for p in parts if p == part or p not in todo['skip']]
+    if part is not None and parts:
+        if part != parts[0]:
+            return f'BAD_PART {part!r} parts={parts}'
+        parts = parts[:1]
+    robot = RecoverRobot(runner, arm_id, canceled, feedback, speed)
+    for name in parts:
+        if canceled():
+            return 'CANCELED'
+        feedback(name, 0.0)
+        reason = module.recover(robot, name)
+        if reason != 'OK':
+            return reason or f'RECOVER_FAILED {name}'
+    return 'OK'
+
+
 def execute(runner, arm_id: str, name: str, canceled, feedback,
-            speed: int, expected_start=None) -> str:
+            speed: int, expected_start=None, *, action=None, speeds=None) -> str:
     """이름 동작 하나를 실행한다.
 
     Args:
@@ -349,13 +541,16 @@ def execute(runner, arm_id: str, name: str, canceled, feedback,
         canceled: 멈춰야 하면 True 를 돌려주는 함수(취소·관제 정지·종료).
         feedback: (단계 이름, 진행률 0~1) 을 받는 함수.
         speed: send_angles 속도(1~100). 첫 이동은 FIRST_SPEED 이하.
+        expected_start: 있으면 지금 관절값이 이 값의 0.5도 안이어야 한다.
+        action: [수정 2026-12-23] name 표 대신 실행할 동작 함수(복귀용). 팔 기본 배수를 쓰지 않는다.
+        speeds: action 의 moveJ 마다의 배수.
 
     Returns:
         'OK', 'CANCELED', 'ARM_TIMEOUT', 'ARM_OFFLINE' 또는 검사 실패 사유.
     """
     if canceled():
         return 'CANCELED'
-    track = tracks_for(arm_id).get(name)   # [수정 2026-12-17] 궤적 재생 동작
+    track = tracks_for(arm_id).get(name) if action is None else None   # [수정 2026-12-17] 궤적 재생 동작
     if track is not None:
         if expected_start is not None:   # [수정 2026-12-22] 궤적 동작도 명시한 출발 자세를 지킴
             here, why = runner.motion_angles(runner.record_stage('entry'), 'named', canceled)
@@ -370,9 +565,15 @@ def execute(runner, arm_id: str, name: str, canceled, feedback,
         return track(runner, canceled, feedback, speed)
     feedback('check', 0.0)
     try:
-        steps = record(jobs_for(arm_id)[name])
+        steps = record(action or jobs_for(arm_id)[name], runner.held)
     except ValueError as e:
         return f'BAD_MOTION {e}'
+    # [수정 2026-12-23] 이동마다의 배수. 개수가 다르면 움직이지 않음
+    default_x = JOB_SPEED_X.get(arm_id, 1.0) if action is None else 1.0
+    xs = speeds if action is not None else speeds_for(arm_id, name)
+    moves = sum(kind == 'moveJ' for kind, _ in steps)
+    if xs is not None and len(xs) != moves:
+        return f'BAD_MOTION SPEEDS {len(xs)} != moveJ {moves}'
     start, why = runner.motion_angles(runner.record_stage('entry'), 'named', canceled)
     if why:
         return why
@@ -397,6 +598,7 @@ def execute(runner, arm_id: str, name: str, canceled, feedback,
         runner._halt()
         return 'CANCELED'
     first = True
+    move = -1
     n = len(todo)
     for i, (kind, value) in enumerate(todo):
         label = f'{i + 1}/{n}:{kind}'
@@ -405,12 +607,13 @@ def execute(runner, arm_id: str, name: str, canceled, feedback,
             runner._halt()
             return 'CANCELED'
         if kind == 'moveJ':
+            move += 1
             # [수정 2026-12-18] aab4: 이미 목표의 도착 허용 오차(tolerance_deg) 안이면 명령을 보내지 않고
             # 도착으로 처리한 뒤 다음 단계로(사용자 결정). 팔이 이미 있는 자리로 send_angles 를 보내면
             # 팔은 안 움직이고, 그 직후 보낸 다음 이동이 간헐적으로 실행되지 않았음(서비스 4/6, 직접 1/10;
             # 실제로 움직인 단계 뒤에는 실패 0). 기록: experiments/aab4/RCA_CODEX_20261218_*.md.
             # 첫 이동 속도 상한(FIRST_SPEED)은 실제로 보낸 첫 이동에 적용.
-            if arm_id in SKIP_ARRIVED_ARMS:
+            if runner.cfg.get('skip_arrived'):   # [수정 2026-12-23] 자세 파일 설정
                 here = runner.read_angles()
                 if here is not None and len(here) == 6:
                     off = max(abs(a - b) for a, b in zip(here, value))
@@ -419,15 +622,10 @@ def execute(runner, arm_id: str, name: str, canceled, feedback,
                                             actual_deg=list(here), max_error_deg=round(off, 2))
                         feedback(label, (i + 1) / n)
                         continue
-            x = JOB_SPEED_X.get(arm_id, 1.0)   # [수정 2026-12-22]
-            sp = min(100, round((min(speed, FIRST_SPEED) if first else speed) * x))
+            x = default_x if xs is None else xs[move]
+            sp = max(1, min(100, round((min(speed, FIRST_SPEED) if first else speed) * x)))
             first = False
-            # [수정 2026-12-21] 고른 동작만 첫 조회 지연(FIRST_READ_DELAY_JOBS)
-            if (arm_id, name) in FIRST_READ_DELAY_JOBS:
-                reason = runner._settle(value, canceled, sp,
-                                        first_read_delay=FIRST_READ_DELAY_SEC)
-            else:
-                reason = runner._settle(value, canceled, sp)
+            reason = runner._settle(value, canceled, sp)
             if reason == 'ARM_TIMEOUT':
                 code = read_error(runner)
                 if code != 0:
@@ -438,6 +636,10 @@ def execute(runner, arm_id: str, name: str, canceled, feedback,
                 reason = error_reason(code)
         elif kind == 'gripper':
             reason = runner.grip_step(value, GRIP_SEC, canceled)
+        elif kind == 'held':   # [수정 2026-12-23] 저장 실패(OSError)는 구동부가 팔을 세우고 사유로 끝냄
+            op, args, kwargs = value
+            getattr(runner.held, op)(*args, **kwargs)
+            reason = 'OK'
         else:
             reason = 'CANCELED' if runner._pause(value, canceled) else 'OK'
         if reason == 'CANCELED':
@@ -569,6 +771,23 @@ def clear_error(runner, canceled=lambda: False) -> str:
             ' MOTION_READ_STATE 로 다시 확인)')
 
 
+def _wok_port(dev=Path('/dev'), tty=Path('/sys/class/tty')):
+    """웍 팔의 udev 별칭과 유일한 CH340 장치가 일치해야 한다.
+
+    [수정 2026-12-24] aab4 로봇에만 있던 수정을 저장소로 옮김: USB 를 다시 꽂아 ttyUSB 번호가 바뀌어도 찾음.
+    """
+    target = (dev / 'ttyJETCOBOT').resolve(strict=True)
+    candidates = []
+    for entry in tty.glob('ttyUSB[0-9]*'):
+        usb = (entry / 'device').resolve(strict=True).parents[1]
+        if ((usb / 'idVendor').read_text().strip() == '1a86'
+                and (usb / 'idProduct').read_text().strip() == '7523'):
+            candidates.append(dev / entry.name)
+    if candidates != [target]:
+        raise RuntimeError(f'Port mismatch: {target}, CH340 devices: {candidates}')
+    return target
+
+
 def verify_device(arm_id: str, port: str) -> None:
     """실물 구동부를 켤 때 장비(MAC)와 시리얼 점유를 먼저 확인한다.
 
@@ -584,7 +803,8 @@ def verify_device(arm_id: str, port: str) -> None:
     if mac != DEVICE_MAC[arm_id]:
         raise RuntimeError(f'Robot mismatch: eth0 {mac} != {DEVICE_MAC[arm_id]}'
                            f' ({arm_id})')
-    if Path(port).resolve(strict=True) != Path('/dev/ttyUSB0'):
+    expected = _wok_port() if arm_id == 'cook_arm_b' else Path('/dev/ttyUSB0')
+    if Path(port).resolve(strict=True) != expected:
         raise RuntimeError(f'Port mismatch: {port} -> {Path(port).resolve()}')
     p = subprocess.run(['fuser', port], capture_output=True, text=True,
                        timeout=3)

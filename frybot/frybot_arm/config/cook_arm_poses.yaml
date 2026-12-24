@@ -44,12 +44,20 @@ motions:
 # [수정 2026-12-11] 작업 지시 48 E(T-115): 젓기(STIR_ASSIST) 셀 작업의 팔별
 # 시간표 cell_timelines 삭제(Master 의 TimelineRun 과 함께)
 
+# [수정 2026-12-23] 팔별 구동 성질(구동부가 팔 이름 목록 대신 읽음. 없으면 모두 false):
+#   stop_confirm: 정지 응답 또는 관절 정지 확인이 안 되면 다음 동작을 막음
+#   resend_no_start: 출발 안 한 이동을 1번 다시 보냄 / stall_resend: 끝 앞에 서면 1번 다시 보냄
+#   skip_arrived: 이미 도착한 moveJ 건너뜀 / cartesian_jobs: XY·Z 이동 작업을 받음
+#   play_hold: 재생이 읽기에 막히면 건너뛰지 않고 이어 감
 arms:
   # 조리 셀과 별개인 접시 이송 팔. 아래 값은 가상 시작 자세다.
   jetcobot_aa1f:
     role: 접시 이송
     gripper: true
     base: [0, 0, 0, 0, 0, 0]
+    # [수정 2026-12-23] 팔별 구동 성질(없으면 false). 뜻은 arms 위 설명
+    resend_no_start: true
+    stall_resend: true
     jobs: {}
     # [수정 2026-12-21] 서빙 팔 겸용(사용자 지시, 관제 팀: aa1f 안에서만 수정). I/F 24·28 그대로
     # 관제 → AMR 제어기 → /<robot>/serving_arm/arm_job 으로 오는 서빙 작업을 이 구동부가 받음
@@ -61,20 +69,22 @@ arms:
     #   UNLOAD: aa1f 는 테이블에 가지 않음 → 움직이지 않고 성공
     #   REST·HOME: AMR 이 주행 전 접기·충전소 펴기로 보냄 → 0 자세(이미 0 이면 움직이지 않음)
     serving:
-      robot: pinky1
+      # [수정 2026-12-23] pinky1 사용 불가, 짝 AMR 을 pinky2 로(사용자 지시,
+      # 이전 pinky1)
+      robot: pinky2
       jobs:
         LOAD: [MOTION_TRAY_OBS, MOTION_TRANSFER_PLATE, MOTION_REST]
-        # [수정 2026-12-23] 작업 지시 99: 서빙 묶기의 두 번째 쟁반 칸 자리.
-        # 관제(tray_capacity 2)가 LOAD 에 tray_slot 2 를 실으면 'LOAD/slot2' 를
-        # 씀(메뉴별 키 PLATE/SEASONED 와 같은 방식). 자세는 실기기에서 잡은 뒤
-        # 넣음. 없으면 움직이지 않고 NO_POSE 로 거절(첫 칸 동작으로 대신하면
-        # 접시 위에 접시를 놓게 됨). 예:
-        # LOAD/slot2: [MOTION_TRAY_OBS, MOTION_TRANSFER_PLATE2, MOTION_REST]
+        # [수정 2026-12-23] 작업 지시 99·결정 12: LOAD 한 번에 접시 한 개.
+        # tray_slot 없음·1 = 왼쪽 홈(TRANSFER_PLATE), 2 = 오른쪽 홈(TRANSFER_PLATE2).
+        # 그 홈이 이미 차 있으면 놓지 않음
+        LOAD/slot2: [MOTION_TRAY_OBS, MOTION_TRANSFER_PLATE2, MOTION_REST]
         UNLOAD: []
         REST: [MOTION_REST]
         HOME: [MOTION_REST]
   cook_arm_b:
     role: 웍 팔                  # jetcobot2(팀 이름 로봇2), 손목 꽂이 공구
+    resend_no_start: true        # [수정 2026-12-23] 팔별 구동 성질
+    skip_arrived: true
     gripper: false               # 그리퍼 없음(웍 공구)
     motion_robot: jetcobot_aab4  # [수정 2026-12-04] 팀 동작 파일의 로봇 이름
     # [수정 2026-12-04] 기준 자세: 0도 → 9번 '자세 2'(준비 자세, 치킨담기2
@@ -92,6 +102,10 @@ arms:
         windows: [[0.0, 17.1]]
   cook_arm_a:
     role: 보조 팔                # jetcobot3(팀 이름 로봇1), 그리퍼 있음
+    stop_confirm: true           # [수정 2026-12-23] 팔별 구동 성질
+    stall_resend: true
+    cartesian_jobs: true
+    play_hold: true
     gripper: true
     # 완전 열기(100) 뒤 위치 재확인 허용 오차. 과거 열림 실측 96 기준의 임시값.
     # [수정 2026-12-17] 실물에서는 설정 응답과 관계없이 열기마다 재확인하고,

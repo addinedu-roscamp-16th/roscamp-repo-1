@@ -4,7 +4,8 @@
 
 [수정 2026-11-19] T-40: robots 인자 추가. 전에는 pinky1·pinky2 만 표시했음.
 real.launch.py 와 같은 규칙: 'pinky1,pinky3' 은 그 로봇들, '2' 는
-pinky1..pinky2, 비우면 등록부의 로봇 전부(등록부가 없으면 pinky1).
+등록부에서 켜진 앞 두 대([수정 2026-12-24]).
+비우면 등록부의 로봇 전부(등록부가 없으면 pinky1).
 """
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument

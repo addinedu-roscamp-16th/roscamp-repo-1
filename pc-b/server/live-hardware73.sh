@@ -43,7 +43,8 @@ try:
   print(('' if '--once' in sys.argv else '\033[2J\033[H')+time.strftime('%F %T'),'ROS 73 | 읽기 전용 | Ctrl+C 종료')
   print('주문 포트',port,'시뮬레이션' if port=='8080' and get('8080/api/state').get('world') else '대상 검증 필요','| 실물 관제',obs.get('control','미확인'),'| FMS 발행자',n.count_publishers('/fms/heartbeat'))
   print('관측기 수신',[(x['name'],x['state']) for x in obs.get('devices',[])])
-  for k in sorted(set(arms+['pinky1','pinky2','pinky3'])|set(status)):
+  # [수정 2026-12-24] pinky1 사용 불가(사용자 지시): 늘 보이는 목록에서 뺌
+  for k in sorted(set(arms+['pinky2','pinky3'])|set(status)):
    t,s,e,j=status.get(k,(-100,'','',''))
    live=clock()-t<3
    fresh=k in data and clock()-data[k][0]<3

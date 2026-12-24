@@ -111,14 +111,16 @@ def test_chicken_cell_retry_requires_fresh_base_reports():
 
 
 def test_recover_rejected_while_other_arm_works():
-    """튀김 중(오른팔 작업) 웍 팔 대기 자세 복귀는 거절."""
+    """오른팔이 작업 중이라고 보고하면 웍 팔 대기 자세 복귀는 거절."""
     core, io = _core()
     core.submit_task('COOK', menu='FRIED', table_id=1)
     core.tick(1.0)
     assert io.jobs[-1] == ('cook_cell', 'COOK_FRIED_CHICKEN')   # [수정 2026-12-21] 셀 작업 하나
+    # [수정 2026-12-23] 주문 큐에 보낸 조리 자체로는 막지 않음(조리 중이면 마스터가 두 팔 모두 거절).
+    # 팔이 작업 중이라고 보고하면 관제도 전처럼 거절
+    core.on_arm_status('cook_arm_a', 'COOKING', 'MOTION_COOK_FRIED_CHICKEN', 'X')
     ok, msg = core.command('ARM_RECOVER', 'cook_arm_b')
-    # [수정 2026-12-21] 튀김이 셀 작업(cook_cell)이라 두 팔 작업으로 보여 '작업 중' 사유로 거절(거절은 같음)
-    assert not ok and 'COOK_FRIED_CHICKEN' in msg
+    assert not ok and 'cook_arm_a 작업 중' in msg
     # 웍 팔 쪽 보고가 작업 중이어도 같음
     core2, _ = _core()
     core2.on_arm_status('cook_arm_b', 'COOKING', 'STIR_FRY', 'X')

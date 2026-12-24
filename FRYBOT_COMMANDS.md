@@ -141,11 +141,11 @@ cp robots.example.yaml registry/robots_<공유기>.yaml
 # 등록된 로봇 전부. poses 를 빼면 등록부의 초기 자세, 없으면 홈에서 벽을 보는 자세(2026-12-16)
 ros2 launch frybot_bringup real.launch.py map_id:=test_map_v05
 # 로봇과 출발 자세 지정 (로봇:노드[:방향(도)])
-ros2 launch frybot_bringup real.launch.py map_id:=test_map_v05 robots:=pinky1,pinky2 poses:=pinky1:W1:<방향>,pinky2:W2:<방향>
+ros2 launch frybot_bringup real.launch.py map_id:=test_map_v05 robots:=pinky2,pinky3 poses:=pinky2:W2:<방향>,pinky3:W3:<방향>
 # 한 대만, RViz 없이
-ros2 launch frybot_bringup real.launch.py map_id:=test_map_v05 robots:=pinky1 rviz:=false
+ros2 launch frybot_bringup real.launch.py map_id:=test_map_v05 robots:=pinky2 rviz:=false
 # RViz만 따로
-ros2 launch frybot_bringup fleet_rviz.launch.py robots:=pinky1,pinky2,pinky3
+ros2 launch frybot_bringup fleet_rviz.launch.py robots:=pinky2,pinky3
 ```
 
 - `map_id`는 필수이고 실측 지도여야 합니다. PC와 Pinky가 같은 `map_id`를 써야 합니다.
@@ -182,9 +182,9 @@ robots:
 
 ```bash
 # 관제 PC: 팔 Pi에서 칠 명령 한 줄 출력 (팔을 올린 로봇을 --mount 로)
-ros2 run frybot_bringup robot_remote jetcobot1 --arm-command --mount pinky1
-# 관제 + pinky1 (등록부 arms 의 mount 에 있으면 serving_arm:=real 이 자동으로 붙음)
-ros2 launch frybot_bringup real.launch.py map_id:=test_map_v04 robots:=pinky1 serving_robots:=pinky1
+ros2 run frybot_bringup robot_remote jetcobot1 --arm-command --mount pinky2
+# 관제 + pinky2 (등록부 arms 의 mount 에 있으면 serving_arm:=real 이 자동으로 붙음)
+ros2 launch frybot_bringup real.launch.py map_id:=test_map_v04 robots:=pinky2 serving_robots:=pinky2
 # 연결 확인 / 서빙 임무
 ros2 action list | grep serving_arm
 ros2 service call /fms/submit_task frybot_interfaces/srv/SubmitTask "{task_type: 'SERVE', table_id: 1, menu: 'FRIED'}"

@@ -396,19 +396,26 @@ def _go(runner, name, arm='cook_arm_a', speed=40, canceled=lambda: False):
 
 
 def test_named_home_from_far_pose_two_stage():
-    """HOME: 홈 근처가 아니어도 됨. 1) J1·J6 유지·속도 34(20 x 1.7, [수정 2026-12-22]) 2) 홈, 끝은 POSE_1."""
+    """HOME: 홈 근처가 아니어도 됨. 1) J1·J6 유지·속도 51(20 x 2.55, [수정 2026-12-24]) 2) 홈, 끝은 POSE_1."""
     runner, fake = _named()
     assert _go(runner, 'home') == 'OK'
     s = _sends(fake)
     assert len(s) == 2
     first, second = s[0][1], s[1][1]
     assert first[0] == FAR[0] and first[5] == FAR[5]          # J1·J6 그대로
-    assert first[1:5] == aa85_motions.POSE_1[1:5] and s[0][2] == 34
-    assert second == aa85_motions.POSE_1 and s[1][2] == 68
+    assert first[1:5] == aa85_motions.POSE_1[1:5] and s[0][2] == 51
+    assert second == aa85_motions.POSE_1 and s[1][2] == 100
     assert ('focus_all_servos',) in fake.log
     assert fake.log.index(('focus_all_servos',)) < fake.log.index(s[0])
     assert max(abs(a - b) for a, b in
                zip(fake.get_angles(), aa85_motions.POSE_1)) < 0.01
+
+
+def test_scoop_segment_speeds():
+    """[수정 2026-12-23] 결정 8: 쓸어 담기(serve_rice)는 이동마다 배수(1.2, 1.2, 0.8, 1.3, 0.8), 첫 이동은 SDK 20 기준."""
+    runner, fake = _named()
+    assert _go(runner, 'serve_rice') == 'OK'
+    assert [x[2] for x in _sends(fake)] == [24, 48, 32, 52, 32]
 
 
 def test_named_arrives_with_real_offset():
@@ -563,7 +570,7 @@ def test_node_servo_release_blocks_until_focus(named_node):
     res, gh = _motion(named_node, 'MOTION_HOME', {'speed': 30})
     assert res.success and gh.ended == 'succeed', res.reason
     assert [e[2] for e in named_node.backend.log
-            if e[0] == 'send_angles'] == [34, 51]   # [수정 2026-12-22] 20·30 x 1.7
+            if e[0] == 'send_angles'] == [51, 76]   # [수정 2026-12-24] 20·30 x 2.55
     assert not named_node.busy.locked()
 
 
@@ -835,6 +842,31 @@ def test_transfer_device_guard(monkeypatch, mac, port, busy, error):
     assert fuser.call_count == int(error in (None, 'Serial busy'))
 
 
+@pytest.mark.parametrize('alias,usb,ok', [
+    ('ttyUSB1', {'ttyUSB1': '7523'}, True),                        # 다시 꽂아 번호가 바뀜
+    ('ttyUSB0', {'ttyUSB0': '7523', 'ttyUSB1': '6001'}, True),     # 다른 USB 장치가 함께 있음
+    ('ttyUSB0', {'ttyUSB0': '7523', 'ttyUSB1': '7523'}, False),    # 같은 칩이 둘
+    ('ttyUSB0', {'ttyUSB0': '6001', 'ttyUSB1': '7523'}, False)])   # 별칭이 다른 장치를 가리킴
+def test_wok_port_follows_usb_number(tmp_path, alias, usb, ok):
+    """[추가 2026-12-24] 웍 팔은 USB 번호가 아니라 별칭과 하나뿐인 CH340 으로 포트를 찾음."""
+    dev, tty = tmp_path / 'dev', tmp_path / 'tty'
+    dev.mkdir()
+    for n, (name, chip) in enumerate(usb.items()):
+        (dev / name).touch()
+        port = tmp_path / f'usb{n}' / f'{n}-1:1.0' / name
+        port.mkdir(parents=True)
+        (tmp_path / f'usb{n}' / 'idVendor').write_text('1a86\n')
+        (tmp_path / f'usb{n}' / 'idProduct').write_text(chip + '\n')
+        (tty / name).mkdir(parents=True)
+        (tty / name / 'device').symlink_to(port)
+    (dev / 'ttyJETCOBOT').symlink_to(dev / alias)
+    if ok:
+        assert joint_motion._wok_port(dev, tty) == dev / alias
+    else:
+        with pytest.raises(RuntimeError, match='Port mismatch'):
+            joint_motion._wok_port(dev, tty)
+
+
 def test_sdk_missing_async_rejected_before_open(monkeypatch):
     from types import ModuleType
     from frybot_arm.cook_arm_driver import MyCobotBackend
@@ -898,7 +930,8 @@ def test_compare_error_stages(named_node, monkeypatch):
     result, _ = _motion(node, 'MOTION_HOME')
     assert not result.success and not fake.log
     assert records[-1]['backend'] == 'FakeBackend'
-    assert [s['stage'] for s in records[-1]['stages']] == ['entry', 'ready']
+    # [수정 2026-12-23] 움직이기 전에 팔 모듈의 guard 가 관절값을 먼저 봄
+    assert [s['stage'] for s in records[-1]['stages']] == ['guard', 'entry', 'ready']
     assert records[-1]['stages'][-1]['error'] == 19
 
     fake.error_code = 0
@@ -1049,7 +1082,7 @@ def _sag(q, d):
 
 
 def test_wok_arm_skips_already_arrived_step(monkeypatch):
-    """WOK_TO_PLATE: 웍 대기 1.36° 안이면 대기 자세 명령 없이 POSE_55(첫 이동 20) → POSE_56(40)."""
+    """WOK_TO_PLATE: 웍 대기 1.36° 안이면 대기 자세 명령 없이 POSE_55(첫 이동 30) → POSE_56(60)."""
     from frybot_arm.arms.aab4 import aab4_motions as m
     monkeypatch.delitem(m.TRACKS, 'wok_to_plate')   # [수정 2026-12-22] 단계별 moveJ 의 건너뛰기 규칙만 봄
     runner, fake = _named('cook_arm_b', start=_sag(m.WOK_STANDBY, 1.36))
@@ -1057,7 +1090,7 @@ def test_wok_arm_skips_already_arrived_step(monkeypatch):
     assert _go(runner, 'wok_to_plate', 'cook_arm_b') == 'OK'
     sends = _sends(fake)
     assert [s[1] for s in sends] == [m.POSE_55, m.POSE_56]
-    assert [s[2] for s in sends] == [joint_motion.FIRST_SPEED, 40]
+    assert [s[2] for s in sends] == [30, 60]   # [수정 2026-12-24] 20·40 x 1.5
     assert [row['stage'] for row in runner.trace].count('moveJ_skip') == 1
 
 
@@ -1069,7 +1102,7 @@ def test_wok_arm_home_skips_fold_when_folded():
     runner, fake = _named('cook_arm_b', start=start)
     assert _go(runner, 'home', 'cook_arm_b') == 'OK'
     sends = _sends(fake)
-    assert sends[0][1] == m.POSE_2 and sends[0][2] == joint_motion.FIRST_SPEED
+    assert sends[0][1] == m.POSE_2 and sends[0][2] == joint_motion.FIRST_SPEED * 1.5
 
 
 def test_wok_arm_sends_when_outside_tolerance(monkeypatch):
@@ -1080,12 +1113,7 @@ def test_wok_arm_sends_when_outside_tolerance(monkeypatch):
     assert _go(runner, 'wok_to_plate', 'cook_arm_b') == 'OK'
     sends = _sends(fake)
     assert [s[1] for s in sends] == [m.WOK_STANDBY, m.POSE_55, m.POSE_56]
-    assert sends[0][2] == joint_motion.FIRST_SPEED
-
-
-def test_skip_rule_only_for_wok_arm():
-    """다른 팔(aa85·aa1f)은 바뀌지 않음."""
-    assert joint_motion.SKIP_ARRIVED_ARMS == ('cook_arm_b',)
+    assert sends[0][2] == joint_motion.FIRST_SPEED * 1.5
 
 
 # [수정 2026-12-19] aab4: 출발 안 한 이동은 1번만 다시 보냄(cook_arm_driver._settle)
@@ -1130,14 +1158,10 @@ def test_wok_arm_resend_only_once():
 
 
 def test_no_resend_when_off():
-    """다른 팔(기본 False)은 지금처럼 한 번만 보내고 ARM_TIMEOUT."""
+    """설정(resend_no_start)이 꺼져 있으면 한 번만 보내고 ARM_TIMEOUT."""
     from frybot_arm.arms.aab4 import aab4_motions as m
     runner, fake = _named('cook_arm_b', start=m.POSE_2)
+    runner.resend_no_start = False
     _drop_sends(fake, 1)
     r = _go(runner, 'wok_standby', 'cook_arm_b')
     assert r.startswith('ARM_TIMEOUT') and len(_sends(fake)) == 1
-
-
-def test_resend_arms_list():
-    from frybot_arm import cook_arm_driver
-    assert cook_arm_driver.RESEND_NO_START_ARMS == ('cook_arm_b',)

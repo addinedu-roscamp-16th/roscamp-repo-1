@@ -51,7 +51,8 @@ def state():
  elapsed=max(0,now-cache.get('hardware',(0,))[0])
  dev={x['name']:x for x in v.get('devices',[]) if x['age']+elapsed<3}
  rows=[]
- for k in dict.fromkeys(['cook_arm_a','cook_arm_b','pinky1','pinky2','pinky3',*dev]):
+ # [수정 2026-12-24] pinky1 사용 불가(사용자 지시): 늘 보이는 목록에서 뺌
+ for k in dict.fromkeys(['cook_arm_a','cook_arm_b','pinky2','pinky3',*dev]):
   x=dev.get(k)
   j=ros.get('joints',{}).get(k)
   text='미수신' if not x else f"{x['state']} · {x['age']+elapsed:.1f}초 전 {x.get('job','')} {x.get('task','')} {x.get('error','')}"

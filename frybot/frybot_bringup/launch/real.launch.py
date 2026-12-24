@@ -12,8 +12,9 @@ Ctrl-C stops both sides.
 ~/.config/frybot/robots.yaml.
 [수정 2026-11-18] T-30: (옛 기록) 등록부는 저장소 밖에 뒀음.
 없으면 관제만 뜨고 그 사실을 로그로 알림. 형식은 config/robots.example.yaml.
-  robots:=N        pinky1..pinkyN (default: every registered robot; pinky1
-                   when nothing is registered or with remote:=false)
+  robots:=N        [수정 2026-12-24] 등록부에서 켜진 로봇의 앞에서부터 N대
+                   (전에는 늘 pinky1..N. default: every registered robot;
+                   pinky1.. when nothing is registered or remote:=false)
   robots:=pinky1,pinky3   exactly these robots
   poses:=pinky1:A2,pinky3:W3   where each robot stands at start (roadmap node, optional :heading in degrees,
                    0 = +x): given to AMCL as the initial pose, so no RViz "2D Pose Estimate" is needed
@@ -178,10 +179,11 @@ def setup(context):
     # [수정 2026-12-05] 작업 지시 29 Q-6: E731 lambda 대입 → def
     def g(k):  # 런치 인자 값(문자열)
         return LC(k).perform(context)
-    # remote:=false 면 등록부를 보지 않음: 원격 기동 없음, robots 가
-    # 비면 pinky1
+    # remote:=false 면 원격 기동 없음(등록부는 로봇 이름에만 씀)
     reg = registered(g('robots_file')) if g('remote') != 'false' else {}
-    robots = pick_robots(g('robots'), reg)
+    # [수정 2026-12-24] pinky1 사용 불가: remote:=false 여도 로봇 이름은
+    # 등록부에서 켜진 로봇으로 고름(전에는 pinky1 부터)
+    robots = pick_robots(g('robots'), reg or registered(g('robots_file')))
     map_id = g('map_id')
     # [수정 2026-11-17] B4: 실측 지도가 아니면 아무것도 띄우지 않고 멈춤
     if not map_id or map_id == PROTO_MAP_ID or map_id not in map_ids():

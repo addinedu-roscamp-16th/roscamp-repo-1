@@ -1,7 +1,8 @@
 """Bring up the robot-side software of every registered Pinky from the central PC (SSH), nothing else.
 
   ros2 launch frybot_bringup robots.launch.py map_id:=test_map_v001  # all
-  ros2 launch frybot_bringup robots.launch.py map_id:=test_map_v001 robots:=2  # only pinky1 and pinky2
+  # 등록부에서 켜진 앞 두 대만([수정 2026-12-24])
+  ros2 launch frybot_bringup robots.launch.py map_id:=test_map_v001 robots:=2
 
 real.launch.py includes the same processes, so normally that one launch is all you run.
 [수정 2026-12-18] 작업 지시 92: 등록부는 config/registry/robots.yaml(저장소,

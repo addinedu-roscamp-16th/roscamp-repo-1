@@ -150,7 +150,7 @@ def test_full_order_runs_in_confirmed_order():
     # 시작 전 두 팔 READY, 그 뒤에만 동작([수정 2026-12-21] aa1f 는 조리 순서에서 뺌)
     assert arms.log[0][1:] == ('ready', [A, B])
     assert sorted(arms.jobs()) == sorted(
-        ['MOTION_WOK_STANDBY'] * 2 + ['MOTION_PICK_PLATE', 'MOTION_PLACE_PLATE', 'MOTION_PICK_TURNER']
+        ['MOTION_WOK_STANDBY'] + ['MOTION_PICK_PLATE', 'MOTION_PLACE_PLATE', 'MOTION_PICK_TURNER']
         + [TOSS] * arms.jobs().count(TOSS)
         + ['MOTION_WOK_TO_PLATE', 'MOTION_SERVE_RICE', 'MOTION_PLACE_TURNER', 'MOTION_WOK_RETURN',
            'MOTION_MOVE_FOOD_PLATE', 'MOTION_CELL_RETURN'])
@@ -160,11 +160,9 @@ def test_full_order_runs_in_confirmed_order():
     # 웍질 사이 대기는 앞 웍질이 끝난 뒤부터
     tosses = arms.jobs().count(TOSS)
     assert tosses >= 2
-    again = arms.first('start', 'MOTION_WOK_STANDBY', 2)      # 여기부터 주걱 구간
-    assert again > arms.first('end', 'MOTION_PLACE_PLATE') and arms.first('start', TURNER) >= again - .03
+    # [수정 2026-12-24] 접시를 놓으면 바로 주걱. 웍질은 끊지 않고 이어 가므로 대기 자세 확인을 다시 보내지 않음
+    assert 0 <= arms.first('start', TURNER) - arms.first('end', 'MOTION_PLACE_PLATE') < .1
     for n in range(1, tosses):
-        if arms.first('end', TOSS, n) < again < arms.first('start', TOSS, n + 1):
-            continue
         gap = (arms.first('start', 'MOTION_WOK_TOSS_SOLO_TWICE', n + 1)
                - arms.first('end', 'MOTION_WOK_TOSS_SOLO_TWICE', n))
         assert WAIT <= gap < WAIT + .15
@@ -231,8 +229,68 @@ def test_toss_repeats_until_turner_then_finishes_current():
 def test_toss_runs_once_even_if_turner_is_already_done():
     arms = Arms(delays={TOSS: .4})
     m, gh, _ = master(arms)
-    # [수정 2026-12-23] 접시 구간과 주걱 구간에서 한 번씩
-    assert m._execute_cell(gh).success and arms.jobs().count(TOSS) == 2
+    # [수정 2026-12-24] 접시·주걱 구간에 걸쳐 하던 묶음 하나(전에는 구간마다 한 번씩)
+    assert m._execute_cell(gh).success and arms.jobs().count(TOSS) == 1
+    assert arms.first('end', TURNER) < arms.first('end', TOSS) < arms.first('start', 'MOTION_WOK_TO_PLATE')
+
+
+# ---- [신규 2026-12-24] 접시를 놓은 뒤 웍질을 기다리지 않고 주걱으로 ----
+
+PLACE = 'MOTION_PLACE_PLATE'
+
+
+@pytest.mark.parametrize('who, job', [(A, TURNER), (B, TOSS)])
+def test_failure_after_plate_stops_both_arms(who, job):
+    """주걱 구간까지 이어 간 웍질과 주걱 잡기 중 하나가 실패하면 다른 팔도 바로 멈추고 붓지 않음."""
+    arms = Arms(results={(who, job): 'ARM_FAIL'},
+                delays={TOSS: 5.0, TURNER: .2} if who == A else {TOSS: .3, TURNER: 5.0})
+    m, gh, done = master(arms)
+    t0 = time.monotonic()
+    assert m._execute_cell(gh).reason == 'ARM_FAIL' and done == ['abort']
+    assert time.monotonic() - t0 < 2.0
+    assert [e[3] for e in arms.events('stopped')] == [TOSS if who == A else TURNER]
+    assert arms.jobs().count(TOSS) == arms.jobs().count(TURNER) == 1
+    assert 'MOTION_WOK_TO_PLATE' not in arms.jobs()
+    assert not [t for t in threading.enumerate() if t.name.startswith('lane-')]
+
+
+@pytest.mark.parametrize('how', ['CANCELED', 'E_STOP'])
+@pytest.mark.parametrize('fry', [False, True])
+def test_stop_while_toss_goes_on_after_plate(how, fry):
+    """접시를 놓은 뒤 웍질 중 취소·정지: 두 팔 모두 멈춤. 기다리던 튀김은 시작하지 않고 큐에 남음."""
+    arms = Arms(delays={TOSS: 5.0, TURNER: 5.0})
+    m, gh, _ = master(arms)
+    if fry:
+        m._order.add('F1', 'COOK_FRIED_CHICKEN')
+    why = []
+    m._fms = SimpleNamespace(reason=lambda: why[0] if why else '')
+
+    def stop_soon():
+        while not [e for e in arms.events('end') if e[3] == PLACE]:
+            time.sleep(.005)
+        time.sleep(.15)
+        if how == 'CANCELED':
+            gh.is_cancel_requested = True
+        else:
+            why.append(how)
+    threading.Thread(target=stop_soon, daemon=True).start()
+    assert m._execute_cell(gh).reason == how
+    assert sorted(e[3] for e in arms.events('stopped')) == sorted([TOSS] if fry else [TOSS, TURNER])
+    assert (TURNER in arms.jobs()) is not fry and arms.jobs().count(TOSS) == 1
+    assert m._order.waiting() == (['F1'] if fry else [])
+    assert not [t for t in threading.enumerate() if t.name.startswith('lane-')]
+
+
+def test_different_toss_is_not_carried():
+    """두 구간의 되풀이가 다르면 이어 가지 않고 전처럼 구간이 모두 끝난 뒤 넘어감."""
+    motion = rice()
+    turner = dict(motion['phases'])['turner_toss']
+    turner[B][-1] = turner[B][-1][:3] + (.1, turner[B][-1][-1])
+    arms = Arms(delays={TOSS: .3})
+    m, gh, _ = master(arms, motion)
+    assert m._execute_cell(gh).success
+    assert arms.first('start', TURNER) > arms.first('end', TOSS) > arms.first('end', PLACE)
+    assert arms.jobs().count('MOTION_WOK_STANDBY') == 2
 
 
 def test_wok_return_counts_from_real_departure():

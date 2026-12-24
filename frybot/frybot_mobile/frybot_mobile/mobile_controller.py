@@ -106,7 +106,9 @@ ARM_REST_JOB, ARM_HOME_JOB = 'REST', 'HOME'
 # (/<robot>/serving_arm/status)가 이 시간(초) 넘게 끊기면 팔 OFFLINE
 # (연결 두절)
 ARM_STATUS_TIMEOUT_SEC = 3.0
-SERVING_ARM_MODES = ('', 'real')  # serving_arm 파라미터 허용값
+# [수정 2026-12-24] virtual 추가(사용자 지시, 임시): 팔이 없어도 있는 것으로
+# 보고 OFFLINE 대신 IDLE 을 보고(pinky3 안내용)
+SERVING_ARM_MODES = ('', 'real', 'virtual')  # serving_arm 파라미터 허용값
 # [수정 2026-12-17] 작업 지시 69(C-01): 도킹 프로그램이 서 있는 상태 이름과
 # 끊긴 동안 stop 을 다시 보내는 간격(초)
 MD_REST = ('IDLE', 'DONE', 'UNDOCKED', 'FAIL')
@@ -252,7 +254,14 @@ class MobileController(Node):
         self.battery_from_topic = bool(battery_topic)
         # follow_pause_dist: 손님이 이보다(m) 멀면 안내를 멈춤,
         # follow_resume_dist: 이보다(m) 가까워지면 다시 출발(_guest_away)
-        self.follow_dist, self.resume_dist = p('follow_pause_dist', 0.30).value, p('follow_resume_dist', 0.22).value
+        # [수정 2026-12-24] T-163: 0.30/0.22 -> 0.60/0.50. 손님이 보통 서는
+        # 거리보다 짧아 안내가 계속 섰음(실기기 확인 필요)
+        self.follow_dist = p('follow_pause_dist', 0.60).value
+        self.resume_dist = p('follow_resume_dist', 0.50).value
+        # [수정 2026-12-24] T-163: 가는 중 이 시간(초)까지는 손님이 안 보여도
+        # 서지 않음
+        self.guest_grace = p('guest_grace', 1.0).value
+        self.guest_seen = None  # 마지막으로 보인 (visit_id, 시각)
         # 손님을 놓친 채 이 시간(초)이 지나면 GUEST_LOST 로 경로를 돌려줌
         self.guest_timeout = p('guest_timeout', 20.0).value
         # [수정 2026-11-17] UR-03: 손님 동행 확인을 /frybot/guest_track
@@ -269,6 +278,8 @@ class MobileController(Node):
         self.follow_check = p('guest_follow_check', True).value
         self.track = None            # (visit_id, visible, distance, 수신 시각)
         self.guide_goal = None       # 진행 중인 안내 경로의 목표 핸들
+        # [수정 2026-12-23] T-159: 첫 구간 확인 미룸을 이미 쓴 방문(visit_id)
+        self.guide_first_visit = None
         # [수정 2026-12-17] 작업 지시 76(T-137): 안내가 아닌 임무의 전진
         # 구간에서 카메라에 사람이 보이고(visit_id 0 인 추적 값) 앞이 가까우면
         # 감속·정지. 거리는 앞 라이다로 재고 앞끝 기준(m). 기본 꺼짐
@@ -1138,6 +1149,8 @@ class MobileController(Node):
             return
         self.person_t = self.person_seen = None
         self.track = (m.visit_id, m.visible, m.distance, time.monotonic())
+        if m.visible:  # [수정 2026-12-24] T-163
+            self.guest_seen = (m.visit_id, time.monotonic())
 
     # [수정 2026-11-18] P3: _guide_frame(안내 카메라 프레임 대역)은 sim_backend 로
     # 옮김. 실기기 카메라 영상 송신은 아직 없음
@@ -1161,12 +1174,14 @@ class MobileController(Node):
         err = abs(wrap(math.atan2(ty - self.y, tx - self.x) - self.yaw))
         return math.pi - err
 
-    def _guest_away(self, visit_id: int, limit: float) -> bool:
+    def _guest_away(self, visit_id: int, limit: float,
+                    moving: bool = False) -> bool:
         """안내 중인 손님이 따라오지 못하고 있는지 판단한다.
 
         Args:
             visit_id: 안내 중인 손님 그룹.
             limit: 이 거리(m)보다 멀면 뒤처진 것으로 봄.
+            moving: 가는 중이면 True(guest_grace 초까지 놓쳐도 봐줌).
 
         Returns:
             멈춰서 기다려야 하면 True. 추적 값을 받은 적이 없으면
@@ -1186,7 +1201,13 @@ class MobileController(Node):
         _, visible, distance, stamp = track
         if time.monotonic() - stamp > self.track_stale:
             return True                    # 추적이 끊김: 손님을 놓친 것으로 봄
-        return not visible or distance > limit
+        # [수정 2026-12-24] T-163: 가는 중 잠깐 놓친 것은 봐줌(이미 섰거나
+        # 마지막 노드에서 확인할 때는 보여야 함)
+        if not visible:
+            seen = self.guest_seen
+            return not (moving and seen and seen[0] == visit_id
+                        and time.monotonic() - seen[1] < self.guest_grace)
+        return distance > limit
 
     # [수정 2026-11-17] 신규 (UR-21): 실기기 충전 여부
     def _battery(self, m: Float32) -> None:
@@ -1235,6 +1256,11 @@ class MobileController(Node):
         'COMMUNICATION_ERROR')(연결 두절), 아니면 구동부가 보낸 값.
         """
         m, t = self.arm_link_msg, self.arm_link_t
+        # [수정 2026-12-24] serving_arm:=virtual 은 끊겨도 대기(IDLE)로 봄
+        if self.serving_arm == 'virtual' and (
+                m is None or t is None or m.state == 'OFFLINE'
+                or time.monotonic() - t > ARM_STATUS_TIMEOUT_SEC):
+            return 'IDLE', '', '', ''
         if m is None or t is None:
             return 'OFFLINE', '', '', ''
         if time.monotonic() - t > ARM_STATUS_TIMEOUT_SEC:
@@ -1511,6 +1537,13 @@ class MobileController(Node):
         # [수정 2026-12-23] 작업 지시 97(T-156): 안내 중 크게 도는 구간(손님
         # 확인을 미룸), 방향을 본 구간, 미룬 뒤 다음 노드에서 다시 확인한 구간
         big_turn, turn_seen, rechecked = set(), set(), set()
+        # [수정 2026-12-23] T-159(사용자 지시): 안내의 첫 구간(입구 ->
+        # 첫 노드)은 손님 확인을 미룸. 입구에서 손님을 고정했어도 30 cm
+        # 조건에 걸려 출발하지 못하고 GUEST_LOST 로 끝났음. 방문마다 한
+        # 번만(첫 노드에 닿은 뒤 다시 받은 경로의 첫 구간은 예전대로 확인).
+        # getattr: __init__ 없이 만든 시험용 객체에는 이 값이 없음
+        first_free = (guide and len(route) > 1 and goal.visit_id
+                      != getattr(self, 'guide_first_visit', None))
         # [수정 2026-11-20] T-44: 무진행 감시
         # [odom x, y, yaw, 시작, 마지막 확인, 구간]
         watch = None
@@ -1553,9 +1586,11 @@ class MobileController(Node):
                         if self.nav_state != 'PAUSED_GUEST':
                             self.nav_state = 'PAUSED_GUEST'
                             lost_since = time.monotonic()
-                            self._fb(gh, pv, reached, 'PAUSED_GUEST')
+                            # [수정 2026-12-24] T-163: 확인 전이므로 앞 노드
+                            # 까지만 보고(도착 처리는 성공 결과로)
+                            self._fb(gh, pv, reached - 1, 'PAUSED_GUEST')
                         if time.monotonic() - lost_since > self.guest_timeout:
-                            res.reached_index, res.reason = (reached,
+                            res.reached_index, res.reason = (reached - 1,
                                                              'GUEST_LOST')
                             self.nav_state = 'IDLE'
                             gh.abort()
@@ -1773,21 +1808,30 @@ class MobileController(Node):
             # [수정 2026-12-23] 작업 지시 97(T-156): 크게 도는 구간은 확인을
             # 미룸(서지 않고 시간 초과도 세지 않음). 미룬 구간 다음 노드에서는
             # 한 번 확인이 통과한 뒤에 다음 구간을 봄
+            # [수정 2026-12-23] T-159: 첫 노드에 닿으면 이 방문의 첫 구간
+            # 미룸을 다 쓴 것으로 적음
+            if first_free and reached >= 1:
+                self.guide_first_visit, first_free = goal.visit_id, False
             if (guide and tgt > 0 and self.follow_check
                     and tgt not in turn_seen
                     and (tgt - 1 not in big_turn or tgt - 1 in rechecked)):
                 turn_seen.add(tgt)
                 turn = self._guide_turn(route[tgt].x, route[tgt].y)
-                if turn >= GUEST_TURN_SKIP:
+                # [수정 2026-12-23] T-159: 첫 구간도 같은 방식으로 미룸
+                first = first_free and tgt == 1
+                if turn >= GUEST_TURN_SKIP or first:
                     big_turn.add(tgt)
+                    why = ('안내 첫 구간' if first
+                           else f'{math.degrees(turn):.0f}도 돎')
                     self.get_logger().info(
-                        f'{self.rid}: {route[tgt].node_id} 까지 '
-                        f'{math.degrees(turn):.0f}도 돎: 도착할 때까지 손님 '
-                        '확인을 미룸')
+                        f'{self.rid}: {route[tgt].node_id} 까지 {why}: '
+                        '도착할 때까지 손님 확인을 미룸')
             if (guide and tgt > 0 and self.follow_check
                     and tgt not in big_turn):
                 limit = self.resume_dist if self.nav_state == 'PAUSED_GUEST' else self.follow_dist
-                if self._guest_away(goal.visit_id, limit):        # SR-007: guest fell behind -> stop and wait
+                # SR-007: 손님이 뒤처지면 서서 기다림
+                if self._guest_away(goal.visit_id, limit,
+                                    self.nav_state != 'PAUSED_GUEST'):
                     self._stop()
                     if self.nav_state != 'PAUSED_GUEST':
                         self.nav_state = 'PAUSED_GUEST'
@@ -2098,7 +2142,11 @@ class MobileController(Node):
             if done:  # 구간 도착
                 reached = self.reached = tgt
                 self.node_id, self.drive_error = route[tgt].node_id, False
-                self._fb(gh, pv, reached, 'MOVING')
+                # [수정 2026-12-24] T-163: 손님 확인을 미룬 구간으로 끝나면
+                # 확인 뒤 성공 결과로 도착을 알림. 전에는 여기서 알려 관제가
+                # 안내를 끝내고 다음 경로로 로봇을 돌려보냈음
+                if tgt != len(route) - 1 or tgt not in big_turn:
+                    self._fb(gh, pv, reached, 'MOVING')
             time.sleep(dt)
         # [수정 2026-12-05] 작업 지시 29 11.1(T-89): 종료로 루프를 나왔으면
         # 성공으로 보고하지 않고 멈추기만 함(전에는 닫힌 컨텍스트에 succeed

@@ -104,6 +104,50 @@ def plan(pts, scale=1.0):
     return blend(pts, scale)
 
 
+def _ease(u):
+    """최소저크 0 -> 1 (u 는 0~1)."""
+    return u ** 3 * (10 - 15 * u + 6 * u * u)
+
+
+def ramp_line(knots, length, ramp, vmax=VPEAK * 1.7):
+    """[추가 2026-12-23] TCP 직선을 천천히 출발 -> 점점 빠르게 -> 끝에서 감속(사이에 서지 않음).
+
+    사용자 2026-12-23: 주걱 넣기·빼기가 느림. 천천히 시작해 속도를 높이고 열기 전에 줄임. 점(경로)은 along 과 같고 시간만 다름.
+
+    Args:
+        knots: 직선 위를 같은 거리로 나눈 관절값들.
+        length: 직선 길이(mm).
+        ramp: slow_mm(천천히 가는 거리), slow_mms·fast_mms(손끝 속도), up0_s·up_s·down_s(출발·올림·감속 시간).
+        vmax: 관절 최고 속도(도/초). 넘으면 전체 시간을 늘림.
+
+    Returns:
+        (times, angles). 거리가 짧아 이 모양으로 못 가면 None(부르는 쪽이 along 을 씀).
+    """
+    z, v1, v2 = (float(ramp[k]) for k in ('slow_mm', 'slow_mms', 'fast_mms'))
+    r1, r2, r3 = (float(ramp[k]) for k in ('up0_s', 'up_s', 'down_s'))
+    t_slow = (z - v1 * r1 / 2) / v1
+    t_fast = (length - z - (v1 + v2) / 2 * r2 - v2 * r3 / 2) / v2
+    if t_slow < 0 or t_fast < 0:
+        return None
+    ta = r1 + t_slow
+    tc = ta + r2 + t_fast
+    tend = tc + r3
+    t = np.linspace(0.0, tend, max(2, int(np.ceil(tend / 0.002))) + 1)
+    v = (v1 * _ease(np.clip(t / r1, 0, 1)) + (v2 - v1) * _ease(np.clip((t - ta) / r2, 0, 1))
+         - v2 * _ease(np.clip((t - tc) / r3, 0, 1)))
+    s = np.concatenate([[0.0], np.cumsum((v[1:] + v[:-1]) / 2 * np.diff(t))])
+    K = np.asarray(knots, float)
+    n = len(K) - 1
+    m = max(2, int(np.ceil(tend / DT)))
+    ts = np.linspace(0.0, tend, m + 1)
+    at = np.interp(ts, t, s / s[-1] * n)
+    X = np.array([np.interp(at, np.arange(n + 1), K[:, j]) for j in range(6)]).T
+    peak = float(np.abs(np.diff(X, axis=0)).max()) / (tend / m)
+    if peak > vmax:
+        ts = ts * peak / vmax
+    return [round(float(x), 4) for x in ts], X.round(3).tolist()
+
+
 def along(knots, scale=1.0):
     """[신규 2026-12-18] 촘촘한 관절 점들(TCP 직선 위를 고르게 나눈 IK 해)을 따라 한 번에(정지 → 정지).
 

@@ -3,6 +3,7 @@
 카메라 사진이 필요한 전체 순서는 실험 폴더의 2026-12-17 t14 사진으로 따로 확인함
 (같은 사진 → 같은 홈·접시·놓기 값, 가짜 팔에서 OK 50 s).
 """
+import json
 import os
 
 import numpy as np
@@ -32,7 +33,7 @@ def _runner(start):
 
 
 def test_tracks_registered():
-    assert set(joint_motion.tracks_for(joint_motion.TRANSFER_ARM)) == {'transfer_plate', 'tray_obs', 'rest'}
+    assert set(joint_motion.tracks_for(joint_motion.TRANSFER_ARM)) == {'transfer_plate', 'transfer_plate2', 'tray_obs', 'rest'}
     assert joint_motion.jobs_for(joint_motion.TRANSFER_ARM) == {}     # 고정값 원본은 실행 작업 아님
 
 
@@ -74,7 +75,8 @@ def test_transfer_needs_tray_obs_start(tr):
     assert reason.startswith('ENTRY_MISMATCH')
 
 
-def test_calib_per_arm():
+def test_calib_per_arm(monkeypatch):
+    monkeypatch.delenv('FRYBOT_CAMERA_JETCOBOT_AA1F', raising=False)   # conftest 가 막은 주소 대신 calib 값만 읽음(접속 안 함)
     with pytest.raises(KeyError):
         arm_vision.calib('no_such_arm')
     assert arm_vision.camera('jetcobot_aa1f') == ('192.168.0.103', 55005)
@@ -87,7 +89,8 @@ def test_transfer_cancel_before_start(tr):
     assert reason == 'CANCELED'
 
 
-def test_camera_sender_reads_arm_calib():
+def test_camera_sender_reads_arm_calib(monkeypatch):
+    monkeypatch.delenv('FRYBOT_CAMERA_JETCOBOT_AA1F', raising=False)   # conftest 가 막은 주소 대신 calib 값만 읽음(접속 안 함)
     from frybot_arm.vision import arm_camera_sender as cs
     cam = cs.arm_camera('jetcobot_aa1f')
     assert cam['bind_ip'] == '192.168.0.103' and cam['capture_port'] == 55005
@@ -886,28 +889,27 @@ def _two_job(tr, monkeypatch, img):
     return job
 
 
-@pytest.mark.parametrize('more', [False, True])
-def test_transfer_order_by_plate_count(more):
-    """첫 접시 → 왼쪽 홈. 접시가 하나 더 있을 때만 놓인 것 확인 뒤 원래 자리 접시 → 남은 홈. 끝은 늘 0 자세."""
-    calls, path = [], []
+@pytest.mark.parametrize('job, side', [('transfer_plate', 'left'), ('transfer_plate2', 'right')])
+def test_transfer_moves_one_plate_to_given_groove(tr, monkeypatch, job, side):
+    """[수정 2026-12-23] 결정 12: 한 번에 한 개, 홈은 작업 이름이 정함. 든 채 시작하면 그리퍼를 열지 않고 홈만 다시 봄."""
+    for held in (False, True):
+        calls = []
 
-    class Rec:
-        def __getattr__(self, name):
-            def f(*a, **k):
-                calls.append((name, a[0]) if name == 'find_groove' else name)
-                if name == 'moveJ':
-                    path.append((a[0], k.get('carry', False)))
-                return more if name == 'grasp_first' else None
-            return f
+        class Rec:
+            def __getattr__(self, name):
+                def f(*a, **k):
+                    calls.append((name, a[0]) if name.startswith('find') else name)
+                    return held if name == 'holding' else None
+                return f
 
-    M.transfer_plate(Rec())
-    want = [('find_groove', 'left'), 'grasp_first', 'place_by_camera', 'home']
-    if more:
-        want += ['check_placed', ('find_groove', 'right'), 'grasp_by_camera', 'place_by_camera', 'home']
-    assert [c for c in calls if c not in ('moveJ', 'gripper_open', 'check_held')] == want + ['rest']
-    assert calls.count('check_held') == 1 + more
-    # 갈 때 POSE_24 → POSE_11, 접시를 들고 올 때 거꾸로
-    assert path == [(M.POSE_24, False), (M.POSE_11, False), (M.POSE_11, True), (M.POSE_24, True)] * (1 + more)
+            def again(self, step, back):
+                step()
+
+        monkeypatch.setattr(tr, 'run', lambda r, c, f, steps: steps(Rec()))
+        joint_motion.tracks_for(joint_motion.TRANSFER_ARM)[job](None, None, None)
+        want = ([('find_groove_held', side)] if held else
+                [('find_groove', side), 'moveJ', 'moveJ', 'gripper_open', 'grasp_first'])
+        assert calls == ['holding'] + want + ['deliver', 'home', 'rest']
 
 
 def _hide(img, *which):
@@ -961,7 +963,7 @@ def _first_job(tr, monkeypatch, kind, m, looks=1, reg=None):
     """grasp_first 용: 거치대 자세 2 에서 기준 각도의 접시가 보이고(뒤 접시뿐이면 안 보임), 거치대 자세 1 의 결과는 kind, m."""
     ref = tr.REF['plaus']['angle_ref']
     job = _grasp_job(tr, monkeypatch, [(tr.GR['key_dxy'], 0.0)] * looks, ref)
-    job.free, calls = 2, []
+    calls = []
     e = np.array(tr.REF['plaus']['center'], float)
     monkeypatch.setattr(job, 'stable_look', lambda tag, n: None if kind in ('rear', 'none') else (e, tr.D_LAST, ref))
     monkeypatch.setattr(job, 'look_plates', lambda: (kind, m))
@@ -977,16 +979,16 @@ def _first_job(tr, monkeypatch, kind, m, looks=1, reg=None):
 def test_grasp_first_both_front_rear(tr, monkeypatch):
     """두 개면 앞 접시 자리 + 두 접시 차이, 앞만 있으면 앞 접시, 뒤만 있으면 사진에서 계산한 자리. 큰 각도는 뒤 접시에서만."""
     job, _ = _first_job(tr, monkeypatch, 'front', None)
-    assert job.grasp_first() is False
+    job.grasp_first()
     front = job.gest.copy()
     assert np.allclose(front[:2], job.front_xy()) and job.yaw == 0.0
     job, _ = _first_job(tr, monkeypatch, 'both', np.array([5.0, -39.0, -12.0]))
-    assert job.grasp_first() is True
+    job.grasp_first()
     assert np.allclose(job.gest - front, [5.0, -39.0, tr.GR['rear']['up_mm']]) and np.isclose(job.yaw, -12.0)
     assert job.yaw_max == tr.GR['yaw_max']
     for reg in (None, 'CAM_REG_FAIL 0.6'):
         job, calls = _first_job(tr, monkeypatch, 'rear', np.array([246.0, 65.0, 10.0]), reg=reg)
-        assert job.grasp_first() is False
+        job.grasp_first()
         assert np.allclose(job.gest[:2], [246.0, 65.0]) and np.isclose(job.yaw, 10.0 - tr.REF['plaus']['angle_ref'])
         assert calls == (['last_cam'] if reg else [])
     job, _ = _first_job(tr, monkeypatch, 'both', np.array([5.0, -39.0, -(tr.GR['rear']['yaw_max'] + 1)]), looks=0)
@@ -995,49 +997,12 @@ def test_grasp_first_both_front_rear(tr, monkeypatch):
     assert job.yaw_max == tr.GR['yaw_max']
 
 
-def test_grasp_first_nothing_to_do_goes_to_rest(tr, monkeypatch):
-    """접시가 없거나, 두 개인데 놓을 홈이 하나면 아무것도 잡지 않고 0 자세로 가서 이유를 알림."""
+def test_grasp_first_no_plate_stops(tr, monkeypatch):
+    """접시가 없으면 잡지 않고 멈춤(0 자세는 stopped 가)."""
     job, calls = _first_job(tr, monkeypatch, 'none', None, looks=0, reg='CAM_REG_FAIL 0.6')
     with pytest.raises(tr.Stop, match='PLATE_NOT_SEEN'):
         job.grasp_first()
-    assert calls == ['rest']
-    job, calls = _first_job(tr, monkeypatch, 'both', np.array([5.0, -39.0, 0.0]), looks=0)
-    job.free = 1
-    with pytest.raises(tr.Stop, match='TRAY_NOT_READY plates=2'):
-        job.grasp_first()
-    assert calls == ['rest']
-
-
-def test_first_plate_left_then_other_groove(tr, monkeypatch):
-    """첫 접시는 왼쪽 홈, 왼쪽이 안 되면 오른쪽, 둘째는 남은 홈. 빈 홈이 없으면 시작하지 않음."""
-    job = _obs_job(tr, monkeypatch, None, 'R')
-    job.side = 'left'
-    assert np.allclose(job.far_groove(), [-63.5, -16.0], atol=3) and job.free == 2
-    job.side = 'right'
-    assert np.allclose(job.far_groove(), [-9.3, -6.1], atol=3)
-    monkeypatch.setattr(job, 'wait_groove', lambda tag: None)
-    monkeypatch.setattr(job, 'center_tray', lambda: None)
-    seen = []
-
-    def plan():
-        seen.append(job.far_groove())
-        if len(seen) == 1:
-            raise tr.Stop('IK_FAIL PLACE')
-        return {}
-    monkeypatch.setattr(job, 'tray_plan', plan)
-    job.find_groove('left')
-    assert np.allclose(seen, [[-63.5, -16.0], [-9.3, -6.1]], atol=3) and job.free == 1
-    job.side, job.bad, job.obs0['gs'] = 'left', [], []
-    with pytest.raises(tr.Stop, match='TRAY_NOT_READY'):
-        job.far_groove()
-
-
-def test_second_plate_not_taken_when_first_not_seated(tr):
-    job = _bare(tr)
-    job.check_placed()
-    job.place_fail = 'PLACE_CHECK_NOT_SEATED blue=0.20'
-    with pytest.raises(tr.Stop, match='FIRST_PLACE_CHECK_NOT_SEATED'):
-        job.check_placed()
+    assert calls == [] and job.held.get()['holding'] is None
 
 
 def test_rest_from_two_plate_poses(tr):
@@ -1076,3 +1041,370 @@ def test_near_plate_found_when_rim_reflects():
     d = arm_vision.detect_plate(cv2.imread(os.path.join(DATA, 'aa1f_near_gloss.jpg')), open_left=True)
     assert d and abs(np.polyval(d['top'], 420) - 171) < 4 and abs(np.polyval(d['right'], 200) - 516) < 4
     assert arm_vision.detect_plate(cv2.imread(os.path.join(DATA, 'aa1f_place2_before.jpg')), open_left=True) is None
+
+
+# ---- [신규 2026-12-23] 결정 12·1: 정해진 홈, 실패 뒤 다시 하기, 접시를 든 채 대기 ----
+
+def _slot(tr, name, side):
+    job = _bare(tr)
+    img = pytest.importorskip('cv2').imread(os.path.join(DATA, name))
+    job.obs0 = dict(img=img, gs=[g for g in arm_vision.grooves(img) if tr.whole(g)], q=np.array(Q_BEFORE) - tr.BIAS)
+    job.side = side
+    return job
+
+
+def test_slot_groove_real_photos(tr):
+    """실물 사진: 둘 다 비면 왼쪽·오른쪽 그대로. 오른쪽에 접시가 있으면 남은 홈은 왼쪽이고 오른쪽은 놓지 않음."""
+    a, b = (_slot(tr, 'aa1f_place2_before.jpg', s).slot_groove()['c'][0] for s in ('left', 'right'))
+    assert abs(a - 178) < 3 and abs(b - 369) < 3
+    assert abs(_slot(tr, 'aa1f_place2_after.jpg', 'left').slot_groove()['c'][0] - 178) < 5
+    with pytest.raises(tr.Stop, match='TRAY_NOT_READY right: 이미 접시'):
+        _slot(tr, 'aa1f_place2_after.jpg', 'right').slot_groove()
+    job = _slot(tr, 'aa1f_place2_before.jpg', 'right')      # 홈 하나만 보이고 옆에 접시도 없음: 어느 홈인지 모름
+    job.obs0['gs'] = job.obs0['gs'][:1]
+    with pytest.raises(tr.Stop, match='TRAY_SLOT_UNCLEAR'):
+        job.slot_groove()
+
+
+def test_center_tray_brings_neighbour_plate_into_view(tr, monkeypatch):
+    """14:55 자리(남은 오른쪽 홈 x 약 247, 왼쪽 접시는 사진 끝): 옆 홈 자리까지 들어오게 옮김."""
+    job = _bare(tr)
+    now = dict(q=np.array(M.POSE_TRAY_OBS, float) - tr.BIAS)
+    right = tr.far_xy(now['q'], [240.0, 92.0])
+    monkeypatch.setattr(job, 'raw', lambda name, q, **k: now.update(q=np.asarray(q, float) - tr.BIAS))
+    monkeypatch.setattr(job, 'read', lambda: now['q'] + tr.BIAS)
+    monkeypatch.setattr(job, 'pause', lambda s: None)
+    monkeypatch.setattr(job, 'snap', lambda tag: _tray_photo(tr, now['q'], [right]))
+    img = job.snap('')
+    job.side = 'right'
+    job.obs0 = dict(img=img, gs=[g for g in arm_vision.grooves(img) if tr.whole(g)], q=now['q'].copy())
+    job.center_tray()
+    assert job.view is not None
+    left = tr.far_px(now['q'], right - np.array(tr.TR['slot_gap']))
+    assert left[0] > 90 and np.abs(now['q'] + tr.BIAS - M.POSE_TRAY_OBS).max() <= tr.TR['far']['view_max_deg']
+
+
+def test_move_short_backs_off_then_tries_once(tr):
+    """덜 가면 온 길로 물러났다가 한 번만 더. 0 자세로 가는 길(move_tries 0)은 다시 하지 않음."""
+    job, fake, _ = _settle_job(tr, 0)
+    start = np.array(M.POSE_TRAY_OBS, float) - tr.BIAS
+    goal, plays, sent = start + np.array([10.0, 0, 0, 0, 0, 0]), [], []
+    here = [np.array(M.POSE_TRAY_OBS, float)]
+    job.read = lambda: here[0].copy()
+    job._send = lambda q, v: sent.append(np.array(q))
+    job.settle = lambda q, timeout=12.0: here.__setitem__(0, np.array(q)) or np.array(q)
+
+    def play(pts, T, sp, fast=1.0):
+        plays.append([p.copy() for p in pts])
+        here[0] = pts[-1] - (np.array([5.0, 0, 0, 0, 0, 0]) if len(plays) < 2 else 0.0)
+        return here[0].copy()
+    job.play = play
+    job.moves('x', goal, one=True)
+    assert len(plays) == 2 and len(sent) == 1
+    assert np.isclose(sent[0][0], plays[0][-1][0] - 5.0 - tr.REF['retry']['back_deg'])     # 멈춘 자리에서 4도 뒤
+    assert np.allclose(plays[1][-1], plays[0][-1])
+    job.move_tries = 0
+    plays.clear()
+    with pytest.raises(tr.Stop, match='MOVE_NOT_REACHED'):
+        job.moves('x', start, one=True)
+    assert len(plays) == 1
+
+
+@pytest.mark.parametrize('why, steps, backs', [
+    ('NO_PLATE_AT_GRASP', 2, 1), ('MOVE_NOT_REACHED x 5.0', 1, 0), ('ARM_OFFLINE', 1, 0), ('CANCELED', 1, 0)])
+def test_again_retries_only_empty_hand_reasons(tr, why, steps, backs):
+    job, got = _bare(tr), []
+    job.grip_value = lambda: 100
+
+    def step():
+        got.append('step')
+        raise tr.Stop(why)
+    with pytest.raises(tr.Stop, match=why.split()[0]):
+        job.again(step, lambda: got.append('back'))
+    assert got.count('step') == steps and got.count('back') == backs
+
+
+def test_stopped_empty_goes_to_rest_and_keeps_reason(tr):
+    job, fake, _ = _rest_job(tr, M.POSE_OBS)
+    assert job.stopped('PLATE_NOT_SEEN') == 'PLATE_NOT_SEEN'
+    assert np.allclose(fake.get_angles(), M.POSE_REST, atol=0.05)
+
+
+@pytest.mark.parametrize('why', ['CANCELED', 'ARM_OFFLINE', 'JOINT_LIMIT error=3: J3', 'ARM_TIMEOUT play'])
+def test_stopped_stays_on_arm_faults(tr, why):
+    for grip, holding in ((100, None), (30, 'plate')):
+        job, fake, _ = _rest_job(tr, M.POSE_24, grip=grip)
+        if holding:
+            job.held.set(holding, 'carry')
+        out = job.stopped(why)
+        assert out.startswith(why) and np.allclose(fake.get_angles(), M.POSE_24)
+        assert ('HOLDING_PLATE' in out) == bool(holding and why != 'CANCELED')
+
+
+def test_stopped_with_plate_never_goes_to_rest(tr):
+    job, fake, _ = _rest_job(tr, M.POSE_24, grip=30)
+    job.held.set('plate', 'carry')
+    assert job.stopped('PLACE_ADJUST_TOO_BIG').startswith('HOLDING_PLATE')
+    assert np.allclose(fake.get_angles(), M.POSE_24)
+
+
+def test_holding_uses_record_and_gripper(tr):
+    """기록이 없는데 무엇을 잡은 값이면 사람 확인, 기록은 있는데 손이 비었으면 기록을 지움, 못 읽으면 그 자리."""
+    job, _, _ = _rest_job(tr, M.POSE_24, grip=30)
+    with pytest.raises(tr.Stop, match='HOLDING_PLATE 기록 없이'):
+        job.holding()
+    job.held.set('plate', 'carry')
+    assert job.holding() is True
+    job.grip_value = lambda: 23
+    assert job.holding() is False and job.held.get()['holding'] is None
+    job.grip_value = lambda: None
+    with pytest.raises(tr.Stop, match='GRIPPER_UNREADABLE'):
+        job.holding()
+
+
+def test_tray_obs_does_not_open_when_holding(tr):
+    r, fake = _runner(M.POSE_24)
+    r.held.set('plate', 'wait')
+    fake.set_gripper_value(30, 50)
+    assert M.tray_obs(r, lambda: False, lambda n, p: None) == 'OK'
+    assert np.allclose(fake.get_angles(), M.POSE_24) and fake.get_gripper_value() == 30
+
+
+def test_rest_from_over_tray_lifts_then_pose24(tr):
+    """빈손으로 쟁반 위(대기 자리)에 있으면 똑바로 올린 뒤 온 길로 0 자세."""
+    q = tr.place_qs(np.array([-65.0, -15.0]), -6.0, 138.0)['place'] + tr.BIAS
+    job, fake, _ = _rest_job(tr, q)
+    route = job.rest_route(q)
+    assert [n for n, _ in route] == ['rest_lift30', 'rest_p24', 'rest_up', 'rest']
+    a, b = tr.FK(q - tr.BIAS), tr.FK(route[0][1] - tr.BIAS)
+    assert np.allclose(a[:2, 3], b[:2, 3], atol=0.5) and np.isclose(b[2, 3], tr.TR['z_rel'] + 40, atol=0.5)
+    job.rest()
+    assert np.allclose(fake.get_angles(), M.POSE_REST, atol=0.05)
+
+
+def test_retry_after_no_plate_goes_back_to_obs2(tr, monkeypatch):
+    """접시 바로 위에서 못 찾으면 똑바로 올라가 거치대 자세 2 부터 다시. 두 번째도 못 찾으면 이유 그대로."""
+    job, _ = _first_job(tr, monkeypatch, 'front', None)
+    poses = []
+    monkeypatch.setattr(job, 'raw', lambda name, *q, **k: poses.append(name))
+    monkeypatch.setattr(job, 'look_above', lambda tag, h: None)
+    monkeypatch.setattr(job, 'read', lambda: tr.G0 + tr.BIAS)
+    job.grip_value = lambda: 100
+    with pytest.raises(tr.Stop, match='NO_PLATE_AT_GRASP'):
+        job.again(job.grasp_first, job.back_from_holder)
+    assert poses.count('04_obs') == 2
+    a, b = [i for i, n in enumerate(poses) if n == '04_obs']
+    assert any(n.startswith('back_lift') for n in poses[a:b])
+
+
+# 든 채: 홈 자리 dxy 를 정하면 그 자세에서 보일 위쪽 선을 그린 사진
+class _HeldArm:
+    """가짜 팔 + 쟁반. 접시를 든 사진(아래는 가려지고 홈의 위쪽 선만 보임)을 자세에 맞춰 그림."""
+
+    FIX = np.array([-0.2, -3.2])
+
+    def __init__(self, tr, monkeypatch, tray=(-37.2, -22.2), q=None, stage='wait'):
+        self.tr, self.cv2 = tr, pytest.importorskip('cv2')
+        self.tray = None if tray is None else np.array(tray, float)
+        self.r, self.fake = _runner(M.POSE_24 if q is None else q)
+        self.fake.set_gripper_value(30, 50)
+        (tr.STATE / 'tray_fix.json').write_text('{"right": [-0.2, -3.2]}')
+        self.job = tr.Transfer(self.r, lambda: False, lambda n, p: None, arm_vision)
+        self.logs, self.names, self.opened = [], [], []
+        self.job.log = lambda **k: self.logs.append(k)
+        monkeypatch.setattr(self.job, 'pause', lambda s: None)
+        monkeypatch.setattr(self.job, 'snap', self.photo)
+        moves = self.job.moves
+        self.job.moves = lambda name, *a, **k: (self.names.append(name), moves(name, *a, **k))[1]
+        self.r.held.set('plate', stage, side='right', blind=False, e_grip=list(tr.GR['key_dxy']), ang_obs=2.0, camw=None,
+                        dxy=[-37.2, -22.2], ang=tr.TR['ang_p'] - 5.28, z_rel=118.0, path=[M.POSE_11, M.POSE_24])
+
+    def photo(self, tag):
+        tr, img = self.tr, np.full((480, 640, 3), 225, np.uint8)
+        if self.tray is not None:
+            ed, q = tr.TR['edge'], self.job.read() - tr.BIAS
+            u = np.array([np.cos(np.radians(ed['ang'])), np.sin(np.radians(ed['ang']))]) * ed['len'] / 2
+            mid = self.tray + ed['off']['right'] - self.FIX
+            a, b = (tr.far_px(q, mid + s * u) for s in (-1, 1))
+            for p0, p1 in ((a, b), (a, a + [0, 200]), (b, b + [0, 200])):
+                self.cv2.line(img, *[tuple(int(round(v)) for v in p) for p in (p0, p1)], (200, 80, 20), 12)
+        img[60:] = 230
+        return img
+
+
+def test_held_plate_sees_groove_again_without_opening(tr, monkeypatch):
+    """든 채 새 실어라: 그리퍼는 그대로, 쟁반이 [4, -6] mm 옮겨졌으면 놓을 자리도 그만큼 옮김."""
+    arm = _HeldArm(tr, monkeypatch, tray=(-33.2, -28.2))
+    arm.job.find_groove_held('right')
+    assert np.allclose(arm.job.pl['dxy'], [-33.2, -28.2], atol=1.0)
+    assert np.isclose(arm.job.pl['dyaw'], -5.28, atol=1.0)
+    assert arm.fake.get_gripper_value() == 30 and arm.r.held.get()['holding'] == 'plate'
+
+
+@pytest.mark.parametrize('tray, same', [((-37.2, -22.2), True), ((-31.2, -22.2), False), (None, False)])
+def test_same_tray(tr, monkeypatch, tray, same):
+    arm = _HeldArm(tr, monkeypatch, tray=tray)
+    d = arm.r.held.get()['data']
+    arm.job.side, arm.job.e_grip, arm.job.ang_obs = 'right', np.array(d['e_grip']), d['ang_obs']
+    arm.job.set_plan(d['dxy'], d['ang'], d['z_rel'])
+    assert arm.job.same_tray() is same
+
+
+def test_held_plate_waits_2cm_above_when_no_tray(tr, monkeypatch):
+    """홈이 안 보이면 거절하고, 놓을 자리 2 cm 위에서 수평으로 그리퍼를 닫은 채 대기. 0 자세로 가지 않음."""
+    arm = _HeldArm(tr, monkeypatch, tray=None)
+    monkeypatch.setattr(tr, 'Transfer', lambda *a, **k: arm.job)
+    monkeypatch.setattr(tr, '_start', lambda *a: '')
+    out = joint_motion.tracks_for(joint_motion.TRANSFER_ARM)['transfer_plate2'](arm.r, lambda: False, lambda n, p: None)
+    assert out.startswith('HOLDING_PLATE') and '홈이 안 보임' in out
+    t = tr.FK(np.array(arm.fake.get_angles()) - tr.BIAS)
+    assert np.isclose(t[2, 3], 118.0 + 20.0, atol=1.0)
+    level = np.degrees(np.arccos(np.clip(t[:3, 2] @ tr.place_T()[:3, 2], -1, 1)))
+    assert level < 1.0 and arm.fake.get_gripper_value() == tr.GR['grip_cmd']
+    assert arm.r.held.get()['stage'] == 'wait' and not any('rest' in n for n in arm.names)
+
+
+@pytest.mark.parametrize('tray, tries', [((-37.2, -22.2), 2), (None, 1)])
+def test_deliver_tries_once_more_only_if_tray_same(tr, monkeypatch, tray, tries):
+    """놓다가 덜 가면: 쟁반이 그대로면 한 번 더, 안 보이면 바로 2 cm 위 대기."""
+    arm = _HeldArm(tr, monkeypatch, tray=tray, stage='carry')
+    d = arm.r.held.get()['data']
+    arm.job.side, arm.job.e_grip, arm.job.ang_obs = 'right', np.array(d['e_grip']), d['ang_obs']
+    arm.job.set_plan(d['dxy'], d['ang'], d['z_rel'])
+    n = []
+
+    def place():
+        n.append(1)
+        raise tr.Stop('MOVE_NOT_REACHED 11_place 5.0')
+    monkeypatch.setattr(arm.job, 'place_by_camera', place)
+    with pytest.raises(tr.Stop, match='HOLDING_PLATE .*11_place'):
+        arm.job.deliver()
+    assert len(n) == tries and arm.names[-1] == 'hold_wait'
+
+
+def test_deliver_from_holder_follows_known_path(tr, monkeypatch):
+    """거치대와 쟁반 사이에서 멈춘 접시: 온 길 위면 이어 가고, 길 밖이면 움직이지 않음."""
+    mid = (np.array(M.POSE_11) + np.array(M.POSE_24)) / 2
+    arm = _HeldArm(tr, monkeypatch, q=mid)
+    arm.job.to_tray()
+    assert np.allclose(arm.fake.get_angles(), M.POSE_24, atol=0.05)
+    off = mid + [0, 30.0, 0, 0, 0, 0]
+    arm = _HeldArm(tr, monkeypatch, q=off)
+    with pytest.raises(tr.Stop, match='HOLDING_PLATE 온 길 밖'):
+        arm.job.to_tray()
+    assert np.allclose(arm.fake.get_angles(), off)
+
+
+def test_edge_seen_in_real_held_photo(tr):
+    """15:02 실물 held_pre 사진: 든 접시 위로 보이는 선으로 잰 홈이 쟁반 위에서 잰 자리(-38.4, -21.8)와 1.5 mm 안."""
+    img = pytest.importorskip('cv2').imread(os.path.join(DATA, 'aa1f_held_pre.jpg'))
+    job = _bare(tr)
+    job.snap, job.read = lambda tag: img, lambda: np.array([103.71, -39.99, -56.68, 9.75, 1.93, -30.49])
+    job.pl, job.side = dict(dxy=np.array([-38.44, -21.84])), 'right'
+    fix = np.array([-1.5, -2.5])          # 그 실행의 '쟁반 위에서 잰 자리 - 계산한 자리'
+    xy, ang = job.edge_xy('x', fix)
+    assert np.linalg.norm(xy - [-38.44, -21.84]) < 1.5 and abs(ang - (-2.32)) < 1.0
+
+
+def test_grasp_records_plate_before_closing(tr, monkeypatch):
+    """닫기 직전에 기록하고, 빈손이면 지움."""
+    ref, seen = tr.REF['plaus']['angle_ref'], []
+    for value, left in ((30, 'plate'), (23, None)):
+        job = _grasp_job(tr, monkeypatch, [(tr.GR['key_dxy'], 0.0)], ref)
+        monkeypatch.setattr(job, 'pause', lambda s: None)
+        monkeypatch.setattr(job, 'grip', lambda v: (seen.append(job.held.get()['holding']), value)[1])
+        try:
+            job.grasp_by_camera()
+        except tr.Stop as s:
+            assert str(s).startswith('GRIP_WEAK')
+        assert seen[0] == 'plate' and job.held.get()['holding'] == left
+        seen.clear()
+    json.dumps(job.held.get())
+
+
+def test_recover_plan(tr):
+    empty = dict(holding=None, stage='', task_id='', data={})
+    assert M.recover_plan(dict(empty, angles=M.POSE_TRAY_OBS))['parts'] == ['base']
+    assert M.recover_plan(dict(empty, angles=M.POSE_REST))['parts'] == []
+    assert M.recover_plan(dict(empty, holding='plate', angles=M.POSE_24))['need_person']
+    r, fake = _runner(M.POSE_TRAY_OBS)
+    module = joint_motion.recover_module(joint_motion.TRANSFER_ARM)
+    args = (r, joint_motion.TRANSFER_ARM, module, None, lambda: False, lambda n, p: None, 20)
+    r.held.set('plate', 'wait')
+    assert joint_motion.recover(*args).startswith('NEED_PERSON')
+    assert np.allclose(fake.get_angles(), M.POSE_TRAY_OBS)
+    r.held.clear()
+    assert joint_motion.recover(*args) == 'OK' and np.allclose(fake.get_angles(), M.POSE_REST, atol=0.05)
+
+
+def test_held_plate_is_placed_by_next_load(tr, monkeypatch):
+    """2 cm 위에서 기다리던 접시: 새 LOAD 가 홈을 다시 보고 놓은 뒤에야 그리퍼를 열고 0 자세로 감."""
+    arm = _HeldArm(tr, monkeypatch, tray=(-34.2, -24.2))
+    d = arm.r.held.get()['data']
+    arm.job.set_plan(d['dxy'], d['ang'], d['z_rel'])
+    q = tr.place_qs(np.array([-18.0, -11.0]), -5.0, 138.0)['place'] + tr.BIAS
+    arm.fake.stream_angles([float(v) for v in q], 50)
+    arm.job.settle(q)
+    monkeypatch.setattr(tr, 'Transfer', lambda *a, **k: arm.job)
+    monkeypatch.setattr(tr, '_start', lambda *a: '')
+    grips = []
+    send = arm.fake.set_gripper_value
+    arm.fake.set_gripper_value = lambda v, sp: (grips.append((v, arm.names[-1])), send(v, sp))[1]
+    out = joint_motion.tracks_for(joint_motion.TRANSFER_ARM)['transfer_plate2'](arm.r, lambda: False, lambda n, p: None)
+    assert out == 'PLACE_CHECK_SKIPPED'          # 이 시험의 기록에는 처음 관측 사진 값이 없음
+    assert grips[0] == (100, '11_place')
+    assert arm.r.held.get()['holding'] is None
+    assert np.allclose(arm.fake.get_angles(), M.POSE_REST, atol=0.05)
+
+
+def test_cancel_with_plate_stays_and_keeps_record(tr, monkeypatch):
+    """접시를 든 채 취소: 그 자리, 기록은 남음."""
+    arm = _HeldArm(tr, monkeypatch)
+    monkeypatch.setattr(tr, 'Transfer', lambda *a, **k: arm.job)
+    monkeypatch.setattr(tr, '_start', lambda *a: '')
+    arm.job.canceled = lambda: 'edge0' in arm.names
+    out = joint_motion.tracks_for(joint_motion.TRANSFER_ARM)['transfer_plate2'](arm.r, lambda: False, lambda n, p: None)
+    assert out == 'CANCELED' and arm.names[-1] == 'edge0'
+    assert arm.r.held.get()['holding'] == 'plate' and arm.fake.get_gripper_value() == 30
+
+
+@pytest.mark.parametrize('gone', ['처음부터', '한 번 보인 뒤'])
+def test_first_place_does_not_open_when_tray_gone(tr, monkeypatch, gone):
+    """[추가 2026-12-23] 가상 시험 tray_gone: 접시를 든 뒤 쟁반이 사라지면 첫 놓기도 내리지 않고 2 cm 위에서 든 채 대기."""
+    arm = _HeldArm(tr, monkeypatch, tray=None if gone == '처음부터' else (-37.2, -22.2), stage='carry')
+    d = arm.r.held.get()['data']
+    arm.job.side, arm.job.e_grip, arm.job.ang_obs = 'right', np.array(d['e_grip']), d['ang_obs']
+    arm.job.set_plan(d['dxy'], d['ang'], d['z_rel'])
+    if gone != '처음부터':       # 첫 사진에는 있었으나 덜 가서 다시 하는 사이 사라짐
+        moves = arm.job.moves
+
+        def fail(name, *a, **k):
+            if name == '11_place':
+                arm.tray = None
+                raise tr.Stop('MOVE_NOT_REACHED 11_place 5.0')
+            return moves(name, *a, **k)
+        arm.job.moves = fail
+    grips = []
+    send = arm.fake.set_gripper_value
+    arm.fake.set_gripper_value = lambda v, sp: (grips.append(v), send(v, sp))[1]
+    with pytest.raises(tr.Stop, match='HOLDING_PLATE'):
+        arm.job.deliver()
+    assert 100 not in grips and '11_place' not in arm.names and arm.names[-1] == 'hold_wait'
+    assert arm.r.held.get()['holding'] == 'plate'
+
+
+@pytest.mark.parametrize('moved, opened', [(0.0, True), (6.0, False)])
+def test_first_place_opens_only_when_tray_same(tr, monkeypatch, moved, opened):
+    """쟁반이 그대로면 사진 한 장(held_pre)만 더 보고 놓음. 6 mm 옮겨졌으면 열지 않음."""
+    arm = _HeldArm(tr, monkeypatch, tray=(-37.2 + moved, -22.2), stage='carry')
+    d = arm.r.held.get()['data']
+    arm.job.side, arm.job.e_grip, arm.job.ang_obs = 'right', np.array(d['e_grip']), d['ang_obs']
+    arm.job.set_plan(d['dxy'], d['ang'], d['z_rel'])
+    if opened:
+        arm.job.deliver()
+        assert arm.r.held.get()['holding'] is None and 'edge0' not in arm.names
+        assert arm.names.index('10_over') < arm.names.index('11_place')
+    else:
+        with pytest.raises(tr.Stop, match='HOLDING_PLATE .*PLACE_TRAY_CHANGED'):
+            arm.job.deliver()
+        assert arm.fake.get_gripper_value() < tr.GR['open_min']

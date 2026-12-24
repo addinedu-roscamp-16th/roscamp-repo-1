@@ -88,6 +88,7 @@ def _ctrl(arm, pose='REST', link=True):
     c.arm_link = link
     # [수정 2026-12-11] 작업 지시 47 D(T-110): 팔 구동부가 방금 IDLE 을 보고함
     # (보고가 없으면 팔 작업은 기다리지 않고 ARM_OFFLINE)
+    c.serving_arm = 'real'  # [수정 2026-12-24] virtual 추가로 필요
     c.arm_link_msg = types.SimpleNamespace(state='IDLE', job='', task_id='',
                                            error='')
     c.arm_link_t = time.monotonic()
