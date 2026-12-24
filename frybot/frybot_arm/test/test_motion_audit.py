@@ -109,7 +109,8 @@ def test_aa1f_is_not_a_cooking_arm():
     assert all('transfer_plate' not in jm.jobs_for(a) for a in ARM_IDS)
     # [수정 2026-12-18] aa1f 의 작업은 카메라 동작(TRACKS)만: transfer_plate, tray_obs
     assert jm.jobs_for('jetcobot_aa1f') == {}
-    assert set(jm.tracks_for('jetcobot_aa1f')) == {'transfer_plate', 'transfer_plate2', 'tray_obs', 'rest'}
+    assert set(jm.tracks_for('jetcobot_aa1f')) == {'transfer_plate', 'transfer_plate2', 'tray_obs', 'rest',
+                                                       'fold', 'stand', 'collect_dishes', 'return_dishes'}
     assert all('transfer_plate' not in jm.tracks_for(a) for a in ARM_IDS)
     with pytest.raises(ValueError, match='expected robot'):
         tool_motion.load_motion(CFG/'motions/transfer_plate_1215.json',
