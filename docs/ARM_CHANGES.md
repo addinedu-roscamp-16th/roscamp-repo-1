@@ -21,7 +21,7 @@
 ## 2. 주문이 흐르는 순서
 
 - 조리　관제 → `/frybot_arm/arm_job`의 `cook_cell` → 마스터 컨트롤러 → `cook_arm_a`와 `cook_arm_b`의 이름 동작 → 결과를 역순으로 전달합니다.
-- 적재　관제 → AMR 제어기 → `/<robot>/serving_arm/arm_job` → aa1f입니다. 현재 설정은 `pinky1`입니다. aa1f는 조리 완료 뒤 별도 요청으로 동작합니다.
+- 적재　관제 → AMR 제어기 → `/<robot>/serving_arm/arm_job` → aa1f입니다. 현재 설정은 `pinky2`입니다. aa1f는 조리 완료 뒤 별도 요청으로 동작합니다.
 
 ### 볶음밥과 튀김을 함께 주문할 때
 
@@ -138,14 +138,16 @@
 | 항목 | main → 후보판 | 근거 |
 |---|---|---|
 | 거치대와 쟁반 | 기존에는 한 요청에서 접시 두 개까지 옮길 수 있었고 두 번째 칸 작업은 설정 예시였습니다. 이제 `tray_slot` 생략·정수 1은 왼쪽, 정수 2는 오른쪽입니다. 두 장이면 안쪽부터 한 장만 집습니다. 비어 있는 반대 홈으로 임의 변경하지 않습니다. | `config/cook_arm_poses.yaml:71–81`, `cook_arm_driver.py:359–385`, `aa1f_motions.py:64–117`, `aa1f_transfer.py:1205–1229,1537–1565` |
-| LOAD 순서 | `MOTION_TRAY_OBS → (MOTION_TRANSFER_PLATE 또는 MOTION_TRANSFER_PLATE2) → MOTION_REST`입니다. 쟁반 홈 정지 2초, 최대 대기 90초입니다. 지정 홈이 차면 `TRAY_NOT_READY`, 어느 쪽인지 불분명하면 `TRAY_SLOT_UNCLEAR`, 잘못된 칸 요청은 `NO_POSE`입니다. `UNLOAD: []`는 계속 무동작 성공이며 실제로 내렸다는 증거가 아닙니다. | `aa1f_transfer.py:1031–1042,1434–1446`, `arm_data/jetcobot_aa1f/calib.json:266–289` |
+| LOAD 순서 | `MOTION_TRAY_OBS → (MOTION_TRANSFER_PLATE 또는 MOTION_TRANSFER_PLATE2) → MOTION_FOLD`입니다. 접은 자세로 끝나야 AMR이 바로 출발할 수 있습니다. 쟁반 홈 정지 2초, 최대 대기 90초입니다. 지정 홈이 차면 `TRAY_NOT_READY`, 어느 쪽인지 불분명하면 `TRAY_SLOT_UNCLEAR`, 잘못된 칸 요청은 `NO_POSE`입니다. `UNLOAD: []`는 계속 무동작 성공이며 실제로 내렸다는 증거가 아닙니다. | `aa1f_transfer.py:1031–1042,1434–1446`, `arm_data/jetcobot_aa1f/calib.json:266–289` |
 | 빈손 실패 | `retry.move/pick/place=1`, `back_deg=4`입니다. 대상 오류만 물러나서 한 번 더 시도합니다. 근접 사진에서 접시가 없으면 거치대로 돌아가 다시 봅니다. 계속 실패하면 가능한 경우 쉬는 자세로 보낸 뒤 실패를 알립니다. 취소·통신 단절 등 정지 사유는 그대로 멈춥니다. | `aa1f_transfer.py:136–148,515–558,741–767,1397–1423,1633`, `calib.json:138–143` |
 | 이미 접시를 든 경우 | 같은 쟁반인지 확인한 뒤 놓기를 재시도합니다. 불확실하면 계산한 자리 20 mm 위에서 수평으로 든 채 대기하는 경로를 시도합니다. 경로를 알 수 없거나 정지 사유가 생기면 그 자리에서 중단할 수 있습니다. 새 LOAD는 그리퍼를 먼저 열지 않고 홈과 경로를 다시 확인합니다. `HOLDING_PLATE`는 적재 성공이 아닙니다. | `aa1f_transfer.py:724–739,1780–1870,2209–2228`, `aa1f_motions.py:124–144` |
 | 안착 판정 | 멀리서 찍은 사진의 홈별 편차를 `seat_bias`로 보정합니다. 해당 경로의 허용치는 4 mm ÷ 2 + 1 mm = **3 mm**입니다. 기존 다른 경로의 `place_ok_mm=8`과 구분합니다. 기준 사진 없이 이어서 놓은 경우 `PLACE_CHECK_SKIPPED`도 실패입니다. `PLACE_CHECK_NOT_SEATED`·`PLACE_CHECK_NO_PLATE` 등은 실패로 전달합니다. `reg_cc_min`은 0.85에서 0.80으로 바뀝니다. | `aa1f_transfer.py:2033–2088,2131–2146,2200–2201`, `calib.json:162,289–307` |
 
 빈손으로 이송을 시작할 때는 관측 자세에서 최대 관절 오차가 8° 이하여야 합니다. 벗어나면 `ENTRY_MISMATCH`입니다. 이미 든 경우에는 관측 자세로 강제로 보내지 않습니다. 쉬는 자세로 돌아갈 때는 이동 재시도를 끄고, 돌아갈 경로를 모르면 `REST_START_UNKNOWN`으로 끝냅니다(`arms/aa1f/aa1f_motions.py:49–54`, `arms/aa1f/aa1f_transfer.py:1331–1370,1406–1423,2183–2201`).
 
-쉬는 자세는 `POSE_REST=[105.1, 0, 0, 0, 0.4, -121.9]°`입니다. 카메라 두 자세를 다시 보정해 임시 편차 보정을 없애는 작업은 **미완료**입니다. 이번에 넣은 값만으로 재보정이 끝났다고 적지 않습니다.
+AMR의 주행 전 접기 `REST`는 `MOTION_FOLD`로 팀의 접은 자세 `[0, 122, -148, 143, 0, 60]°`에, 충전소 도착 뒤 펴기 `HOME`은 `MOTION_STAND`로 0도에 갑니다. 접시를 들고 있으면 접지 않습니다(`FOLD_HOLDING_PLATE`). 접은 자세의 실물 간섭은 이 구동부로는 **확인 못 함**입니다.
+
+빈손으로 멈췄을 때 돌아가는 쉬는 자세는 `POSE_REST=[105.1, 0, 0, 0, 0.4, -121.9]°`입니다. 카메라 두 자세를 다시 보정해 임시 편차 보정을 없애는 작업은 **미완료**입니다. 이번에 넣은 값만으로 재보정이 끝났다고 적지 않습니다.
 
 ## 6. Confluence에 반영할 문안
 

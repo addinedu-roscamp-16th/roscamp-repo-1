@@ -65,22 +65,24 @@ arms:
     #   robot: 짝 AMR 이름. 액션·상태·관절 토픽 접두어 /<robot>/serving_arm
     #   jobs : 서빙 작업 이름 → 차례로 실행할 이름 동작. 빈 목록은 움직이지 않고 성공.
     #          목록에 없는 작업(COLLECT_DISHES·RETURN_DISHES 등)은 거절(REJECTED). 관제 팀 답 대기
-    #   LOAD  : 픽업 도착 → 대기 자세 → 거치대 접시를 쟁반 홈에 → 0 자세(AMR 출발 전 팔을 비킴)
+    #   LOAD  : 픽업 도착 → 대기 자세 → 거치대 접시를 쟁반 홈에 → 접은 자세(AMR 출발 전)
     #   UNLOAD: aa1f 는 테이블에 가지 않음 → 움직이지 않고 성공
-    #   REST·HOME: AMR 이 주행 전 접기·충전소 펴기로 보냄 → 0 자세(이미 0 이면 움직이지 않음)
+    #   REST: AMR 이 주행 전 접기로 보냄 → 접은 자세. HOME: 충전소 펴기 → 0도(이미 그 자세면 안 움직임)
     serving:
       # [수정 2026-12-23] pinky1 사용 불가, 짝 AMR 을 pinky2 로(사용자 지시,
       # 이전 pinky1)
       robot: pinky2
       jobs:
-        LOAD: [MOTION_TRAY_OBS, MOTION_TRANSFER_PLATE, MOTION_REST]
+        LOAD: [MOTION_TRAY_OBS, MOTION_TRANSFER_PLATE, MOTION_FOLD]
         # [수정 2026-12-23] 작업 지시 99·결정 12: LOAD 한 번에 접시 한 개.
         # tray_slot 없음·1 = 왼쪽 홈(TRANSFER_PLATE), 2 = 오른쪽 홈(TRANSFER_PLATE2).
         # 그 홈이 이미 차 있으면 놓지 않음
-        LOAD/slot2: [MOTION_TRAY_OBS, MOTION_TRANSFER_PLATE2, MOTION_REST]
+        LOAD/slot2: [MOTION_TRAY_OBS, MOTION_TRANSFER_PLATE2, MOTION_FOLD]
         UNLOAD: []
-        REST: [MOTION_REST]
-        HOME: [MOTION_REST]
+        # [수정 2026-12-24] 사용자: 주행 전 접기는 팀의 접은 자세로(12-21 부터 0 자세로 가던 것).
+        # LOAD 가 성공하면 AMR 은 접힌 것으로 보고 REST 를 다시 보내지 않으므로 LOAD 도 접고 끝냄
+        REST: [MOTION_FOLD]
+        HOME: [MOTION_STAND]     # [수정 2026-12-24] 팀의 home(0도)으로
   cook_arm_b:
     role: 웍 팔                  # jetcobot2(팀 이름 로봇2), 손목 꽂이 공구
     resend_no_start: true        # [수정 2026-12-23] 팔별 구동 성질

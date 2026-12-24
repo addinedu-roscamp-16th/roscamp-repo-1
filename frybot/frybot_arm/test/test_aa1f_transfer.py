@@ -33,7 +33,7 @@ def _runner(start):
 
 
 def test_tracks_registered():
-    assert set(joint_motion.tracks_for(joint_motion.TRANSFER_ARM)) == {'transfer_plate', 'transfer_plate2', 'tray_obs', 'rest'}
+    assert set(joint_motion.tracks_for(joint_motion.TRANSFER_ARM)) == {'transfer_plate', 'transfer_plate2', 'tray_obs', 'rest', 'fold', 'stand'}
     assert joint_motion.jobs_for(joint_motion.TRANSFER_ARM) == {}     # 고정값 원본은 실행 작업 아님
 
 

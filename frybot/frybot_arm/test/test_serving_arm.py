@@ -21,8 +21,9 @@ from frybot_arm.cook_arm_driver import load_arm_config  # noqa: E402
 
 POSES = os.path.join(os.path.dirname(__file__), '..', 'config',
                      'cook_arm_poses.yaml')
-LOAD = ['MOTION_TRAY_OBS', 'MOTION_TRANSFER_PLATE', 'MOTION_REST']
-LOAD2 = ['MOTION_TRAY_OBS', 'MOTION_TRANSFER_PLATE2', 'MOTION_REST']   # 오른쪽 홈
+# [수정 2026-12-24] 주행용 접은 자세로 끝냄(이전 MOTION_REST)
+LOAD = ['MOTION_TRAY_OBS', 'MOTION_TRANSFER_PLATE', 'MOTION_FOLD']
+LOAD2 = ['MOTION_TRAY_OBS', 'MOTION_TRANSFER_PLATE2', 'MOTION_FOLD']   # 오른쪽 홈
 
 
 class _GH:
@@ -86,12 +87,12 @@ def _serve(n, job, arm_id='pinky2'):
 
 
 def test_config_serving_section():
-    """자세 파일 aa1f 구역: 짝 AMR pinky2, LOAD = 대기 자세 → 이송 → 0 자세."""
+    """자세 파일 aa1f 구역: 짝 AMR pinky2, LOAD = 대기 자세 → 이송 → 접은 자세."""
     cfg = load_arm_config(POSES, 'jetcobot_aa1f')['serving']
     # [수정 2026-12-23] 짝 AMR 이 pinky2 로 바뀜(pinky1 사용 불가)에 맞춤
     assert cfg['robot'] == 'pinky2'
-    assert cfg['jobs'] == {'LOAD': LOAD, 'LOAD/slot2': LOAD2, 'UNLOAD': [], 'REST': ['MOTION_REST'],
-                           'HOME': ['MOTION_REST']}
+    assert cfg['jobs'] == {'LOAD': LOAD, 'LOAD/slot2': LOAD2, 'UNLOAD': [], 'REST': ['MOTION_FOLD'],
+                           'HOME': ['MOTION_STAND']}
     assert load_arm_config(POSES, 'cook_arm_a')['serving'] is None
 
 
@@ -132,7 +133,7 @@ def test_serving_topic_names(node):
 
 
 def test_load_runs_transfer_in_order(node):
-    """LOAD: 대기 자세 → 접시 이송 → 0 자세를 차례로 하고 성공, 잠금을 놓는다."""
+    """LOAD: 대기 자세 → 접시 이송 → 접은 자세를 차례로 하고 성공, 잠금을 놓는다."""
     res, gh = _serve(node, 'LOAD')
     assert res.success and res.reason == 'OK' and gh.ended == 'succeed'
     assert node.calls == LOAD
@@ -141,7 +142,7 @@ def test_load_runs_transfer_in_order(node):
 
 
 def test_load_stops_at_failed_step(node):
-    """이송이 실패하면 0 자세로 가지 않고 그 동작과 사유로 실패한다."""
+    """이송이 실패하면 접지 않고 그 동작과 사유로 실패한다."""
     node.results['MOTION_TRANSFER_PLATE'] = 'GROOVE_WAIT_TIMEOUT'
     res, gh = _serve(node, 'LOAD')
     assert not res.success and gh.ended == 'abort'
@@ -157,11 +158,11 @@ def test_unload_does_not_move(node):
     assert node.calls == [] and not node.busy.locked()
 
 
-@pytest.mark.parametrize('job', ['REST', 'HOME'])
-def test_rest_home_go_to_zero_pose(node, job):
-    """AMR 의 접기(REST)·펴기(HOME)는 0 자세 동작 하나."""
+@pytest.mark.parametrize('job, motion', [('REST', 'MOTION_FOLD'), ('HOME', 'MOTION_STAND')])
+def test_rest_folds_home_stands(node, job, motion):
+    """[수정 2026-12-24] AMR 의 접기(REST)는 접은 자세, 펴기(HOME)는 0도."""
     res, _ = _serve(node, job)
-    assert res.success and node.calls == ['MOTION_REST']
+    assert res.success and node.calls == [motion]
 
 
 @pytest.mark.parametrize('job, arm_id', [
@@ -255,9 +256,9 @@ def test_success_then_failure_logs_both(node):
     """
     res, _ = _serve(node, 'REST')
     assert res.success
-    node.results['MOTION_REST'] = 'ARM_TIMEOUT'
+    node.results['MOTION_FOLD'] = 'ARM_TIMEOUT'
     res, gh = _serve(node, 'REST')
-    assert res.reason == 'MOTION_REST: ARM_TIMEOUT' and gh.ended == 'abort'
+    assert res.reason == 'MOTION_FOLD: ARM_TIMEOUT' and gh.ended == 'abort'
 
 
 # [수정 2026-12-23] 작업 지시 99: 서빙 묶기의 쟁반 칸(tray_slot)

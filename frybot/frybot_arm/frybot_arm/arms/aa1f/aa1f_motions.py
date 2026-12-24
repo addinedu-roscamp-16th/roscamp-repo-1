@@ -10,6 +10,8 @@ Task Manager → Master Controller → /jetcobot_aa1f/arm_job 으로 받음.
 [수정 2026-12-23] transfer_plate2(MOTION_TRANSFER_PLATE2): 같은 동작, 오른쪽 홈(LOAD tray_slot 2).
 tray_obs(MOTION_TRAY_OBS): 초기 자세로 가서 그리퍼 열기. 접시를 들고 있으면 움직이지도 열지도 않음.
 rest(MOTION_REST): [수정 2026-12-21] 0 자세에서 대기(주문 시작과 끝).
+fold(MOTION_FOLD): [추가 2026-12-24] AMR 주행용 접은 자세(팀 serving_arm.yaml 의 rest).
+stand(MOTION_STAND): [추가 2026-12-24] AMR 충전소 도착 뒤 펴기, 0도(팀 serving_arm.yaml 의 home).
 """
 
 # 접시옮기기1215 · 원본 자세 번호 · J1~J6 (도). [수정 2026-12-18] 거치대와 쟁반 사이 경유
@@ -52,6 +54,10 @@ ENTRY_TOL = 8.0     # MOTION_TRANSFER_PLATE 시작 자세가 POSE_TRAY_OBS 에�
 # [수정 2026-12-23] 사용자: 쟁반 관측 자세에서 허리만 펴고 곧바로 선 자세를 새 0 자세로(J1·J5·J6 은 POSE_TRAY_OBS 그대로).
 # 예전 [0, 0, 0, 0, 0, 0] 은 엔드이펙터를 돌려 끼워 손목이 돌아간 모습이고, 거기까지 몸통·손목을 돌리는 데 약 7초 더 걸림
 POSE_REST = [105.1, 0.0, 0.0, 0.0, 0.4, -121.9]   # 대기(쉬는) 자세 = 0 자세
+# [추가 2026-12-24] 사용자: AMR 이 달릴 때는 팀의 접은 자세. 12-21 에 서빙 명령을 이 구동부로 옮기며 빠졌던 것을 되살림.
+# 값과 길(똑바로 선 0도 ↔ 접은 자세)은 팀이 11-20 실물로 정한 frybot_mobile/config/serving_arm.yaml 의 home·rest 그대로
+POSE_STAND = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+POSE_FOLD = [0.0, 122.0, -148.0, 143.0, 0.0, 60.0]
 REST_TOL = 5.0      # 지금 자세가 POSE_REST 에서 이만큼(도) 안이면 움직이지 않음(12-21 도착 차이 최대 1.93)
 
 
@@ -100,6 +106,18 @@ def rest(runner, canceled, feedback, speed=None):
     return aa1f_transfer.play_rest(runner, canceled, feedback, speed)
 
 
+def fold(runner, canceled, feedback, speed=None):
+    """[추가 2026-12-24] 주행용 접은 자세(POSE_FOLD): 팔을 세운 뒤 그리퍼를 닫고 접음(접시를 들고 있으면 거절)."""
+    from frybot_arm.arms.aa1f import aa1f_transfer
+    return aa1f_transfer.play_fold(runner, canceled, feedback, speed)
+
+
+def stand(runner, canceled, feedback, speed=None):
+    """[추가 2026-12-24] 충전소 대기 자세(POSE_STAND, 0도): 접혀 있으면 펴고, 아니면 세운 뒤 돌림. 그리퍼는 그대로."""
+    from frybot_arm.arms.aa1f import aa1f_transfer
+    return aa1f_transfer.play_fold(runner, canceled, feedback, speed, fold=False)
+
+
 def _camera_track(side):
     """구동부 연결: 접시 옮기기를 카메라 단계로 실행하는 함수(놓을 홈 side 를 정해 둠)."""
     def track(runner, canceled, feedback, speed=None):
@@ -112,13 +130,13 @@ def _camera_track(side):
 # (runner, canceled, feedback, speed) 로 부름
 # [수정 2026-12-23] transfer_plate2: 관제 tray_slot 2(LOAD/slot2) = 오른쪽 홈
 TRACKS = {'transfer_plate': _camera_track('left'), 'transfer_plate2': _camera_track('right'),
-          'tray_obs': tray_obs, 'rest': rest}
+          'tray_obs': tray_obs, 'rest': rest, 'fold': fold, 'stand': stand}
 
 
 # [추가 2026-12-23] 대기 자세 복귀(joint_motion.recover)
 def rest_poses():
     """쉬는 자세 목록."""
-    return [POSE_REST]
+    return [POSE_REST, POSE_FOLD, POSE_STAND]   # [수정 2026-12-24] 접은 자세·0도도 쉬는 자세
 
 
 def recover_plan(state):
@@ -133,7 +151,7 @@ def recover_plan(state):
     if state['holding']:
         return {'need_person': '접시를 들고 있음: 접시를 받은 뒤 MOTION_REST 또는 새 LOAD'}
     q = state.get('angles')
-    done = q is not None and max(abs(a - b) for a, b in zip(q, POSE_REST)) <= REST_TOL
+    done = q is not None and any(max(abs(a - b) for a, b in zip(q, p)) <= REST_TOL for p in rest_poses())
     return {'parts': [] if done else ['base'], 'auto': True}
 
 

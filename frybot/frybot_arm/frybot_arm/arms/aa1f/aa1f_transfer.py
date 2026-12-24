@@ -1310,7 +1310,7 @@ class Transfer:
         """
         # [수정 2026-12-19] 사용자: 거치대 쪽에서 초기 자세로 바로 가면 벽을 쳐 카메라가 틀어짐 → 거치대 쪽(J1 이
         # 쟁반 쪽 경유 POSE_24 보다 거치대 쪽 경유 POSE_11 에 가까움)이면 옮길 때 온 길을 거꾸로(POSE_11 → POSE_24)
-        q = self.read()
+        q = self.unfold()       # [추가 2026-12-24] 접은 자세(주행)에서 오면 먼저 똑바로 세움
         j1 = q[0]
         tgt = np.asarray(M.POSE_TRAY_OBS, float)
         if abs(q[1]) < 20 and abs(q[2]) < 20:
@@ -1327,6 +1327,50 @@ class Transfer:
         self.raw(tag, M.POSE_TRAY_OBS, one=True, fast=M.FAST)
         self.grip(M.TRAY_OBS_GRIP)
         self.pause(0.8 * M.PAUSE)
+
+    def folded(self, q) -> bool:
+        """[추가 2026-12-24] q 가 접은 자세이거나 접고 펴는 길(POSE_STAND ↔ POSE_FOLD) 위인지."""
+        return seg_off(q, M.POSE_STAND, M.POSE_FOLD) <= M.ENTRY_TOL
+
+    def unfold(self):
+        """[추가 2026-12-24] 접혀 있으면 접은 길을 거꾸로 가 똑바로 세움. 읽은 관절값을 돌려줌."""
+        q = self.read()
+        if self.folded(q) and float(np.max(np.abs(q))) > M.REST_TOL:
+            self.raw('unfold', M.POSE_STAND, one=True)
+            q = self.read()
+        return q
+
+    def fold(self, fold=True):
+        """[추가 2026-12-24] MOTION_FOLD: 팔을 세우고(rest_route) 그리퍼를 닫은 뒤 접음. 이미 접혀 있으면 움직이지 않음.
+
+        fold=False(MOTION_STAND): 똑바로 세운 0도(POSE_STAND)까지만.
+
+        접시를 들었거나 덜 가면 그 자리에 섬(AMR 은 접기가 실패하면 출발하지 않음).
+        """
+        try:
+            hold = self.holding()
+        except Stop as why:
+            if not str(why).startswith(HOLDING):
+                raise
+            hold = True
+        if hold:
+            raise Stop(f'FOLD_HOLDING_PLATE grip={self.grip_value()}')
+        tries, self.move_tries = self.move_tries, 0
+        try:
+            q = self.read()
+            if not self.folded(q):
+                for name, qc in [*self.rest_route(q)[:-1], ('fold_stand', M.POSE_STAND)]:
+                    self.raw(name, qc, one=True, fast=0.7 * (1.0 if name.startswith('rest_lift') else M.FAST))
+            if not fold:
+                self.unfold()
+                return
+            if self.grip_now() >= GR['carry_held']:
+                self.grip(GR['grip_cmd'])
+            if float(np.max(np.abs(self.read() - np.asarray(M.POSE_FOLD, float)))) > M.REST_TOL:
+                self.raw('fold', M.POSE_FOLD, one=True)
+        finally:
+            self.move_tries = tries
+        self.log(step='fold', q=self.read())
 
     def rest_route(self, q):
         """[수정 2026-12-21] 지금 자세(명령값 q)에서 0 자세(POSE_REST)로 가는 경유점 [(이름, 명령값)].
@@ -1423,6 +1467,7 @@ class Transfer:
     def _rest(self):
         g, q = self.grip_value(), self.read()
         if float(np.max(np.abs(q - np.asarray(M.POSE_REST, float)))) > M.REST_TOL:
+            q = self.unfold()   # [추가 2026-12-24]
             for name, qc in self.rest_route(q):
                 self.raw(name, qc, one=True, fast=0.7 * (1.0 if name.startswith('rest_lift') else M.FAST))
             self.flush()
@@ -2238,6 +2283,24 @@ def play_rest(runner, canceled, feedback, speed=None) -> str:
         feedback('rest', 0.0)
         job.rest()
         feedback('rest', 1.0)
+        return 'OK'
+    except Stop as s:
+        job.log(step='stop', why=str(s))
+        return str(s)
+    finally:
+        job.close()
+
+
+def play_fold(runner, canceled, feedback, speed=None, fold=True) -> str:
+    """[추가 2026-12-24] MOTION_FOLD: 주행용 접은 자세(POSE_FOLD)로. fold=False(MOTION_STAND): 0도로(카메라 안 씀)."""
+    why = _start(runner, canceled, 'fold' if fold else 'stand')
+    if why:
+        return why
+    job = Transfer(runner, canceled, feedback)
+    try:
+        feedback('fold', 0.0)
+        job.fold(fold)
+        feedback('fold', 1.0)
         return 'OK'
     except Stop as s:
         job.log(step='stop', why=str(s))
