@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import threading
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from action_msgs.msg import GoalStatus
@@ -98,10 +98,10 @@ def test_one_missing_sample(clock, where):
 
 
 @pytest.mark.parametrize('kind,want', [
-    # [수정 2026-12-21] 'late'(기한을 넘겼지만 맞는 각도)는 이제 받아들임 → test_late_after_write_is_ok
-    ('lost', 'ARM_OFFLINE'), ('broken', 'STATE_UNCONFIRMED'),
+    # [수정 2026-12-23] 결정 11: 못 읽거나 틀린 형식이면 이동 제한 시간까지 다시 읽은 뒤 ARM_TIMEOUT
+    ('lost', 'ARM_TIMEOUT'), ('broken', 'ARM_TIMEOUT'),
     ('throw', 'ARM_OFFLINE'), ('cancel', 'CANCELED'), ('fault', 'COLLISION_PROTECTION'),
-    ('invalid', 'STATE_UNCONFIRMED'), ('limit', 'JOINT_LIMIT')])
+    ('invalid', 'ARM_TIMEOUT'), ('limit', 'JOINT_LIMIT')])
 def test_loss_after_write_never_repeats(clock, kind, want):
     runner, mc = arm()
     samples = []
@@ -109,10 +109,8 @@ def test_loss_after_write_never_repeats(clock, kind, want):
     def angles():
         if not mc.send_angles.called:
             return START[A]
-        samples.append(clock.t)
-        if kind == 'late':
-            clock.sleep(driver.ANGLE_READ_SEC + .01)
-            return [0.] * 6
+        if not mc.stop.called:   # 정지 뒤의 정지 확인 읽기는 세지 않음
+            samples.append(clock.t)
         if kind == 'throw':
             raise OSError()
         if kind == 'fault':
@@ -127,7 +125,7 @@ def test_loss_after_write_never_repeats(clock, kind, want):
 
     mc.get_angles.side_effect = angles
     assert recover(runner, lambda: kind == 'cancel' and bool(samples)).startswith(want)
-    assert len(samples) == (2 if kind == 'lost' else 1)
+    assert len(samples) > 2 if want == 'ARM_TIMEOUT' else len(samples) == 1
     mc.stop.assert_called_once()
     mc.send_angles.assert_called_once()
     mc.clear_error_information.assert_not_called()
@@ -135,32 +133,29 @@ def test_loss_after_write_never_repeats(clock, kind, want):
     assert row['stops'][0]['sdk'] == -1
     assert row['last_angles_deg'] == START[A]
     if kind == 'lost':
-        assert [x['attempt'] for x in row['angle_failures']] == [1, 2]
+        assert row['read_timeout'] == 'moving'
+        assert samples[-1] - samples[0] > driver.RECOVER_TIMEOUT - 1
 
 
-def test_late_after_write_is_ok(clock):
-    """[수정 2026-12-21] 이동 뒤 조회가 기한(ANGLE_READ_SEC)을 넘겼어도 맞는 각도면 받아들임(늦은 읽기 기록).
-
-    전에는 ARM_OFFLINE. aa85·aab4 실물: SDK 가 0.5 s 기다렸다 다시 보내 맞는 각도를 줌(read_latency_*.md).
-    """
+@pytest.mark.parametrize('seconds', [.51, 1.6])
+def test_slow_read_after_write_is_ok(clock, seconds):
+    """이동 뒤 조회가 느려도(SDK 가 다시 보내느라) 맞는 각도면 씀. aa85·aab4 실물 12-21 은 0.52~0.54 s."""
     runner, mc = arm()
 
     def angles():
         if not mc.send_angles.called:
             return START[A]
-        clock.sleep(driver.ANGLE_READ_SEC + .01)
+        clock.sleep(seconds)
         return [0.] * 6
 
     mc.get_angles.side_effect = angles
     assert recover(runner) == 'OK'
-    assert any(r.get('late_reads') for r in runner.trace)
     mc.send_angles.assert_called_once()
     mc.stop.assert_not_called()
 
 
-def test_recovery_budget_expires_during_retry(clock):
-    """[수정 2026-12-21] 첫 조회 무응답(0.26 s) 뒤 재조회가 기한을 넘겨 맞는 각도를 주면 늦은 읽기로 받음.
-    전에는 ARM_OFFLINE(조회 기한이 재조회까지 포함). 무응답 2번은 그대로 ARM_OFFLINE(test_loss_after_write 'lost')."""
+def test_many_lost_reads_then_ok(clock):
+    """이동 중 열 번을 못 읽어도 제한 시간 안에 다시 읽히면 이어 감."""
     runner, mc = arm(B)
     calls = []
 
@@ -169,11 +164,11 @@ def test_recovery_budget_expires_during_retry(clock):
             return START[B]
         calls.append(clock.t)
         clock.sleep(.26)
-        return None if len(calls) == 1 else runner.cfg['base']
+        return None if len(calls) <= 10 else runner.cfg['base']
 
     mc.get_angles.side_effect = angles
     assert recover(runner) == 'OK'
-    assert len(calls) >= 2 and any(r.get('late_reads') for r in runner.trace)
+    mc.send_angles.assert_called_once()
     mc.stop.assert_not_called()
 
 
@@ -183,7 +178,9 @@ def controller(arm_id):
     n.backend, n.lock, n.cfg = n.runner.b, n.runner.lock, n.runner.cfg
     n.busy, n._claim, n.stopping = threading.Lock(), threading.Lock(), threading.Event()
     n.arm_id, n.error, n.servo_cmd = arm_id, '', driver.SERVO_UNKNOWN
-    n.fms = SimpleNamespace(ever=True, reason=lambda: '')
+    n.fms = SimpleNamespace(ever=True, required=False, reason=lambda: '', wait_first=lambda stop: '')
+    n._chicken_sim = n.guard = None
+    n.recover_module = None   # [수정 2026-12-23] 전의 RECOVER(그리퍼 열고 base)
     n.motion_jobs = {'MOTION_READ_STATE': 'read_state'}
     # [수정 2026-12-18] 실제 구동부처럼 궤적 재생 이름 동작(aab4 웍질)도 등록
     n.motion_jobs.update({jm.PREFIX + k.upper(): k for k in jm.tracks_for(arm_id)})
@@ -246,9 +243,11 @@ def completed(value):
 JOBS = tool_motion.load_config(str(CONFIG/'cell_motions.yaml'))
 
 
-@pytest.mark.parametrize('job,case', [(job, 'normal') for job in JOBS] + [
-    ('COOK_FRIED_RICE', case) for case in
-    ('missing_open_ack', 'close_failure', 'peer_offline', 'angle_loss')])
+# [수정 2026-12-23] 이름 동작이 든 작업은 카메라가 있어야 해서(PC 에서는 끝나지 않음) 자세 단위 작업만.
+# 볶음밥은 모두 이름 동작이 되어 상대 팔 끊김만 봄(그리퍼 미확인은 test_gripper_readback, 조회 끊김은 위 시험)
+@pytest.mark.parametrize('job,case', [
+    (job, 'normal') for job, spec in JOBS.items()
+    if spec['steps'] and all(kind != 'motion' for _, kind, _ in spec['steps'])] + [('COOK_FRIED_RICE', 'peer_offline')])
 def test_master_to_sdk(clock, job, case):
     # Master, Action Future, 하위 목표 콜백과 드라이버는 그대로 실행한다.
     m = master_controller.ArmMasterController.__new__(master_controller.ArmMasterController)
@@ -264,13 +263,7 @@ def test_master_to_sdk(clock, job, case):
     mc = nodes[A][1]
     if case == 'peer_offline':
         nodes[B][1].get_angles.return_value = -1
-    if case in ('missing_open_ack', 'close_failure'):
-        mc.set_gripper_value.side_effect = lambda v, s: -1 if (
-            v == (100 if case == 'missing_open_ack' else 0)) else 1
     sent = []
-    if case == 'angle_loss':
-        mc.get_angles.side_effect = lambda: None if mc.send_angles.called else START[A]
-
     def send(goal, feedback_callback):
         goal = deserialize_message(serialize_message(goal), ArmJob.Goal)
         if goal.job != jm.READY_JOB:
@@ -291,28 +284,13 @@ def test_master_to_sdk(clock, job, case):
         assert result.reason == 'ARM_OFFLINE' and not sent
         mc.set_gripper_value.assert_not_called()
         return
-    if case == 'close_failure':
-        assert result.reason.startswith('GRIPPER_UNCONFIRMED')
-        assert len(sent) == steps.index((A, 'gripper', 0)) + 1
-        mc.stop.assert_called_once()
-        return
-    if case == 'angle_loss':
-        assert result.reason == 'ARM_OFFLINE'
-        assert len(sent) == next(i for i, (a,k,_) in enumerate(steps, 1) if a == A and k == 'pose')
-        mc.send_angles.assert_called_once()
-        mc.stop.assert_called_once()
-        return
     assert result.success, result.reason
     assert len(sent) == len(steps)
-    if job == 'COOK_FRIED_RICE':
-        assert len(sent) == 51   # [수정 2026-12-18] 볶음밥 22 50단계 + aab4 웍질 1단계
     for i, ((a, params), (expected, kind, value)) in enumerate(zip(sent, steps, strict=True), 1):
         assert a == expected and params['phase'] == f's{i}'
         frame, = params['keyframes']
         if kind == 'gripper':
             assert frame['label'] == f'gripper:{value}'
-        elif kind == 'motion':   # [수정 2026-12-18] 이름 동작 단계
-            assert frame['label'] == f'{tool_motion.MOTION_LABEL}{value}'
         else:
             assert frame['q'] == pytest.approx(value, abs=.00051)
     for a, (_, sdk) in nodes.items():
@@ -321,20 +299,6 @@ def test_master_to_sdk(clock, job, case):
         assert [(c.args[0], c.args[1]) for c in sdk.set_gripper_value.call_args_list] == [
             (v, 40) for v in grips]
         calls = sdk.send_angles.call_args_list
-        if any(name == a and k == 'motion' for name, k, _ in steps):
-            # [수정 2026-12-18] 연속 웍질은 send_angles 1번이 아니라 궤적 재생(속도 50,
-            # 30Hz 로 재생 시간 × 30번 안팎). 자세 명령만 따로 비교
-            # 재생이 끝나면 끝 자세로 send_angles 1번(_settle, 구동부 speed)으로 멈춤을 확인
-            from frybot_arm.arms.aab4 import aab4_motions   # [수정 2026-12-18] 웍질 코드 합침
-            name = next(v for nm, k, v in steps if nm == a and k == 'motion')
-            st = aab4_motions.motion_settings(name)   # [수정 2026-12-18] 속도·반복은 웍질 설정 파일
-            seg = aab4_motions.toss_segment(st['slow'], st['trajectory'], st['repeat'], st['sha256'])
-            end = list(seg.angles[-1])
-            stream = [c for c in calls if c.args[1] == 50]
-            settle = [c for c in calls if c.args[1] != 50 and c.args[0] == end]
-            calls = [c for c in calls if c.args[1] != 50 and c.args[0] != end]
-            assert abs(len(stream) - seg.duration * 30) <= 10
-            assert len(settle) == sum(name == a and k == 'motion' for name, k, _ in steps)
         assert len(calls) == len(poses)
         for i, (c, pose) in enumerate(zip(calls, poses, strict=True)):
             assert c.args[0] == pytest.approx(pose, abs=.00051)
@@ -384,19 +348,17 @@ def test_deadline_includes_wait_and_recovery_resets_arrival(clock):
 
 
 def test_late_sample_refreshes_joint_state(clock):
-    """[수정 2026-12-21] 늦었지만 맞는 각도는 받아서 캐시(joint_states)도 그 값으로.
-    전에는 버리고 ARM_OFFLINE(test_late_sample_does_not_refresh_joint_state)."""
+    """늦게 온 맞는 각도는 캐시(joint_states)에도 남음."""
     runner, mc = arm()
     assert runner.read_angles() == START[A]
 
     def delayed():
-        clock.sleep(driver.ANGLE_READ_SEC + .1)
+        clock.sleep(0.6)
         return [0.] * 6
 
     mc.get_angles.side_effect = delayed
     assert recover(runner) == 'OK'
     assert runner.last_angles == [0.] * 6
-    assert any(r.get('late_reads') for r in runner.trace)
 
 
 def test_legacy_wait_does_not_resend(clock):
@@ -465,8 +427,8 @@ def test_master_shutdown_cancels_accepted_step_once(clock):
 
 
 # [수정 2026-12-18] aab4 웍질: 재생 중 오류 코드 응답 없음(-1) 한 번은 다시 읽어 넘기고,
-# 두 번 연속이면 멈춘다(팀 _settle 의 READ_FAIL_MAX 2 와 같은 규칙)
-@pytest.mark.parametrize('misses,expected', [(1, 'OK'), (2, 'STATE_UNCONFIRMED')])
+# 두 번 연속도 자세를 멈춘 채 다시 읽어 이어 간다([수정 2026-12-22] _read_again, 한도는 test_wok_read_again)
+@pytest.mark.parametrize('misses,expected', [(1, 'OK'), (2, 'OK')])
 def test_wok_toss_error_read_retry(clock, misses, expected):
     n, mc = controller(B)
     calls = {'n': 0}
@@ -511,4 +473,114 @@ def test_wok_settings_limits(clock, tmp_path, monkeypatch, speed, repeat):
     n, mc = controller(B)
     result = execute(n, ArmJob.Goal(job='MOTION_WOK_TOSS_SOLO_TWICE', arm_id=B, task_id='bad'))
     assert result.reason.startswith('BAD_WOK_SETTINGS'), result.reason
+    mc.send_angles.assert_not_called()
+
+
+@pytest.mark.parametrize('job,params', [
+    ('MOTION_WOK_TOSS_SOLO', {}), ('MOTION_HOME', {}), ('MOTION_MOVE_Z', {}), ('PLATE', {'menu': 'SEASONED'}),
+    ('TOOL_STEP', {'play': 'steps', 'speed': 30, 'keyframes': [{'t': 1., 'label': 'pose', 'q': [0.] * 6}]}),
+    ('TOOL_STEP', {'play': 'steps', 'speed': 30, 'keyframes': [{'t': 1., 'label': 'gripper:100'}]}),
+    (driver.wok_sync.CHILD, {}), ('RECOVER', {})])
+def test_guard_before_every_moving_job(clock, job, params):
+    """[추가 2026-12-23] 팔을 움직이는 작업은 종류와 관계없이 guard 를 지나고, 거절되면 아무 명령도 안 나감."""
+    node, mc = controller(B)
+    node.motion_jobs.update({'MOTION_HOME': 'home', 'MOTION_MOVE_Z': 'MOTION_MOVE_Z'})
+    seen = []
+    node.guard = lambda *a: seen.append(a) or 'WOK_TILTED'
+    with patch.object(driver.cartesian_job, 'parse', return_value=None):
+        result = execute(node, ArmJob.Goal(job=job, arm_id=B, params_json=json.dumps(params)))
+    assert not result.success and result.reason == 'WOK_TILTED'
+    assert seen == [(node.runner, node.motion_jobs.get(job, job), START[B])]
+    for cmd in ('send_angles', 'set_gripper_value', 'power_on', 'focus_all_servos', 'set_fresh_mode', 'stop'):
+        getattr(mc, cmd).assert_not_called()
+
+
+def test_guard_not_for_reading_or_module_recover(clock):
+    """읽기 작업과 팔 모듈의 복귀는 guard 를 지나지 않음. 관절값을 못 읽으면 움직이지 않음."""
+    node, mc = controller(B)
+    node.guard = Mock(return_value='WOK_TILTED')
+    mc.get_angles.return_value = list(node.cfg['base'])
+    assert execute(node, ArmJob.Goal(job=jm.READY_JOB, arm_id=B, params_json='{}')).success
+    plan = execute(node, ArmJob.Goal(job='RECOVER_PLAN', arm_id=B, params_json='{}'))
+    assert plan.success and json.loads(plan.reason[5:])['at_rest'] is True
+    node.recover_module = SimpleNamespace(
+        recover_plan=lambda state: {'parts': ['wok']}, recover=lambda robot, part: 'OK')
+    assert execute(node, ArmJob.Goal(job='RECOVER', arm_id=B, params_json='{"part": "wok"}')).success
+    mc.is_moving.return_value = 1   # 멈추는 중이면 복귀를 시작하지 않음
+    assert execute(node, ArmJob.Goal(job='RECOVER', arm_id=B, params_json='{}')).reason == 'ARM_MOVING'
+    mc.is_moving.return_value = 0
+    node.guard.assert_not_called()
+    mc.get_angles.return_value = -1
+    result = execute(node, ArmJob.Goal(job='MOTION_WOK_TOSS_SOLO', arm_id=B, params_json='{}'))
+    assert result.reason == 'ARM_OFFLINE'
+    node.guard.assert_not_called()
+    mc.send_angles.assert_not_called()
+
+
+def test_task_id_recorded_only_by_moving_jobs(clock):
+    node, _ = controller(B)
+    step = {'play': 'steps', 'speed': 30, 'cook_task_id': 'C7',
+            'keyframes': [{'t': 1., 'label': 'pose', 'q': START[B]}]}
+    assert execute(node, ArmJob.Goal(job='TOOL_STEP', arm_id=B, params_json=json.dumps(step))).success
+    for job in (jm.READY_JOB, 'RECOVER_PLAN', 'RECOVER'):
+        execute(node, ArmJob.Goal(job=job, arm_id=B, task_id='other', params_json='{}'))
+    assert node.runner.held.get()['task_id'] == 'C7'
+
+
+def test_plan_waits_until_still(clock):
+    """[추가 2026-12-23] 멈추는 중의 자세로 답하지 않음. 멈춘 뒤의 관절값으로 계획."""
+    node, mc = controller(B)
+    seen = []
+    node.recover_module = SimpleNamespace(
+        recover=None, recover_plan=lambda st: seen.append(st.get('angles')) or {'parts': ['base'], 'auto': True})
+    base, t0 = list(node.cfg['base']), clock.t
+    mc.get_angles.side_effect = lambda: [base[0] + max(0., 1. - (clock.t - t0)) * 20, *base[1:]]
+    plan = json.loads(execute(node, ArmJob.Goal(job='RECOVER_PLAN', arm_id=B, params_json='{}')).reason[5:])
+    assert plan['at_rest'] is True and plan['auto'] is True and seen == [base]
+    assert clock.t - t0 < 5.   # 마스터 ready_timeout_sec
+
+
+@pytest.mark.parametrize('bad', ['moving', 'silent', 'drifting'])
+def test_plan_not_still_is_not_auto(clock, bad):
+    node, mc = controller(B)
+    node.recover_module = SimpleNamespace(
+        recover=None, recover_plan=lambda st: {'parts': ['base'], 'auto': True, 'seen': 'angles' in st})
+    mc.get_angles.return_value = list(node.cfg['base'])
+    t0 = clock.t
+    if bad == 'moving':
+        mc.is_moving.return_value = 1
+    elif bad == 'silent':
+        mc.is_moving.side_effect = lambda: clock.sleep(1.5) or -1   # SDK 가 0.5초씩 3번 기다림
+    else:
+        mc.get_angles.side_effect = lambda: [node.cfg['base'][0] + (clock.t - t0) * 5, *node.cfg['base'][1:]]
+    result = execute(node, ArmJob.Goal(job='RECOVER_PLAN', arm_id=B, params_json='{}'))
+    plan = json.loads(result.reason[5:])
+    assert result.success and not plan['at_rest'] and not plan['auto'] and not plan['seen']
+    assert clock.t - t0 < 5.
+    mc.send_angles.assert_not_called()
+
+
+@pytest.mark.parametrize('job', ['RECOVER_PLAN', 'RECOVER'])
+@pytest.mark.parametrize('case', ['rest', 'away', 'moving', 'disk', 'no_hook'])
+def test_release_record_only_when_module_confirms_rest(clock, monkeypatch, job, case):
+    """[추가 2026-12-23] 깨진 기록은 멈춘 관절값으로 쉬는 자세가 확인되고 모듈이 허락할 때만 지움."""
+    node, mc = controller(B)
+    base = list(node.cfg['base'])
+    module = SimpleNamespace(recover_plan=lambda state: {'parts': []}, recover=None)
+    if case != 'no_hook':
+        module.release_at_rest = lambda state: jm.at_rest(state, node.cfg)
+    node.recover_module = module
+    node.runner.held.set('unknown', 'pour')
+    mc.get_angles.return_value = START[B] if case == 'away' else base
+    mc.is_moving.return_value = int(case == 'moving')
+    if case == 'disk':
+        def full():
+            raise OSError('full')
+        monkeypatch.setattr(node.runner.held, 'clear', full)
+    result = execute(node, ArmJob.Goal(job=job, arm_id=B, params_json='{}'))
+    assert node.runner.held.get()['holding'] == (None if case == 'rest' else 'unknown')
+    if job == 'RECOVER_PLAN':
+        assert bool(json.loads(result.reason[5:])['need_person']) == (case != 'rest')
+    else:
+        assert result.success == (case == 'rest')
     mc.send_angles.assert_not_called()

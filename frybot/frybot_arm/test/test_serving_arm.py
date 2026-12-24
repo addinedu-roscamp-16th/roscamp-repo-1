@@ -22,6 +22,7 @@ from frybot_arm.cook_arm_driver import load_arm_config  # noqa: E402
 POSES = os.path.join(os.path.dirname(__file__), '..', 'config',
                      'cook_arm_poses.yaml')
 LOAD = ['MOTION_TRAY_OBS', 'MOTION_TRANSFER_PLATE', 'MOTION_REST']
+LOAD2 = ['MOTION_TRAY_OBS', 'MOTION_TRANSFER_PLATE2', 'MOTION_REST']   # 오른쪽 홈
 
 
 class _GH:
@@ -86,7 +87,7 @@ def test_config_serving_section():
     """자세 파일의 aa1f 구역: 짝 AMR pinky1, LOAD = 대기 자세 → 이송 → 0 자세."""
     cfg = load_arm_config(POSES, 'jetcobot_aa1f')['serving']
     assert cfg['robot'] == 'pinky1'
-    assert cfg['jobs'] == {'LOAD': LOAD, 'UNLOAD': [], 'REST': ['MOTION_REST'],
+    assert cfg['jobs'] == {'LOAD': LOAD, 'LOAD/slot2': LOAD2, 'UNLOAD': [], 'REST': ['MOTION_REST'],
                            'HOME': ['MOTION_REST']}
     assert load_arm_config(POSES, 'cook_arm_a')['serving'] is None
 
@@ -264,6 +265,7 @@ def _serve_slot(n, job, slot):
 
 def test_load_slot2_without_pose_is_refused(node):
     """두 번째 칸 동작이 설정에 없으면 움직이지 않고 NO_POSE."""
+    del node.serving['jobs']['LOAD/slot2']   # [수정 2026-12-23] 설정에는 들어 있음(결정 12)
     res, gh = _serve_slot(node, 'LOAD', 2)
     assert not res.success and res.reason == 'NO_POSE'
     assert gh.ended == 'abort' and node.calls == []
@@ -272,9 +274,8 @@ def test_load_slot2_without_pose_is_refused(node):
 
 def test_load_slot2_uses_its_own_steps(node):
     """'LOAD/slot2' 가 있으면 그 동작(첫 칸 동작이 아님)."""
-    node.serving['jobs']['LOAD/slot2'] = ['MOTION_REST']
     res, _ = _serve_slot(node, 'LOAD', 2)
-    assert res.success and node.calls == ['MOTION_REST']
+    assert res.success and node.calls == LOAD2
 
 
 @pytest.mark.parametrize('slot', [1, None])

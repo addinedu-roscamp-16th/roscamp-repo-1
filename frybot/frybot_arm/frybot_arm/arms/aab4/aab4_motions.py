@@ -5,6 +5,7 @@
 [수정 2026-12-18] aab4 혼자 하는 웍질(궤적 재생, TRACKS)도 이 파일에 둔다(사용자 요청:
 aab4_wok.py 를 합침). 양팔 웍질(WOK_COOP)은 아래 wok_toss.
 """
+from functools import lru_cache
 from hashlib import sha256
 import json
 import os
@@ -266,7 +267,12 @@ def toss_play(runner, canceled, feedback, seg) -> str:
         if canceled():
             return 'CANCELED'
         runner.record_stage('focus', sdk=runner.b.focus_all_servos())
-    return _stream(runner, canceled, feedback, seg)
+    # [수정 2026-12-23] 움직이기 전에 단계를 적음(멈춘 뒤 recover 가 씀)
+    why = _mark(runner, 'toss')
+    if why:
+        return why
+    reason = _stream(runner, canceled, feedback, seg)
+    return (_unmark(runner) or 'OK') if reason == 'OK' else reason
 
 
 def _stream(runner, canceled, feedback, seg) -> str:
@@ -351,8 +357,41 @@ def path_speeds(name: str, path=None) -> list:
     raise ValueError(f'{name} 속도(paths) 없음')
 
 
-def path_segment(points, speeds) -> '_tm.Segment':
+def _overlap(points, speeds) -> tuple:
+    """[신규 2026-12-24] 세 자세를 두 구간이 겹치게 이어 간다. Returns (times, angles).
+
+    사용자: 붓기가 중간에 멈추지 않고 한 동작으로. 접시로 가는 움직임이 다 줄기 전에 기울이기를
+    시작한다. aa85_smooth.blend 와 같은 식(최소저크 속도 변화)이고 시작·끝도 같다. 가운데의
+    속도 변화만 가속 한도가 아니라 경유점에서 벗어나도 되는 각도(BLEND_DEG 5도)까지 길게 한다.
+    걸리는 시간과 구간 속도(speeds)는 blend 와 같다.
+    """
+    import numpy as np
+    from frybot_arm.arms.aa85 import aa85_smooth as sm
+    p = [np.asarray(q, float) for q in points]
+    sec = [max(sm.TMIN, float(np.abs(b - a).max()) / v) for a, b, v in zip(p, p[1:], speeds)]
+    vel = [np.zeros(6), (p[1] - p[0]) / sec[0], (p[2] - p[1]) / sec[1], np.zeros(6)]
+    jump = [float(np.abs(b - a).max()) for a, b in zip(vel, vel[1:])]
+    turn = [max(1.875 * j / sm.APEAK, 0.2) for j in jump]
+    wide = min(sm.BLEND_DEG / (0.078125 * jump[1]), 2 * sec[0] - turn[0], 2 * sec[1] - turn[2])
+    if wide < turn[1]:              # 구간이 짧아 넓힐 자리가 없음
+        return sm.blend(points, speeds=speeds)
+    turn[1] = wide
+    mid = [turn[0] / 2, turn[0] / 2 + sec[0], turn[0] / 2 + sec[0] + sec[1]]
+    end = mid[2] + turn[2] / 2
+    t = np.linspace(0, end, int(np.ceil(end / 0.002)) + 1)
+    v = sum(np.outer(sm._ease(np.clip((t - (m - w / 2)) / w, 0, 1)), b - a)
+            for m, w, a, b in zip(mid, turn, vel, vel[1:]))
+    pos = p[0] + np.vstack([np.zeros(6), np.cumsum((v[1:] + v[:-1]) / 2 * (t[1] - t[0]), axis=0)])
+    pos += np.outer(t / end, p[2] - pos[-1])     # 적분 오차를 끝점에 맞춤
+    ts = np.linspace(0, end, max(2, int(np.ceil(end / sm.DT))) + 1)
+    out = np.array([np.interp(ts, t, pos[:, j]) for j in range(6)]).T
+    return [round(float(x), 4) for x in ts], out.round(3).tolist()
+
+
+def path_segment(points, speeds, overlap: bool = False) -> '_tm.Segment':
     """출발 자세 → 경유점 → 끝 자세를 재생 구간으로 만든다.
+
+    overlap: [추가 2026-12-24] 붓기(세 자세)는 두 구간을 겹쳐 이어 감(_overlap).
 
     Raises:
         ValueError: 관절 한계, J6 경계 검사 실패.
@@ -364,7 +403,8 @@ def path_segment(points, speeds) -> '_tm.Segment':
         issue = _jm.j6_problem(a[5], b[5])
         if issue:
             raise ValueError(issue)
-    times, angles = aa85_smooth.blend(points, speeds=speeds)
+    times, angles = (_overlap(points, speeds) if overlap and len(points) == 3
+                     else aa85_smooth.blend(points, speeds=speeds))
     for q in angles:
         _jm.check_angles(q)
     issue = _jm.j6_path_error([(f'{t:.2f}s', q[5]) for t, q in zip(times, angles)], continuous=True)
@@ -372,6 +412,46 @@ def path_segment(points, speeds) -> '_tm.Segment':
         raise ValueError(issue)
     return _tm.Segment(times=times, angles=angles, grips=[], grip0=None,
                        windows=[[0.0, times[-1]]], hint=dict(_tm.DEFAULT_HINT))
+
+
+LIFT_TILT_MIN = 10.0     # 출발과 끝의 웍 기울기 차이가 이보다 크면(도) 기운 웍으로 보고 먼저 들어 올림
+
+
+def lift_mm(name: str) -> float:
+    """먼저 수직으로 들어 올릴 높이(mm). 로봇 설정에 없으면 팀 설정, 둘 다 없으면 0."""
+    for src in (settings_path(), _share('config/aab4_wok.yaml')):
+        try:
+            doc = yaml.safe_load(src.read_text(encoding='utf-8')) or {}
+        except (OSError, yaml.YAMLError) as e:
+            raise ValueError(f'{src}: {e}') from e
+        v = (doc.get('lift_mm') or {}).get(name) if isinstance(doc, dict) else None
+        if v is not None:
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 70:
+                raise ValueError(f'{src}: lift_mm {name} {v!r}: 0~70')
+            return float(v)
+    return 0.0
+
+
+def lift_pose(start, end, mm: float) -> list:
+    """[신규 2026-12-23] 기운 웍을 그대로 든 채 수직으로 mm 올린 관절값(지금 자세에서 매번 계산). 안 기울었으면 빈 목록.
+
+    사용자: 웍 복귀가 그릇을 침(12-23 13:51). 예전 길은 처음 0.6초에 3 mm 만 오르며 기울기를 되돌렸음.
+
+    Raises:
+        ValueError: 올린 자세를 못 풂.
+    """
+    import numpy as np
+    from frybot_arm.kinematics.team_kinematics import ArmModel
+    arm = ArmModel(str(Path(__file__).resolve().parents[2] / 'kinematics' / 'flange_chain.urdf'))
+    t = np.array(arm.flange(list(start)), float)
+    tilt = np.degrees(np.arccos(np.clip(t[:3, 2] @ np.array(arm.flange(list(end)), float)[:3, 2], -1, 1)))
+    if not mm or tilt < LIFT_TILT_MIN:
+        return []
+    r = arm.ik(t[:3, 3] + [0.0, 0.0, mm / 1000], axis=t[:3, 2], axis2=t[:3, 0], tool_axis2=(1, 0, 0),
+               seeds=[list(start)])
+    if not r.ok:
+        raise ValueError(f'WOK_LIFT_IK {mm:g} mm')
+    return [[round(float(v), 2) for v in r.q_deg]]
 
 
 def _via(runner, canceled, feedback, speed, name, via, end, first=None) -> str:
@@ -385,6 +465,7 @@ def _via(runner, canceled, feedback, speed, name, via, end, first=None) -> str:
     try:
         rate = min(1.0, speed / runner.cfg['speed']) if speed else 1.0
         speeds = [round(v * rate, 2) for v in path_speeds(name)]
+        up = lift_mm(name)
     except ValueError as e:
         return f'BAD_WOK_SETTINGS {e}'
     start, why = runner.motion_angles(runner.record_stage('entry'), name, canceled)
@@ -396,9 +477,17 @@ def _via(runner, canceled, feedback, speed, name, via, end, first=None) -> str:
         issue = _jm.j6_problem(start[5], first[5]) if first else ''
         if issue:
             return issue
-        path_segment([first or start, via, end], speeds)   # 움직이기 전에 전체 검사
+        lift = lift_pose(first or start, end, up)          # [수정 2026-12-23] 기운 웍은 먼저 수직으로
+        path_segment([first or start, *lift, via, end], speeds[:1] * len(lift) + speeds, bool(first))   # 움직이기 전에 전체 검사
     except ValueError as e:
         return str(e)
+    # [수정 2026-12-23] 기운 웍을 곧바로 웍 대기 자세로 보내지 않음. 단계는 움직이기 전에 적음
+    why = guard(runner, name, start) if first else ''
+    why = why or _mark(runner, 'pour' if first else 'return',
+                       points=[list(map(float, q)) for q in (first or start, *lift, via, end)],
+                       speeds=speeds[:1] * len(lift) + speeds)
+    if why:
+        return why
     with runner.lock:
         if canceled():
             return 'CANCELED'
@@ -412,11 +501,15 @@ def _via(runner, canceled, feedback, speed, name, via, end, first=None) -> str:
         if why:
             return why
     try:
-        seg = path_segment([start, via, end], speeds)
+        lift = lift_pose(start, end, up)
+        seg = path_segment([start, *lift, via, end], speeds[:1] * len(lift) + speeds, bool(first))
     except ValueError as e:
         return str(e)
     runner.record_stage('path', name=name, speeds_dps=speeds, duration=round(seg.duration, 2))
-    return _stopped(runner, _stream(runner, canceled, feedback, seg))
+    reason = _stopped(runner, _stream(runner, canceled, feedback, seg))
+    if reason == 'OK':   # [수정 2026-12-23] 붓기 끝 = 기운 채, 복귀 끝 = 웍 대기 자세
+        reason = (_mark(runner, 'tilted') if first else _unmark(runner)) or 'OK'
+    return reason
 
 
 def _stopped(runner, reason: str) -> str:
@@ -430,7 +523,7 @@ def wok_to_plate_path(runner, canceled, feedback, speed=None):
 
 
 def wok_return_path(runner, canceled, feedback, speed=None):
-    """복귀: 지금 자세(기운 웍) → POSE_61(지나감) → 웍 대기."""
+    """복귀: 지금 자세(기운 웍) → 그대로 수직으로 들어 올림 → POSE_61(지나감) → 웍 대기."""
     return _via(runner, canceled, feedback, speed, 'MOTION_WOK_RETURN', POSE_61, WOK_STANDBY)
 
 
@@ -440,6 +533,397 @@ TRACKS = {
     'wok_to_plate': wok_to_plate_path,   # [수정 2026-12-22] JOBS 의 같은 이름보다 먼저 쓰임
     'wok_return': wok_return_path,
 }
+
+
+# ── 멈춘 뒤 돌아가기(RECOVER) ────────────────────────────────────────────────
+# [신규 2026-12-23] 사용자 결정 7. 움직이기 전에 적어 둔 단계(runner.held)와 지금 관절값을 함께
+# 보고 돌아갈 길을 정한다. 둘이 맞지 않으면 움직이지 않고 NEED_PERSON.
+#   대기 자세(WOK_STANDBY·POSE_2)      그대로
+#   그 둘 사이(J1 만 다름), 웍질 중       천천히 WOK_STANDBY
+#   붓기, POSE_55 앞(기울이기 전)        온 길을 거꾸로 WOK_STANDBY
+#   붓기, POSE_55 뒤·기운 채            그대로 수직으로 올린 뒤 POSE_61 → WOK_STANDBY
+#   기록 없음, 웍 기울기 11도 이하      천천히 base(사람이 눌렀을 때만)
+#   웍 복귀 중                        남은 길(올림 → POSE_61 → WOK_STANDBY)을 이어 감
+# 기운 웍을 POSE_2·WOK_STANDBY 로 바로 보내지 않음(12-18 받침 링에 부딪힘).
+# 단계 이름: toss(웍질) pour(붓기) tilted(기운 채) return(복귀) back(기울지 않은 웍을 되돌리는 중)
+RECOVER = 'RECOVER'      # config/aab4_wok.yaml 의 paths·lift_mm 에서 쓰는 이름
+TILT_STAGES = ('pour', 'tilted', 'return')
+MATCH_TOL = 3.0          # recover_plan 용. 실행은 cfg tolerance_deg(같은 3도, 웍질 시작 허용)
+
+
+# NEED_PERSON 끝에 붙이는 사람이 할 일
+DO_RETURN = '할 일: 웍 둘레를 치우고 MOTION_WOK_RETURN'
+DO_HOME = '할 일: 0 자세면 둘레를 보고 MOTION_HOME, 접시·받침 링 쪽이면 MOTION_WOK_RETURN'
+
+
+def _arm():
+    """기구학 모델."""
+    from frybot_arm.kinematics.team_kinematics import ArmModel
+    return ArmModel(str(Path(__file__).resolve().parents[2] / 'kinematics' / 'flange_chain.urdf'))
+
+
+def _tilts(poses) -> list:
+    """자세마다 웍이 웍 대기 자세보다 기운 각도(도)."""
+    import numpy as np
+    arm = _arm()
+    flat = arm.flange(list(WOK_STANDBY))[:3, 2]
+    return [float(np.degrees(np.arccos(np.clip(arm.flange(list(q))[:3, 2] @ flat, -1, 1)))) for q in poses]
+
+
+@lru_cache(maxsize=1)
+def level_limit() -> float:
+    """정상 동작이 기울지 않은 것으로 지나는 가장 큰 기울기(POSE_55·POSE_61, 약 11도)."""
+    return max(_tilts([POSE_55, POSE_61]))
+
+
+def base_tilt(q) -> float:
+    """q 에서 base 까지 관절 직선으로 가는 동안 웍의 가장 큰 기울기(도)."""
+    return max(_tilts(_line(q, POSE_2)))
+
+
+def release_at_rest(state) -> bool:
+    """[신규 2026-12-23] 쉬는 자세인데 기록이 남아 있거나 깨졌으면 True(지워도 됨).
+
+    aab4 의 기록은 웍이 어디쯤인지만 뜻하고, 웍은 손목에 고정이라 관절값이 쉬는 자세면 이미
+    기울지 않은 것이 확인된다. 놓치거나 떨어뜨릴 물건이 없으므로 기록을 지워도 안전하다.
+    """
+    q = state.get('angles')
+    return (q is not None and bool(state.get('stage') or state.get('holding'))
+            and min(_off(q, p) for p in (WOK_STANDBY, POSE_2)) < MATCH_TOL)
+
+
+def rest_poses() -> list:
+    """[신규 2026-12-23] base 말고 더 있는 쉬는 자세. 볶음밥은 WOK_STANDBY 에서 끝난다."""
+    return [list(map(float, WOK_STANDBY))]
+
+
+def _state(runner) -> dict:
+    """저장된 단계(기록기가 없으면 빈 값)."""
+    held = getattr(runner, 'held', None)
+    return (held.get() if held is not None else None) or {}
+
+
+def _mark(runner, stage: str, **data) -> str:
+    """단계를 저장한다. 저장하지 못하면 사유를 돌려줘 움직이지 않게 한다."""
+    held = getattr(runner, 'held', None)
+    if held is not None:
+        try:
+            held.set(stage=stage, **data)
+        except (OSError, TypeError, ValueError) as e:
+            return f'HELD_SAVE_FAILED {type(e).__name__}'
+    return ''
+
+
+def _unmark(runner) -> str:
+    """웍 대기 자세나 base 에 닿았으므로 기록을 지운다."""
+    held = getattr(runner, 'held', None)
+    if held is not None:
+        try:
+            held.clear()
+        except OSError as e:
+            return f'HELD_SAVE_FAILED {type(e).__name__}'
+    return ''
+
+
+def _off(a, b) -> float:
+    return max(abs(x - y) for x, y in zip(a, b))
+
+
+def _line(a, b) -> list:
+    """두 자세를 잇는 관절 직선을 1도 아래 간격으로 나눈 자세들."""
+    n = max(1, int(_off(a, b)) + 1)
+    return [[x + (y - x) * i / n for x, y in zip(a, b)] for i in range(n + 1)]
+
+
+@lru_cache(maxsize=8)
+def _lift_curve(low: tuple, high: tuple) -> tuple:
+    """low 에서 high 높이까지 수직으로 올릴 때의 자세들. 관절 직선과 가운데에서 2도쯤 다르다."""
+    try:
+        return tuple(map(tuple, lift_segment(low, _height(high) - _height(low), 1.0).angles[::10]))
+    except ValueError:
+        return ()
+
+
+def _where(q, points, speeds=None, lift=None, overlap=False) -> tuple:
+    """경로에서 q 에 가장 가까운 곳.
+
+    둥글게 지나간 실제 경로와 점을 이은 직선을 함께 본다(점에서 최대 5도 다름). speeds 가 없으면 직선만.
+    lift: 수직으로 올리는 구간의 번호. 그 구간은 수직 길(recover)도 함께 본다.
+
+    Returns:
+        (관절 차이의 최대값(도), 몇 번째 구간인지 0 부터).
+    """
+    legs = [(p, k) for k, (a, b) in enumerate(zip(points, points[1:])) for p in _line(a, b)]
+    if lift is not None and lift + 1 < len(points):
+        up = _lift_curve(tuple(points[lift]), tuple(points[lift + 1]))
+        legs += [(p, lift) for a, b in zip(up, up[1:]) for p in _line(a, b)]
+    curve = path_segment(points, speeds, overlap).angles if speeds is not None else []
+    off, near = min(((_off(q, p), p) for p in [p for p, _ in legs] + curve), key=lambda x: x[0])
+    # 점 근처에서 두 구간이 비슷하면 뒤 구간으로 봄(기운 쪽, 먼저 들어 올림)
+    best = min(_off(near, p) for p, _ in legs)
+    return off, max(k for p, k in legs if _off(near, p) <= best + 0.5)
+
+
+@lru_cache(maxsize=4)
+def _lifted(mm: float) -> tuple:
+    """POSE_56 에서 수직으로 mm 올린 자세."""
+    return tuple(lift_pose(POSE_56, WOK_STANDBY, mm)[0])
+
+
+def tilted_at(q, tol: float = MATCH_TOL) -> tuple:
+    """단계 기록 없이 관절값만으로 웍이 기운 구간에 있는지 본다.
+
+    구간: POSE_55 → POSE_56 → 수직으로 올린 자세 → POSE_61. 양 끝(POSE_55·POSE_61)의 tol 안은 뺀다.
+    거기는 붓기 전후로 거의 기울지 않은 웍도 지나는 자리다(약 11도).
+
+    Returns:
+        decide 와 같은 (종류, 남은 자세). 기운 구간이 아니면 ('', []).
+    """
+    points = [POSE_55, POSE_56]
+    try:
+        points += [list(_lifted(lift_mm(RECOVER))), POSE_61]
+    except (ValueError, IndexError):   # 높이 설정이 틀려도 기운 자세는 막아야 함
+        pass
+    off, leg = _where(q, points, lift=1)
+    if off >= tol or min(_off(q, POSE_55), _off(q, POSE_61)) < tol:
+        return '', []
+    return ('lift', 'lift', 'return')[leg], [] if leg == 0 else [*points[leg + 1:], WOK_STANDBY]
+
+
+def decide(state, q, tol: float = MATCH_TOL) -> tuple:
+    """지금 관절값과 저장된 단계로 돌아갈 방법을 정한다(움직이지 않음).
+
+    Returns:
+        ('rest', []) 그대로, ('back', [자세...]) 기울지 않은 웍을 천천히,
+        ('lift', []) 먼저 수직으로 올림, ('lift', [올린 자세, ...]) 그 높이까지 마저 올림,
+        ('return', [남은 자세...]) 복귀를 이어 감,
+        ('level', []) 기록은 없지만 웍이 기울지 않아 base 로 갈 수 있음,
+        ('person', 이유와 사람이 할 일) 움직이지 않음.
+    """
+    state = state or {}
+    if min(_off(q, p) for p in (WOK_STANDBY, POSE_2)) < tol:   # 기록과 달라도 웍은 손목 고정이라 관절이 답
+        return 'rest', []
+    if state.get('holding') == 'unknown':
+        return 'person', f'저장된 단계를 읽을 수 없음. {DO_RETURN}'
+    if min(_off(q, p) for p in _line(POSE_2, WOK_STANDBY)) < tol:
+        return 'back', [WOK_STANDBY]
+    stage, data = state.get('stage') or '', state.get('data') or {}
+    try:
+        if stage == 'toss':
+            off = min(_off(q, p) for p in toss_segment().angles)
+            go = 'back', [WOK_STANDBY]
+        elif stage in (*TILT_STAGES, 'back'):
+            points, speeds = data['points'], data['speeds']
+            off, leg = _where(q, points, speeds,
+                              0 if stage == 'return' and len(points) == 4 else None,
+                              stage in ('pour', 'tilted'))   # [수정 2026-12-24] 붓기의 실제 길
+            if stage == 'back':
+                go = 'back', [WOK_STANDBY]
+            elif stage == 'return':
+                # 네 점이면 첫 구간이 올림. 올리다 멈췄으면 남은 높이를 마저 수직으로
+                go = ('lift' if leg == 0 and len(points) == 4 else 'return',
+                      [list(p) for p in points[leg + 1:]])
+            else:
+                go = ('back', [WOK_STANDBY]) if leg == 0 else ('lift', [])
+        elif not stage and tilted_at(q, tol)[0]:
+            # 웍은 손목에 고정이라 여섯 관절이 모두 맞으면 기운 자세인 것이 분명하고, 사람이 부르는
+            # MOTION_WOK_RETURN 과 같은 길이다. 다른 팔이 어디인지는 모르므로 auto 는 False(recover_plan).
+            # 다른 단계가 적혀 있거나 기록이 깨졌으면 여기로 오지 않음(서로 어긋나므로 사람이 봄)
+            return tilted_at(q, tol)
+        elif not stage:
+            most, limit = base_tilt(q), level_limit()
+            if most <= limit:
+                return 'level', []
+            return 'person', (f'웍 단계 기록이 없고 base 로 가는 길에 웍이 {most:.0f}도 기울어 있음'
+                              f'(허용 {limit:.0f}). {DO_HOME}')
+        else:
+            return 'person', f'모르는 웍 단계 {stage}. {DO_RETURN}'
+    except (KeyError, IndexError, TypeError, ValueError, OSError) as e:
+        return 'person', f'{stage} 기록을 쓸 수 없음({type(e).__name__}). {DO_RETURN}'
+    if off >= tol:
+        return 'person', f'{stage} 경로에서 {off:.1f}도 벗어남(허용 {tol:g}). {DO_RETURN}'
+    return go
+
+
+def guard(runner, name: str, q) -> str:
+    """기운 웍을 든 채 시작하면 안 되는 이동이면 거절 사유를 돌려준다(움직이지 않음).
+
+    웍 복귀(MOTION_WOK_RETURN) 말고는 모두 막는다. 기록이 없거나 깨졌어도 지금 관절값이 기운
+    구간이면 막고, 기록이 붓기·복귀인데 기울지 않은 것이 확인되지 않아도 막는다. 기록이 없고
+    0 자세 등 다른 곳이면 전과 같이 움직인다.
+
+    Args:
+        runner: JobRunner.
+        name: 작업 이름.
+        q: 지금 관절값(도).
+    """
+    if name.lower().replace('motion_', '') == 'wok_return':
+        return ''
+    tol, state = runner.cfg['tolerance_deg'], _state(runner)
+    if tilted_at(q, tol)[0] or (state.get('stage') in TILT_STAGES
+                                and decide(state, q, tol)[0] not in ('rest', 'back')):
+        return 'WOK_TILTED: 웍 복귀(MOTION_WOK_RETURN)부터'
+    return ''
+
+
+def _height(q) -> float:
+    """플랜지 높이(밑동 기준, mm)."""
+    return float(_arm().flange(list(q))[2, 3]) * 1000
+
+
+def lift_segment(q, mm: float, dps: float) -> '_tm.Segment':
+    """웍 기울기를 그대로 두고 수직으로 mm 올리는 재생 구간.
+
+    기구학(cartesian.Planner)이 2 mm 마다 풀며 관절 한계 여유, 해의 연속성, 특이 자세, 직선에서
+    벗어난 정도를 검사한다. 시간은 최소저크(가장 많이 도는 관절의 최고 속도 dps).
+
+    Raises:
+        ValueError: 풀이나 검사 실패.
+    """
+    from frybot_arm.arms.aa85 import aa85_smooth
+    from frybot_arm.kinematics.cartesian import Planner
+    if not mm > 0:
+        raise ValueError(f'lift_mm {RECOVER} {mm!r}')
+    knots = [[float(v) for v in p]
+             for p in Planner(approach=[0, 0, 1], jaw=[1, 0, 0]).z(list(q), mm).joints]
+    for p in knots:
+        _jm.check_angles(p)
+    issue = _jm.j6_path_error([(f'lift{i}', p[5]) for i, p in enumerate(knots)], continuous=True)
+    if issue:
+        raise ValueError(issue)
+    n = len(knots) - 1
+    most = max(_off(a, b) for a, b in zip(knots, knots[1:])) * n
+    total = max(aa85_smooth.TMIN, 1.875 * most / dps)   # 최소저크 최고 속도 = 1.875 x 평균
+    m = max(2, int(total / aa85_smooth.DT) + 1)
+    times, angles = [], []
+    for i in range(m + 1):
+        x = n * float(aa85_smooth._ease(i / m))
+        k = min(n - 1, int(x))
+        times.append(round(total * i / m, 4))
+        angles.append([a + (b - a) * (x - k) for a, b in zip(knots[k], knots[k + 1])])
+    return _tm.Segment(times=times, angles=angles, grips=[], grip0=None,
+                       windows=[[0.0, times[-1]]], hint=dict(_tm.DEFAULT_HINT))
+
+
+def recover_plan(state) -> dict:
+    """멈춘 웍을 어떻게 되돌릴지(움직이지 않음).
+
+    Args:
+        state: HeldState.get() 값 + 'angles'(지금 관절값, 못 읽으면 없음). 없으면 단계만 보고
+            붓기·복귀 중이면 기운 것으로 친다(실행 때 recover 가 관절값을 꼭 확인).
+
+    Returns:
+        {'parts', 'auto', 'need_person'}. 끝낸 part 는 빠진다. 기운 웍은 auto 가 False(결정 4).
+    """
+    q = state.get('angles')
+    if q is None:
+        return {'parts': ['wok', 'base'], 'auto': (state.get('stage') or '') not in TILT_STAGES,
+                'need_person': ''}
+    kind, why = decide(state, q)
+    if kind == 'person':
+        return {'parts': [], 'auto': False, 'need_person': why}
+    if kind == 'level':   # 전의 RECOVER 처럼 base 로. 어디 있었는지 모르므로 사람이 눌렀을 때만
+        return {'parts': ['base'], 'auto': False, 'need_person': ''}
+    # base 에 있어도 옛 기록이 남았으면 'base' 로 지움(움직이지 않음)
+    done = _off(q, POSE_2) < MATCH_TOL and not release_at_rest(state)
+    parts = ['wok', 'base'] if kind != 'rest' else [] if done else ['base']
+    return {'parts': parts, 'auto': kind in ('rest', 'back'), 'need_person': ''}
+
+
+def recover(robot, part: str) -> str:
+    """멈춘 웍을 되돌린다. 'wok' = 웍 대기 자세까지, 'base' = 웍 대기 자세 → base(POSE_2).
+
+    Args:
+        robot: joint_motion.RecoverRobot(runner, canceled, feedback 을 씀).
+        part: 'wok' 또는 'base'.
+
+    Returns:
+        'OK', 'CANCELED', 'NEED_PERSON <이유>' 또는 실패 사유.
+    """
+    if part not in ('wok', 'base'):
+        return f'BAD_PART {part!r}'
+    runner, canceled, feedback = robot.runner, robot.canceled, robot.feedback
+    if canceled():
+        return 'CANCELED'
+    # 움직이는 중의 값이 아니라 멈춘 것을 확인한 뒤 읽은 값으로 정함
+    why = runner.verify_stationary(canceled)
+    if why:
+        return why
+    q, why = runner.motion_angles(runner.record_stage('entry'), 'recover', canceled)
+    if why:
+        return why
+    kind, go = decide(_state(runner), q, runner.cfg['tolerance_deg'])
+    runner.record_stage('recover', part=part, kind=kind, angles=list(q))
+    if kind == 'person':
+        return f'NEED_PERSON {go}'
+    if part == 'base':
+        if kind == 'rest' and _off(q, runner.cfg['base']) < runner.cfg['tolerance_deg']:
+            return _unmark(runner) or 'OK'
+        # level 도 곧바로 base. home 처럼 J2~J5 를 먼저 접으면 접시 위에서 웍이 내려감
+        return _to_base(robot) if kind in ('rest', 'level') else 'WOK_NOT_AT_STANDBY: wok 먼저'
+    if kind == 'level':
+        return "BAD_PART 'wok': base 만"
+    if kind == 'rest':
+        return _unmark(runner) or 'OK'
+    lift = None
+    try:   # 움직이기 전에 끝까지 풀고 검사
+        slow = path_speeds(RECOVER)
+        up = lift_mm(RECOVER)
+        if kind == 'lift' and go:   # 앞서 올리던 높이까지 남은 만큼
+            up = _height(go[0]) - _height(q)
+            kind = 'lift' if up > 0 else 'return'
+        if kind == 'lift':
+            lift = lift_segment(q, up, slow[0])
+            go = [lift.angles[-1], POSE_61, WOK_STANDBY]
+        points = [list(map(float, p)) for p in (q, *go)]
+        speeds = [slow[0]] * (len(points) - 2) + [slow[1]]
+        seg = path_segment(points, speeds)
+    except ValueError as e:
+        return f'NEED_PERSON {e}'
+    why = _focus(runner, canceled) or _mark(runner, 'back' if kind == 'back' else 'return',
+                                            points=points, speeds=speeds)
+    if why:
+        return why
+    if lift is not None:
+        feedback('lift', 0.0)
+        reason = _stream(runner, canceled, feedback, lift)
+        if reason != 'OK':
+            return _stopped(runner, reason)
+        q, why = runner.motion_angles(runner.record_stage('lifted'), 'recover', canceled)
+        if why:
+            return why
+        try:
+            seg = path_segment([list(q), *points[2:]], speeds[1:])
+        except ValueError as e:
+            return f'NEED_PERSON {e}'
+    feedback('to_standby', 0.0)
+    reason = _stopped(runner, _stream(runner, canceled, feedback, seg))
+    return (_unmark(runner) or 'OK') if reason == 'OK' else reason
+
+
+def _focus(runner, canceled) -> str:
+    """움직여도 되는지 보고 토크를 켠다. 안 되면 사유."""
+    why = _jm.check_ready(runner)
+    if why:
+        return why
+    with runner.lock:
+        if canceled():
+            return 'CANCELED'
+        runner.record_stage('focus', sdk=runner.b.focus_all_servos())
+    return ''
+
+
+def _to_base(robot) -> str:
+    """base 로(전의 RECOVER 와 같은 이동). 웍이 기울지 않았는지는 부르는 쪽이 확인함."""
+    runner = robot.runner
+    why = _focus(runner, robot.canceled)
+    if why:
+        return why
+    robot.feedback('to_base', 0.0)
+    # FIRST_SPEED = 구동부 RECOVER_SPEED(20)
+    reason = runner._settle(list(map(float, runner.cfg['base'])), robot.canceled, _jm.FIRST_SPEED,
+                            recover=True)
+    return (_unmark(runner) or 'OK') if reason == 'OK' else _stopped(runner, reason)
 
 
 # ── 양팔 웍질(WOK_COOP, wok_sync.py) ──────────────────────────────────────────

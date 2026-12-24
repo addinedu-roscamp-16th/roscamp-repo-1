@@ -17,11 +17,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from frybot_arm.arms.aa85 import aa85_basket as ab  # noqa: E402
 from frybot_arm.arms.aa85 import aa85_live  # noqa: E402
+from frybot_arm.arms.aa85 import aa85_smooth  # noqa: E402
 from frybot_arm.vision import aa85_vision  # noqa: E402
 from frybot_arm.arms.aa85 import aa85_motions as M  # noqa: E402
 from frybot_arm.vision import arm_vision  # noqa: E402
 from frybot_arm.vision.plate_mbt import PlateTracker  # noqa: E402
 from frybot_arm.core import joint_motion  # noqa: E402
+from frybot_arm.core.held_state import HeldState  # noqa: E402
 from frybot_arm import cook_arm_driver  # noqa: E402
 from frybot_arm.cook_arm_driver import FakeBackend, JobRunner, load_arm_config  # noqa: E402
 
@@ -77,13 +79,13 @@ def _runner(start):
     return JobRunner(fake, cfg), fake
 
 
-def _good_look(self, name, up=0.0):
+def _good_look(self, name, up=0.0, settle=True):
     """[수정 2026-12-22] 접시 추종 대역: 늘 딱 맞음(옮길 양 0, 돌릴 각 0, 정답지 자리)."""
     return np.zeros(3), 0.0, self.track.t_key.copy()
 
 
 def _run(monkeypatch, tmp_path, img, start=M.FRY_1, speed=40, cook=None, slots=None, look=None,
-         steps=M.cook_fried_chicken):
+         steps=M.cook_fried_chicken, held=None, memory=None):
     """가짜 팔로 cook_fried_chicken. 사진은 img 하나. 생/익음·접시 판단은 cook·slots·look(없으면 익음·홈 1·딱 맞음)."""
     monkeypatch.setattr(aa85_live, 'STATE', tmp_path)
     monkeypatch.setattr(ab, 'STATE', tmp_path)
@@ -95,6 +97,10 @@ def _run(monkeypatch, tmp_path, img, start=M.FRY_1, speed=40, cook=None, slots=N
     if look != 'camera':          # 'camera' 면 사진으로 실제 접시 추종을 함
         monkeypatch.setattr(ab.Basket, '_plate_at', look or _good_look)
     runner, fake = _runner(start)
+    if held is not None:          # [추가 2026-12-23] 앞 동작에서 이어지는 들고 있는 것 기록
+        runner.held = held
+    if memory is not None:        # [추가 2026-12-24] 같은 구동부에서 이어지는 접시 칸 기억
+        runner.plate_memory = memory
     if steps is M.cook_fried_chicken:
         reason = ab.run(runner, lambda: False, lambda *_: None, speed, steps, M.FROM_GRASP)
     else:
@@ -118,7 +124,9 @@ def test_full_sequence_follows_basket(monkeypatch, tmp_path):
     assert moves[0]['scale'] <= round(aa85_live.FIRST_SCALE * aa85_live.MOVE_X, 2)
     shake = [m for m in moves if m['name'] in ('lift2', 'lift1')][1:3]
     assert all(m['scale'] == 2.0 for m in shake)
-    assert any(m['scale'] == round(0.7 * aa85_live.MOVE_X, 2) for m in moves)
+    # [수정 2026-12-23] 결정 8: 붓기(FRY_11)는 1.7 을 곱하지 않은 최종 0.56 배(12-24: 0.7 x 0.8)
+    pour = [m for m in moves if np.abs(np.array(m['to']) - M.FRY_11).max() < .05]
+    assert [m['scale'] for m in pour] == [0.56]
     streams = [e for e in fake.log if e[0] == 'stream']
     # [수정 2026-12-23] 공중 이동은 움직임에 맞춘 속도(follow), 잡기·놓기·직선은 예전 속도
     v = {e[2] for e in streams}
@@ -129,7 +137,9 @@ def test_full_sequence_follows_basket(monkeypatch, tmp_path):
     # [수정 2026-12-22] 24 mm 위는 서지 않고 지나감
     # 카메라 접시 잡기: 관측 -> 홈 1 -> 12 mm 위 -> 잡는 높이 -> 닫기(35) -> 30 mm 들기 -> 25 -> 26(직선) …
     names = [m['name'] for m in moves]
-    i = names.index('plate_obs')
+    # [수정 2026-12-23] 처음 관측은 튀김을 붓는 칸 확인(있으면 바로 초기 자세로), 둘째가 부은 접시 잡기
+    assert names[:2] == ['plate_obs', 'obs_to_home']
+    i = names.index('plate_obs', 1)
     assert names[i + 1:i + 4] == ['slot1_up12', 'to_grasp', 'plate_lift']
     assert [e['grip'] for e in log if e['step'] == 'plate_close'] == [35]
     assert names[-3:] == ['line:moveJ', 'moveJ', 'line:moveJ']
@@ -142,9 +152,21 @@ def test_full_sequence_follows_basket(monkeypatch, tmp_path):
 def test_no_tag_stops_after_observation(monkeypatch, tmp_path):
     black = np.zeros((480, 640, 3), np.uint8)
     reason, fake, log = _run(monkeypatch, tmp_path, black)
-    assert reason.startswith('BASKET_TAG_NOT_FOUND')
+    # [수정 2026-12-23] 결정 2: 바구니는 두고 초기 자세로 간 뒤 그 이유로 끝냄(전에는 관측 자세에서 멈춤)
+    assert reason.startswith('BASKET_NOT_SEEN 바구니가 안 보임'), reason
     streams = [e for e in fake.log if e[0] == 'stream']
-    assert np.abs(np.array(streams[-1][1]) - M.FRY_2).max() < .05   # 관측 자세에서 멈춤
+    assert np.abs(np.array(streams[-1][1]) - M.FRY_1).max() < .05
+    assert [e[1] for e in fake.log if e[0] == 'gripper'] == [joint_motion.GRIP_OPEN] * 2   # 닫지 않음(접시 확인, 시작 때 열기)
+
+
+def test_basket_checked_three_times_then_goes_home(monkeypatch, tmp_path):
+    """[추가 2026-12-23] 결정 2: 익힘 확인은 3번 그대로, 그래도 안 보이면 잡지 않고 초기 자세."""
+    seen = []
+    reason, fake, log = _run(monkeypatch, tmp_path, _img('obs_ref.png'),
+                             cook=lambda im, cal: seen.append(1) or ('no_basket', {}))
+    assert reason.startswith('BASKET_NOT_SEEN'), reason
+    assert len(seen) == ab._cal()['cook']['miss_max'] == 3
+    assert np.abs(np.array(fake.get_angles()) - M.FRY_1).max() < .05
 
 
 def test_j6_boundary_rejected_before_moving(monkeypatch, tmp_path):
@@ -160,7 +182,7 @@ def test_live_tracks_only_for_checked_motions():
     """
     tracks = joint_motion.tracks_for('cook_arm_a')
     assert set(tracks) == {'pick_plate', 'pick_turner', 'place_plate', 'move_food_plate', 'cook_fried_chicken',
-                           'fried_plate_handoff', 'place_turner'}
+                           'fried_plate_handoff', 'place_turner', 'ready_fry_plate'}
     assert 'place_turner' not in joint_motion.jobs_for('cook_arm_a')
     jobs = joint_motion.jobs_for('cook_arm_a')
     assert 'home' in jobs and 'pick_plate' not in jobs and 'pick_turner' not in jobs and 'move_food_plate' not in jobs and 'cook_fried_chicken' not in jobs
@@ -195,10 +217,10 @@ def test_pick_plate_uses_seen_plates_in_number_order(monkeypatch, tmp_path):
     def slots(im, cal):
         seen.append(1)
         return [1, 2, 3]
-    picked = []
+    picked, memory = [], {'seen': False, 'taken': set()}
     for _ in range(4):
         reason, fake, log = _run(monkeypatch, tmp_path, _img('obs_shift19.png'), start=M.POSE_1,
-                                 slots=slots, steps=M.pick_plate)
+                                 slots=slots, steps=M.pick_plate, memory=memory)
         assert reason == 'OK', reason
         held = [e for e in log if e['step'] == 'plate_held']
         picked.append(held[-1]['slot'])
@@ -268,7 +290,7 @@ def test_camera_retries_until_picture(monkeypatch, tmp_path):
 
 def test_plate_not_aligned_goes_up_and_stops(monkeypatch, tmp_path):
     """잡는 높이에서 계속 어긋나면 닫지 않고 24 mm 위 -> 관측 자세에서 멈춤."""
-    def look(self, name, up=0.0):
+    def look(self, name, up=0.0, settle=True):
         return (np.array([3.0, 0.0, 0.0]) if name.startswith('g') else np.zeros(3)), 0.0, self.track.t_key.copy()
     reason, fake, log = _run(monkeypatch, tmp_path, _img('obs_shift19.png'), look=look)
     assert reason.startswith('PLATE_NOT_OK'), reason
@@ -280,7 +302,7 @@ def test_plate_not_aligned_goes_up_and_stops(monkeypatch, tmp_path):
 @pytest.mark.parametrize('name,why', [('a12_0', 'PLATE_NO_RIM_AT_12'), ('g0', 'PLATE_NO_RIM_AT_GRASP')])
 def test_plate_lost_never_closes(monkeypatch, tmp_path, name, why):
     """[수정 2026-12-22] 접시 추종이 접시를 못 찾으면 닫지 않고 위로 올라가 멈춤."""
-    def look(self, n, up=0.0):
+    def look(self, n, up=0.0, settle=True):
         return None if n == name else _good_look(self, n, up)
     reason, fake, log = _run(monkeypatch, tmp_path, _img('obs_shift19.png'), look=look, start=M.POSE_1, steps=M.pick_plate)
     assert reason.startswith(why), reason
@@ -289,7 +311,7 @@ def test_plate_lost_never_closes(monkeypatch, tmp_path, name, why):
 
 def test_plate_never_goes_too_low(monkeypatch, tmp_path):
     """[수정 2026-12-22] 높이를 잘못 재서 계속 내려가라고 해도 합쳐 max_down_mm 을 넘기기 전에 멈춤."""
-    def look(self, name, up=0.0):
+    def look(self, name, up=0.0, settle=True):
         return (np.array([0.0, 0.0, -6.0]) if name.startswith('g') else np.zeros(3)), 0.0, self.track.t_key.copy()
     reason, fake, log = _run(monkeypatch, tmp_path, _img('obs_shift19.png'), look=look, start=M.POSE_1, steps=M.pick_plate)
     assert reason.startswith('PLATE_NOT_OK'), reason
@@ -405,7 +427,7 @@ def test_turns_and_lowers_together_only_near_plates():
 
 
 def test_moves_are_faster_except_grab_and_release(monkeypatch, tmp_path):
-    """[수정 2026-12-22] 이동 1.7배(첫 이동 0.85배까지), 접시를 잡거나 놓는 순간은 예전 속도."""
+    """[수정 2026-12-22] [2026-12-24] 2.55배(첫 이동 1.27배까지), 접시를 잡거나 놓는 순간은 예전 속도."""
     def run(steps, start):
         reason, _, log = _run(monkeypatch, tmp_path, _img('obs_shift19.png'), start=start, steps=steps)
         assert reason == 'OK', reason
@@ -413,11 +435,11 @@ def test_moves_are_faster_except_grab_and_release(monkeypatch, tmp_path):
         mv = [m for m in log if m['step'] == 'move']
         return [m['scale'] for m in mv], mv[-1]['to']
     got, end = run(M.pick_plate, M.POSE_1)
-    assert got == [0.85, 1.7, 1.0, 1.0]          # 관측, 접시 위까지, 마지막 하강, 들기
+    assert got == [round(.5 * 2.55, 2), 2.55, 1.0, 1.0]          # 관측, 접시 위까지, 마지막 하강, 들기
     got, end = run(M.place_plate, end)
-    assert got == [0.85, 1.0, 1.0]               # 옮기기, 내려놓기, 놓은 뒤 위로
+    assert got == [round(.5 * 2.55, 2), 1.0, 1.0]               # 옮기기, 내려놓기, 놓은 뒤 위로
     got, _ = run(M.move_food_plate, end)
-    assert got == [0.85, 1.7, 1.0, 1.0, 1.7, 1.0, 1.0, 1.0]
+    assert got == [round(.5 * 2.55, 2), 2.55, 1.0, 1.0, 2.55, 1.0, 1.0, 1.0]
 
 
 def test_sticky_wrist_still_arrives(monkeypatch, tmp_path):
@@ -526,20 +548,21 @@ def test_old_place_path_leaves_slot():
 def _pick_then_place(monkeypatch, tmp_path, after_pick=None, patch=None):
     """가짜 팔: 태그 23 기준 사진으로 주걱 잡기 -> (serve_rice 끝 자세 POSE_13 에서) 주걱 놓기."""
     img = arm_vision.imread(os.path.join(PDATA, 'turner_pose5.png'))
-    reason, _, _ = _run(monkeypatch, tmp_path, img, start=M.POSE_1, steps=M.pick_turner)
+    held = HeldState()
+    reason, _, _ = _run(monkeypatch, tmp_path, img, start=M.POSE_1, steps=M.pick_turner, held=held)
     assert reason == 'OK', reason
     if after_pick:
         after_pick()
     moves = []
     orig = ab.Basket._go
 
-    def go(self, pts, sc, names, along=False, slow=False):
+    def go(self, pts, sc, names, along=False, slow=False, ramp=None, **kw):
         moves.append((names, [list(p) for p in pts], sc))
-        return orig(self, pts, sc, names, along, slow)
+        return orig(self, pts, sc, names, along, slow, ramp, **kw)
     monkeypatch.setattr(ab.Basket, '_go', go)
     if patch:
         patch(monkeypatch)
-    reason, fake, log = _run(monkeypatch, tmp_path, img, start=M.POSE_13, steps=M.place_turner)
+    reason, fake, log = _run(monkeypatch, tmp_path, img, start=M.POSE_13, steps=M.place_turner, held=held)
     # basket.jsonl 은 잡기·놓기가 같은 파일에 이어 씀 -> 놓기 기록만
     return reason, fake, [e for e in log if e.get('motion') == 'place_turner'], moves
 
@@ -600,15 +623,36 @@ def test_place_turner_follows_moved_holder(monkeypatch, tmp_path):
     assert max(_turner_off(q, g) for q in moves[2][1]) < 1.0
 
 
-def test_place_turner_stale_record_stops(monkeypatch, tmp_path):
+def test_place_turner_old_record_still_places(monkeypatch, tmp_path):
+    """[수정 2026-12-23] 결정 6: 30분 제한을 없앰. 오래 들고 있던 주걱도 꽂음."""
     def old():
         f = tmp_path / ab.TURNER_GRASP
         rec = json.loads(f.read_text())
-        rec['wall'] -= ab._cal()['turner']['place']['max_age_s'] + 10
+        rec['wall'] -= 7200
         f.write_text(json.dumps(rec))
-    reason, fake, _, _ = _pick_then_place(monkeypatch, tmp_path, after_pick=old)
-    assert reason.startswith('TURNER_PLACE_NO_REF'), reason
-    assert not [e for e in fake.log if e[0] == 'gripper']
+    reason, _, _, _ = _pick_then_place(monkeypatch, tmp_path, after_pick=old)
+    assert reason == 'OK', reason
+
+
+def test_opening_gripper_forgets_turner(monkeypatch, tmp_path):
+    """[추가 2026-12-23] 결정 6: 그리퍼를 열면 주걱을 잡은 기록이 없어짐. 이름 동작으로 연 것은 놓기 전에 지움."""
+    f = tmp_path / ab.TURNER_GRASP
+    rec = json.dumps(dict(T=np.eye(4).tolist(), q=[0] * 6))
+    f.write_text(rec)
+    monkeypatch.setattr(aa85_live, 'STATE', tmp_path)
+    monkeypatch.setattr(ab, 'STATE', tmp_path)
+    runner, _ = _runner(M.POSE_1)
+    live = aa85_live.Live(runner, lambda: False, lambda *_: None, 40, 'open')
+    live.gripper_close()
+    assert f.exists()
+    live.gripper_open()
+    assert not f.exists()
+    f.write_text(rec)
+    runner.held.set(holding='turner')
+    assert ab.turner_place_error(runner.held) == '' and f.exists()
+    assert joint_motion.execute(runner, 'cook_arm_a', 'open_start', lambda: False, lambda *_: None, 40) == 'OK'
+    assert runner.held.get()['holding'] is None
+    assert ab.turner_place_error(runner.held).startswith('TURNER_PLACE_NO_REF') and not f.exists()
 
 
 def test_place_turner_blocked_does_not_open(monkeypatch, tmp_path):
@@ -616,8 +660,8 @@ def test_place_turner_blocked_does_not_open(monkeypatch, tmp_path):
     def patch(mp):
         orig = ab.Basket._line
 
-        def line(self, goal, sc, name, slow=False):
-            r = orig(self, goal, sc, name, slow)
+        def line(self, goal, sc, name, slow=False, ramp=None):
+            r = orig(self, goal, sc, name, slow, ramp)
             if name == 'turner_down':
                 T = _tcp(goal)
                 T[2, 3] += 20.0
@@ -637,10 +681,10 @@ def test_place_turner_move_error_does_not_open(monkeypatch, tmp_path):
     def patch(mp):
         orig = ab.Basket._line
 
-        def line(self, goal, sc, name, slow=False):
+        def line(self, goal, sc, name, slow=False, ramp=None):
             if name == 'turner_down':
                 raise ab.Stop('ARM_TIMEOUT (line:turner_down)')
-            return orig(self, goal, sc, name, slow)
+            return orig(self, goal, sc, name, slow, ramp)
         mp.setattr(ab.Basket, '_line', line)
     reason, fake, log, moves = _pick_then_place(monkeypatch, tmp_path, patch=patch)
     assert reason.startswith('TURNER_INSERT_BLOCKED ARM_TIMEOUT'), reason
@@ -659,10 +703,10 @@ def _down_raises(why):
     def patch(mp):
         orig = ab.Basket._line
 
-        def line(self, goal, sc, name, slow=False):
+        def line(self, goal, sc, name, slow=False, ramp=None):
             if name == 'turner_down':
                 raise ab.Stop(why)
-            return orig(self, goal, sc, name, slow)
+            return orig(self, goal, sc, name, slow, ramp)
         mp.setattr(ab.Basket, '_line', line)
     return patch
 
@@ -682,12 +726,12 @@ def test_place_turner_cancel_while_backing_up_is_canceled(monkeypatch, tmp_path)
     def patch(mp):
         orig = ab.Basket._line
 
-        def line(self, goal, sc, name, slow=False):
+        def line(self, goal, sc, name, slow=False, ramp=None):
             if name == 'turner_down':
                 raise ab.Stop('ARM_TIMEOUT (line:turner_down)')
             if name == 'turner_back':
                 raise ab.Stop('CANCELED')
-            return orig(self, goal, sc, name, slow)
+            return orig(self, goal, sc, name, slow, ramp)
         mp.setattr(ab.Basket, '_line', line)
     reason, _, log, _ = _pick_then_place(monkeypatch, tmp_path, patch=patch)
     assert reason == 'CANCELED', reason
@@ -699,8 +743,8 @@ def test_place_turner_joint_off_counts_as_blocked(monkeypatch, tmp_path):
     def patch(mp):
         orig = ab.Basket._line
 
-        def line(self, goal, sc, name, slow=False):
-            r = orig(self, goal, sc, name, slow)
+        def line(self, goal, sc, name, slow=False, ramp=None):
+            r = orig(self, goal, sc, name, slow, ramp)
             if name == 'turner_down':
                 q = list(goal)
                 q[0] += 2.5          # J1 만 2.5 도: 높이는 그대로, 옆으로 어긋남
@@ -741,6 +785,7 @@ def test_grip_value_is_only_recorded_while_check_is_off(monkeypatch, tmp_path):
     assert ab.GRIP_CHECK is False
     seen = []
     monkeypatch.setattr(ab.Live, 'gripper_close', lambda self, held=None: seen.append(held) or 16)
+    monkeypatch.setattr(ab.Basket, '_grasp_rec', lambda self, T, g: g)
     monkeypatch.setattr(ab.Basket, '_save_turner_grasp', lambda self, g: seen.append(g))
     monkeypatch.setattr(ab, 'tag_shift', lambda *a: np.array([-0.7, 4.4]))
     monkeypatch.setattr(ab, 'STATE', tmp_path)
@@ -748,6 +793,7 @@ def test_grip_value_is_only_recorded_while_check_is_off(monkeypatch, tmp_path):
         monkeypatch.setattr(ab, 'GRIP_CHECK', check)
         b = ab.Basket.__new__(ab.Basket)
         b.cal, b.n, b.last_T, b.canceled = ab._cal(), 0, None, lambda: False
+        b.held = HeldState()
         b.flush = lambda: None
         b._read = lambda: [0.0] * 6
         b.fb = lambda *a: None
@@ -768,3 +814,62 @@ def test_level_turns_picture_back_to_reference_camera():
     out = ab.arm_vision.level(img, cal)
     y, x = np.argwhere(out[:, :, 0] < 60).mean(0)
     assert out.shape == img.shape and 335 < y < 355 and 295 < x < 320
+
+
+def test_turner_ramp_starts_slow_then_speeds_up():
+    """[추가 2026-12-23] 주걱 넣기·빼기 속도: 천천히 출발 -> 빨라짐 -> 끝에서 멈춤. 경로와 끝점은 그대로."""
+    pc = ab._cal()['turner']['place']
+    T = _tcp(M.POSE_7)
+    tool = np.array(ab._cal()['tool_offset_flange_mm'], float)
+
+    def at(up):
+        return ab._ik(T[:3, 3] + [0, 0, up], T[:3, :3], M.POSE_8, tool, 60.0)
+    hi, lo = pc['above_mm'], pc['release_mm']
+    for a, b, ramp, most in ((hi, lo, pc['down_ramp'], 10.0), (lo, hi, pc['up_ramp'], 6.0)):
+        knots = [[float(v) for v in at(a + (b - a) * k / 11)] for k in range(12)]
+        times, angles = aa85_smooth.ramp_line(knots, abs(b - a), ramp)
+        z = np.array([_tcp(q)[2, 3] for q in angles])
+        s, v = np.abs(z - z[0]), np.abs(np.diff(z)) / np.diff(times)
+        mid = (s[1:] + s[:-1]) / 2
+        assert times[-1] < most and np.all(np.diff(times) > 0)
+        assert np.abs(np.array(angles[-1]) - knots[-1]).max() < 0.01
+        assert v[0] < 1.0 and v[-1] < 1.0                               # 서서 출발, 서서 끝
+        assert v[mid < ramp['slow_mm'] - 1].max() < ramp['slow_mms'] * 1.2   # 입구는 천천히
+        assert ramp['fast_mms'] * 0.8 < v.max() < ramp['fast_mms'] * 1.2
+        joint = np.abs(np.diff(np.array(angles), axis=0)).max(1) / np.diff(times)
+        assert joint.max() < 34.5                                       # 다른 공중 이동 한도 아래
+    assert aa85_smooth.ramp_line(knots, 10.0, pc['down_ramp']) is None   # 짧으면 예전 along
+
+
+def test_turner_line_holds_when_reads_stall(monkeypatch, tmp_path):
+    """[추가 2026-12-23] 빨라진 직선은 통신이 막히면 건너뛰지 않고 이어 가도록 재생에 hold 를 줌."""
+    from frybot_arm.cook_arm_driver import JobRunner
+    hints, orig = [], JobRunner._play
+
+    def play(self, seg, canceled, fb):
+        hints.append((seg.hint, seg.duration))
+        return orig(self, seg, canceled, fb)
+
+    def patch(mp):
+        mp.setattr(JobRunner, '_play', play)
+    reason, _, _, moves = _pick_then_place(monkeypatch, tmp_path, patch=patch)
+    assert reason == 'OK', reason
+    held = [d for h, d in hints if h.get('hold')]
+    assert len(held) == 2 and held[0] < 10.5 and held[1] < 6.5, held
+
+
+def test_recover_turner_reports_departure(monkeypatch, tmp_path):
+    """[추가 2026-12-23] 마스터는 진행률이 0보다 커진 때를 출발로 봄: 확인 단계는 0, 첫 명령과 함께 0 초과."""
+    held = HeldState()
+    img = arm_vision.imread(os.path.join(PDATA, 'turner_pose5.png'))
+    assert _run(monkeypatch, tmp_path, img, start=M.POSE_1, steps=M.pick_turner, held=held)[0] == 'OK'
+    runner, fake = _runner(M.POSE_8)
+    runner.held = held
+    seen = []   # (진행률, 그때까지 보낸 이동 명령 수)
+
+    def fb(name, p):
+        seen.append((p, sum(e[0] == 'stream' for e in fake.log)))
+    assert joint_motion.recover(runner, 'cook_arm_a', M, 'turner', lambda: False, fb, 20) == 'OK'
+    k = next(i for i, (p, _) in enumerate(seen) if p > 0)
+    assert k >= 2 and all(n == 0 for _, n in seen[:k])      # 움직이기 전에는 0
+    assert seen[k][1] <= 1                                  # 첫 명령을 보내자마자

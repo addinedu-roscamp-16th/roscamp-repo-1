@@ -106,15 +106,24 @@ def test_first_arm_failure_skips_the_rest():
     assert c.state('cook_arm_b') == 'SKIPPED'
 
 
-def test_rejected_while_cook_in_progress_holds_the_arm():
-    """웍 팔을 잡은 COOK 이 진행 중이면 그 팔·ALL 은 거절."""
+# [수정 2026-12-23] 주문 큐에 보낸 조리는 관제가 막지 않고 마스터가 거절함(전: 관제가 거절).
+# 조리 중 두 팔 모두 거절은 frybot_arm 의 마스터 시험이 확인
+@pytest.mark.parametrize('target', ['cook_arm_b', 'ALL'])
+def test_master_rejects_recover_while_cooking_and_cook_is_untouched(target):
+    """조리 중 복귀는 마스터로 보내고, 거절 답이 와도 조리는 그대로."""
     c = _Cell()
     # [수정 2026-12-11] 작업 지시 48 E(T-115): 볶음밥은 셀 작업 하나
-    _cook_until(c, 'COOK_FRIED_RICE')
-    for target in ('cook_arm_b', 'ALL'):
-        ok, msg = c.recover(target)
-        assert not ok and 'cook_arm_b' in msg, msg
-    assert c.recovers() == []
+    tid, arm = _cook_until(c, 'COOK_FRIED_RICE')
+    ok, msg = c.recover(target)
+    assert ok, msg
+    first = c.recovers()[0]
+    c.core.on_arm_result(first, f'RECOVER-{first}', False, 'REJECTED')
+    assert c.recovers() == [first] and c.state(first) == 'FAIL'
+    assert c.core.tasks[tid].state == 'IN_PROGRESS'
+    assert c.core.res_owner['ARM_B'] == tid
+    c.core.on_arm_result(arm, tid, True)
+    c.tick(2)
+    assert c.core.tasks[tid].state == 'DONE'
 
 
 def test_suspended_cook_stays_held_after_recover():

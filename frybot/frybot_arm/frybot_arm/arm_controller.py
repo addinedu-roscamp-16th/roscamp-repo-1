@@ -17,6 +17,8 @@ choreography 추가. 양팔 조리 셀: params_json 에 keyframes 가 있는 하
 """
 # [수정 2026-12-11] 작업 지시 48 C(T-113): params_json 은 job_params 로 읽어
 # json 을 직접 쓰지 않음(import json 삭제)
+# [수정 2026-12-23] RECOVER_PLAN 답(PLAN JSON)을 쓰려고 json 을 다시 씀
+import json
 import math
 import os
 import random
@@ -153,6 +155,18 @@ class ArmController(Node):
                 return ArmJob.Result(success=False, reason='REJECTED')
             gh.succeed()
             return ArmJob.Result(success=True, reason=joint_motion.READY_OK)
+        # [추가 2026-12-23] 복귀 계획(움직이지 않음). 대역은 물건을 들지 않으므로
+        # 늘 빈손·대기 자세로 답함. RECOVER 는 params 의 part 와 상관없이 base 로 감
+        if g.job == 'RECOVER_PLAN':
+            if g.arm_id != self.arm_id or self.job != 'IDLE':
+                gh.abort()
+                return ArmJob.Result(success=False, reason='REJECTED')
+            plan = {'holding': None, 'stage': '', 'auto': True, 'parts': [],
+                    'need_person': '', 'skip': [], 'notice': '',
+                    'at_rest': True}
+            gh.succeed()
+            return ArmJob.Result(success=True,
+                                 reason='PLAN ' + json.dumps(plan))
         # [수정 2026-12-01] 작업 지시 24 리뷰 D: 깨진 params_json 이면 예외로
         # 액션이 끝나지 않게 실패(BAD_PARAMS)로 돌려줌
         # [수정 2026-12-11] 작업 지시 48 C(R09-22, T-113): JSON 객체가 아닌

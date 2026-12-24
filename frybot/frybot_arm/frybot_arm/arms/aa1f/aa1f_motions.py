@@ -7,7 +7,8 @@ config/motions/transfer_plate_1215.json)를 대체: 순서는 같고 자세 23 �
 카메라로 바꿈. 거치대로 갈 때는 접시를 들고 오는 길(POSE_11·POSE_24)을 거꾸로 지나감
 (원본의 자세 15 → 1 → 2 는 J1 을 0도까지 돌렸다 되돌리는 돌아가는 길이라 합침).
 Task Manager → Master Controller → /jetcobot_aa1f/arm_job 으로 받음.
-tray_obs(MOTION_TRAY_OBS): 초기 자세로 가서 그리퍼 열기.
+[수정 2026-12-23] transfer_plate2(MOTION_TRANSFER_PLATE2): 같은 동작, 오른쪽 홈(LOAD tray_slot 2).
+tray_obs(MOTION_TRAY_OBS): 초기 자세로 가서 그리퍼 열기. 접시를 들고 있으면 움직이지도 열지도 않음.
 rest(MOTION_REST): [수정 2026-12-21] 0 자세에서 대기(주문 시작과 끝).
 """
 
@@ -60,34 +61,30 @@ JOBS = {}
 
 # [수정 2026-12-18] 접시옮기기1215 를 대체한 카메라 동작. robot 은 aa1f_transfer.Transfer:
 # moveJ·gripper_open 은 원본과 같은 뜻(부드러운 재생), 나머지는 카메라를 쓰는 단계
-def transfer_plate(robot):
-    """접시 옮기기: 관측 자세에서 시작 → 거치대에 있는 접시를 쟁반 홈에 올림 → 0 자세.
+def transfer_plate(robot, side='left'):
+    """접시 한 개 옮기기: 관측 자세에서 시작 → 거치대의 접시를 쟁반의 정해진 홈에 올림 → 0 자세.
 
-    [수정 2026-12-23] 사용자: 거치대에 접시가 두 개면 둘 다, 한 개면 한 개만 옮김. 첫 접시는 쟁반 왼쪽 홈(못 놓으면
-    오른쪽 홈), 둘째는 남은 홈. 한 개만 옮기던 원래 순서에 grasp_first 의 개수 확인과 if 아래(둘째 접시)를 더함.
+    [수정 2026-12-23] 결정 12: 한 번에 한 개(거치대에 두 개면 뒤쪽부터). 홈은 관제가 정함: transfer_plate = 왼쪽,
+    transfer_plate2 = 오른쪽. 그 홈이 차 있으면 놓지 않음.
+    결정 1: 빈손이면 한 번 더 → 안 되면 0 자세(aa1f_transfer.Transfer.stopped). 접시를 들었으면 놓는 것으로 이어 가고
+    (deliver), 못 놓으면 놓을 자리 2 cm 위에서 든 채 대기.
+
+    Args:
+        robot: aa1f_transfer.Transfer.
+        side: 놓을 홈('left'·'right', 관측 사진 기준).
     """
-    robot.find_groove('left')  # 00 관측 자세: 빈손으로 쟁반의 파란 홈 찾기(놓을 자리 계산)
-    robot.moveJ(POSE_24)  # 쟁반 쪽 경유(01~03 자세 1·2 대신, 들고 오는 길을 거꾸로)
-    robot.moveJ(POSE_11)  # 거치대 쪽 경유
-    robot.gripper_open()  # 02 그리퍼 열기
-    more = robot.grasp_first()  # 04~07 거치대 자세 2 → 거치대 자세 1(개수) → 접시 잡고 들기. 하나 더 있으면 True
-    robot.moveJ(POSE_11, carry=True)  # 08 자세 11(접시 들고)
-    robot.check_held()  # 접시가 손에 있는지
-    robot.moveJ(POSE_24, carry=True)  # 09 자세 24(접시 들고)
-    robot.place_by_camera()  # 10~13 자세 16 대신: 파란 홈에 맞춰 놓고 그리퍼 열기
+    if robot.holding():  # 전에 접시를 든 채 멈춤: 그리퍼를 열지 않고 홈만 다시 봄
+        robot.find_groove_held(side)
+    else:
+        # 00 관측 자세: 빈손으로 쟁반의 파란 홈 찾기(놓을 자리 계산)
+        robot.again(lambda: robot.find_groove(side), back=robot.goto_tray_obs)
+        robot.moveJ(POSE_24)  # 쟁반 쪽 경유(01~03 자세 1·2 대신, 들고 오는 길을 거꾸로)
+        robot.moveJ(POSE_11)  # 거치대 쪽 경유
+        robot.gripper_open()  # 02 그리퍼 열기
+        # 04~07 거치대 자세 2 → 거치대 자세 1(개수) → 접시 잡고 들기
+        robot.again(robot.grasp_first, back=robot.back_from_holder)
+    robot.deliver()  # 08~13 자세 11 → 24 → 파란 홈에 맞춰 놓고 그리퍼 열기
     robot.home()  # 14~15 관측 자세 POSE_TRAY_OBS + 그리퍼 열기, 관측 사진으로 놓기 확인
-    if more:
-        robot.check_placed()  # 첫 접시가 안 들어갔으면 여기서 멈춤
-        robot.find_groove('right')  # 남은 홈
-        robot.moveJ(POSE_24)
-        robot.moveJ(POSE_11)
-        robot.gripper_open()
-        robot.grasp_by_camera()  # 거치대 자세 2 에서 원래 옮기던 자리의 접시
-        robot.moveJ(POSE_11, carry=True)
-        robot.check_held()
-        robot.moveJ(POSE_24, carry=True)
-        robot.place_by_camera()
-        robot.home()
     robot.rest()  # [수정 2026-12-22] 사용자: 관측 자세는 관절이 뜨거워지므로 바로 0 자세로
 
 
@@ -103,15 +100,48 @@ def rest(runner, canceled, feedback, speed=None):
     return aa1f_transfer.play_rest(runner, canceled, feedback, speed)
 
 
-def _camera_track(runner, canceled, feedback, speed=None):
-    """구동부 연결: MOTION_TRANSFER_PLATE 를 받으면 transfer_plate 를 카메라 단계로 실행."""
-    from frybot_arm.arms.aa1f import aa1f_transfer
-    return aa1f_transfer.run(runner, canceled, feedback, transfer_plate)
+def _camera_track(side):
+    """구동부 연결: 접시 옮기기를 카메라 단계로 실행하는 함수(놓을 홈 side 를 정해 둠)."""
+    def track(runner, canceled, feedback, speed=None):
+        from frybot_arm.arms.aa1f import aa1f_transfer
+        return aa1f_transfer.run(runner, canceled, feedback, lambda robot: transfer_plate(robot, side))
+    return track
 
 
 # 궤적 재생 동작(joint_motion.tracks_for): 구동부가 MOTION_<이름> 으로 받아
 # (runner, canceled, feedback, speed) 로 부름
-TRACKS = {'transfer_plate': _camera_track, 'tray_obs': tray_obs, 'rest': rest}
+# [수정 2026-12-23] transfer_plate2: 관제 tray_slot 2(LOAD/slot2) = 오른쪽 홈
+TRACKS = {'transfer_plate': _camera_track('left'), 'transfer_plate2': _camera_track('right'),
+          'tray_obs': tray_obs, 'rest': rest}
+
+
+# [추가 2026-12-23] 대기 자세 복귀(joint_motion.recover)
+def rest_poses():
+    """쉬는 자세 목록."""
+    return [POSE_REST]
+
+
+def recover_plan(state):
+    """복귀 계획(움직이지 않음). 접시를 들었으면 0 자세로 가면 쏟아지므로 사람이 받음.
+
+    Args:
+        state: 들고 있는 것의 기록 + angles(지금 관절값, 못 읽으면 없음).
+
+    Returns:
+        dict: parts('base' = 빈손으로 0 자세), auto, need_person.
+    """
+    if state['holding']:
+        return {'need_person': '접시를 들고 있음: 접시를 받은 뒤 MOTION_REST 또는 새 LOAD'}
+    q = state.get('angles')
+    done = q is not None and max(abs(a - b) for a, b in zip(q, POSE_REST)) <= REST_TOL
+    return {'parts': [] if done else ['base'], 'auto': True}
+
+
+def recover(robot, part):
+    """복귀 한 부분을 실행. 'OK' 또는 사유."""
+    if part != 'base':
+        return f'BAD_PART {part!r}'
+    return robot.track(rest)
 
 
 if __name__ == '__main__':

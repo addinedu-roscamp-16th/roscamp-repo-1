@@ -28,8 +28,12 @@ def test_chicken_named_order():
     assert [name for name, _ in m['phases']] == ['fry', 'handoff']
     assert set(m['phases'][0][1]) == {'cook_arm_a'}
     fry = m['phases'][0][1]['cook_arm_a']
-    assert fry[0] == ('wait', 'fry_time', 600.0)
-    assert fry[1][:2] == ('motion', 'MOTION_COOK_FRIED_CHICKEN')
+    # [수정 2026-12-23] 맨 앞에 1번 칸 접시 준비
+    assert fry[0][:2] == ('motion', 'MOTION_READY_FRY_PLATE')
+    assert fry[1] == ('wait', 'fry_time', 600.0)
+    assert fry[2][:2] == ('motion', 'MOTION_COOK_FRIED_CHICKEN')
+    toss = tool_motion.load_config(str(CFG))['COOK_FRIED_CHICKEN_TOSS']['phases'][0][1]['cook_arm_a']
+    assert toss[:3] == fry and toss[3][:2] == ('motion', 'MOTION_CELL_RETURN')
     hand = m['phases'][1][1]
     assert [i[1] for i in hand['cook_arm_a']] == ['MOTION_CELL_RETURN']
     assert set(hand) == {'cook_arm_a'}
@@ -38,7 +42,7 @@ def test_chicken_named_order():
 def test_planned_time_counts_default_wait():
     """예상 시간에는 기본 대기 600 s 가 들어감(lane_sec 는 마지막 값을 더함)."""
     fry = _chicken()['phases'][0][1]['cook_arm_a']
-    assert tool_motion.lane_sec(fry) == pytest.approx(600.0 + 200.0)
+    assert tool_motion.lane_sec(fry) == pytest.approx(75.0 + 600.0 + 200.0)      # [수정 2026-12-23] 접시 준비 75 s
 
 
 @pytest.mark.parametrize('params, want', [

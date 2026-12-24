@@ -124,7 +124,7 @@ def test_orders_are_sent_once_each():
     core.cook_scale = 20.0
     t1 = core.submit_task('COOK', menu='FRIED_RICE', table_id=1)
     _step(core, 1.0)
-    assert core.cook_jobs[0].deadline == pytest.approx(core.now + 300.0)
+    assert core.cook_jobs[0].deadline == 0.0   # [수정 2026-12-24] 셀 조리는 관제 시간 제한 없음(전: 300초)
     t2 = core.submit_task('COOK', menu='FRIED', table_id=2)
     for k in range(60):
         _step(core, 1.1 + k)
@@ -157,10 +157,10 @@ def test_not_started_order_returns_its_slot():
 
 
 @pytest.mark.parametrize('scale, wait', [(1.0, 600.0), (20.0, 30.0)])
-def test_chicken_wait_and_deadline(scale, wait):
+def test_chicken_wait_without_time_limit(scale, wait):
     core, io = _core()
     core.cook_scale = scale
     core.submit_task('COOK', menu='FRIED', table_id=1)
     _step(core, 1.0)
     assert io.last_params['fry_time'] == wait
-    assert core.cook_jobs[0].deadline == pytest.approx(core.now + 420.0 + wait)
+    assert core.cook_jobs[0].deadline == 0.0   # [수정 2026-12-24] 전: 420초 + 튀김 대기
