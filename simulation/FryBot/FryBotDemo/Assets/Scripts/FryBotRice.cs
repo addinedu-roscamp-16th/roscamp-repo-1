@@ -14,7 +14,7 @@ namespace FryBot
         }
 
         readonly Transform wok;
-        // 녹화된 세 번의 접촉 시점. 손이 떠 있는 네 번째 동작은 밥을 밀지 않는다.
+        // 뒤집개로 두 번 쓸어 담는다(cook_v2.json 에서 셋째·넷째 동작을 잘라냄).
         const float FirstTouch = 44.65f;
         const float Travel = .48f;
         static readonly Vector3 PanDirection = new Vector3(-.854f,0,-.520f).normalized;
@@ -86,15 +86,15 @@ namespace FryBot
                 }
             }
             // 볶음밥22의 뒤집개가 웍 아래쪽으로 움직이는 구간. 한 번에 쏟아지지 않게 시차를 준다.
-            float[] starts={FirstTouch,49.55f,54.55f};
-            float[] lengths={.70f,.86f,.88f};
+            float[] starts={FirstTouch,49.55f};
+            float[] lengths={.70f,.86f};
             for(int i=0;i<grains.Count;i++)
             {
                 var g=grains[i];
                 float u=(i+.5f)/grains.Count;
-                int pass=u<.30f?0:u<.66f?1:2;
-                float lo=pass==0?0:pass==1?.30f:.66f;
-                float hi=pass==0?.30f:pass==1?.66f:1;
+                int pass=u<.48f?0:1;
+                float lo=pass==0?0:.48f;
+                float hi=pass==0?.48f:1;
                 float part=Mathf.Clamp01((u-lo)/(hi-lo));
                 g.start=starts[pass]+Travel+lengths[pass]*(.5f+Mathf.Asin(2*part-1)/Mathf.PI)+.13f*Random01();
                 g.flight=.215f+.10f*Random01();
@@ -126,6 +126,16 @@ namespace FryBot
             }
         }
 
+        // 웍질: 웍 안의 알갱이를 위로 띄웠다가 제자리에 받는다. u 0~1 비행, 1 이상은 착지.
+        float toss = 1f;
+        public void Toss(float u)
+        {
+            if (Served) return;
+            toss = u;
+            Draw(0, null);
+            toss = 1f;
+        }
+
         public void Update(float t, Transform plate)
         {
             // 첫 접촉 전에는 정점을 다시 쓰지 않는다. 웍의 회전과 이동만 상속한다.
@@ -135,7 +145,7 @@ namespace FryBot
 
         void Draw(float t, Transform plate)
         {
-            bool final = plate!=null && t>=56.65f;
+            bool final = plate!=null && t>=51.65f;
             var dir=PanDirection;
             var across=Vector3.Cross(Vector3.up,dir);
             var worldUp=wok.InverseTransformDirection(Vector3.up);
@@ -180,6 +190,14 @@ namespace FryBot
                     float s=Mathf.Clamp01((dt-g.flight)/.16f);
                     p=target+worldUp*(1.2f*Mathf.Sin(s*Mathf.PI)*(1-s));
                     q=q*Quaternion.AngleAxis(Mathf.Sin(s*Mathf.PI)*13,g.axis);
+                }
+                float u = toss*(1+.3f*((i*0.37f)%1f));
+                if(u>0 && u<1 && i%5!=0)
+                {
+                    float arc=4*u*(1-u);
+                    float height=18+34*((i*0.618f)%1f);
+                    p+=worldUp*(height*arc)-dir*(9*arc*g.pan.y);
+                    q=Quaternion.AngleAxis(360*u,g.axis)*q;
                 }
                 Place(i,p,q);
             }

@@ -24,6 +24,9 @@ namespace FryBot
             public bool returnHome;        // 놓으면 원래 자리로 (뒤집개 → 거치대)
             public string releasedBy;
             public float releasedAt = -99f;
+            public Vector3 gripPos, anchor;   // 집은 직후의 그리퍼 기준 자세 (수평 유지 계산용)
+            public Quaternion gripRot;
+            public float level;
         }
 
         // 각 로봇 전용 메시에서 손끝은 평행 이동하고 연결부만 점진적으로 벌린다.
@@ -78,6 +81,45 @@ namespace FryBot
         Transform tray;
         public bool AtSlideEnd { get; private set; }
         public bool OnPinky { get; private set; }
+        bool returning;                     // 회수한 그릇을 트레이에서 내리는 중
+        public bool Unloaded { get; private set; }
+        Pose slideEnd;
+        public Transform Node(string name) => world.kitchen.nodes[name];
+        public Pose HolderSeat => new Pose(SingleHolderCenter, singleHolder.rotation);
+        public Pose TraySeat => new Pose(tray.position, tray.rotation);
+        public Pose SlideEndSeat => slideEnd;
+        // 원본 동작이 접시를 놓는 곳을 미끄럼틀 입구 가운데로 맞춘 자리
+        public Pose SlideEntrySeat(Vector3 recordedPad)
+        {
+            var slide = world.kitchen.nodes["slide1"];
+            var local = slide.InverseTransformPoint(recordedPad);
+            return new Pose(slide.TransformPoint(new Vector3(0, 0.0952f, local.z)), slide.rotation);
+        }
+        public void BeginReturn()
+        {
+            returning = true;
+            foreach (var p in props) if (p.t == lastPlate) p.releasedAt = -99f;
+        }
+        bool waitingPush, gripperClosedAgain;
+        float maxTilt;
+
+        // 접시는 그리퍼가 기울어도 수평을 유지한다. 손끝의 접시 중심 위치는 그대로 둔다.
+        public void LevelHeld()
+        {
+            foreach (var kv in held)
+            {
+                var p = kv.Value;
+                if (p.returnHome || p.level <= 0f) continue;
+                var t = p.t;
+                if (p.level >= 1f) t.SetLocalPositionAndRotation(p.gripPos, p.gripRot);
+                var pin = t.TransformPoint(p.anchor);
+                float tilt = Vector3.Angle(t.up, Vector3.up);
+                if (tilt > maxTilt + 1f) { maxTilt = tilt; Debug.Log($"Plate level: {kv.Key} removed tilt {tilt:F1} deg"); }
+                var level = Quaternion.FromToRotation(t.up, Vector3.up) * t.rotation;
+                t.rotation = Quaternion.Slerp(t.rotation, level, p.level);
+                t.position += pin - t.TransformPoint(p.anchor);
+            }
+        }
 
 
         public FryBotProps(FryBotWorld world, MonoBehaviour host)
@@ -112,6 +154,31 @@ namespace FryBot
                 }
             }
 
+        }
+
+        // 손가락이 접시 테두리를 확실히 감싸도록 테두리만 6 mm 높임(가로·세로·색·바닥 유지).
+        const float RimRaise = .006f;
+        static void RaiseRims(Dictionary<string, Transform> nodes)
+        {
+            var done = new Dictionary<Mesh, Mesh>();
+            for (int i = 1; i <= 4; ++i)
+                foreach (var mf in nodes["plate_slot" + i].GetComponentsInChildren<MeshFilter>(true))
+                {
+                    var src = mf.sharedMesh;
+                    if (!done.TryGetValue(src, out var high))
+                    {
+                        high = Object.Instantiate(src);
+                        high.name = src.name + "_rim";
+                        var v = high.vertices;
+                        for (int k = 0; k < v.Length; ++k)
+                            if (v[k].y > .012f) v[k].y += RimRaise;
+                        high.vertices = v;
+                        high.RecalculateBounds();
+                        done[src] = high;
+                        done[high] = high;
+                    }
+                    mf.sharedMesh = high;
+                }
         }
 
         // 볶음밥22 동작의 손끝 위치에 맞춘 시연용 배치. 좌표 단위는 m.
@@ -175,6 +242,7 @@ namespace FryBot
                 }
                 dish.SetPositionAndRotation(stand.TransformPoint(firstSeat - Vector3.forward * (0.054f * i)), stand.rotation);
             }
+            RaiseRims(nodes);
 
             // 27초 손끝에 손잡이 중심을 맞춘다. 뒤집개는 거치대의 자식이다.
             var holder = nodes["spatula_holder"];
@@ -216,11 +284,18 @@ namespace FryBot
         {
             if (!world.kitchen.nodes.TryGetValue(rid + "_gripper", out var grip)) return;
             if (!jaws.TryGetValue(rid, out var fingers)) return;
+            if (close && rid == "robot1" && waitingPush)
+            {
+                // 놓은 뒤 다시 닫은 손(밀기 동작)은 접시를 집지 않는다.
+                gripperClosedAgain = true;
+                host.StartCoroutine(fingers.SetGap(0.015f));
+                return;
+            }
             if (close)
             {
                 if (held.TryGetValue(rid, out var current))
                 {
-                    host.StartCoroutine(fingers.SetGap(current.returnHome ? 0.040f : PlateWidth));
+                    host.StartCoroutine(fingers.SetGap(current.returnHome ? 0.0445f : PlateWidth));
                     return;
                 }
                 Vector3 tip = grip.TransformPoint(FingerTip);
@@ -228,7 +303,7 @@ namespace FryBot
                 foreach (var p in props)
                 {
                     if (held.ContainsValue(p)) continue;
-                    if (rid == "robot3" && (!AtSlideEnd || p.t != lastPlate)) continue;
+                    if (rid == "robot3" && (!(AtSlideEnd || returning) || p.t != lastPlate)) continue;
                     if (rid == "robot1" && AtSlideEnd) continue;
                     if (p.releasedBy == rid && t - p.releasedAt < 3f) continue;   // 방금 놓은 것을 다시 집지 않음
                     var b = Bounds(p.t);
@@ -241,11 +316,11 @@ namespace FryBot
                     host.StartCoroutine(fingers.SetGap(0.015f));
                     return;
                 }
-                host.StartCoroutine(fingers.SetGap(best.returnHome ? 0.040f : PlateWidth));
+                host.StartCoroutine(fingers.SetGap(best.returnHome ? 0.0445f : PlateWidth));
                 if (rid == "robot3") AtSlideEnd = false;
                 held[rid] = best;
                 Debug.Log($"Grip {rid} {best.name} {t}");
-                host.StartCoroutine(Attach(best, grip, rid));
+                host.StartCoroutine(Attach(best, grip));
             }
             else
             {
@@ -261,7 +336,12 @@ namespace FryBot
                 p.t.SetParent(world.kitchen.root, true);
                 if (p.returnHome) host.StartCoroutine(MoveTo(p.t, p.homePos, p.homeRot, 0.5f));
                 else if (rid == "robot1" && pouring && lastPlate == p.t)
+                {
+                    waitingPush = true; gripperClosedAgain = false;
                     host.StartCoroutine(Slide(p.t));
+                }
+                else if (rid == "robot3" && returning)
+                    host.StartCoroutine(Unload(p.t));
                 else if (rid == "robot3")
                     host.StartCoroutine(LoadTray(p.t));
                 else
@@ -277,6 +357,19 @@ namespace FryBot
         public float JawGap(string robot) => jaws[robot].Gap;
 
         public void Pour() { pouring = true; }
+        public void TossRice(float u) { friedRice?.Toss(u); }
+        public bool RiceServed => friedRice != null && friedRice.Served;
+        // 식사 장면: 그릇의 음식이 줄어들어 사라진다.
+        public IEnumerator EatRice(float sec)
+        {
+            if (!rice) yield break;
+            for (float a = 0; a < 1; a += Time.deltaTime / sec)
+            {
+                rice.localScale = new Vector3(1 - .55f * a, 1 - a, 1 - .55f * a);
+                yield return null;
+            }
+            rice.gameObject.SetActive(false);
+        }
 
         public void FillPlate(float t)
         {
@@ -309,47 +402,40 @@ namespace FryBot
                      * Quaternion.Inverse(Quaternion.LookRotation(wall, Vector3.up));
         }
 
-        IEnumerator Attach(Prop p, Transform grip, string rid)
+        IEnumerator Attach(Prop p, Transform grip)
         {
             Transform obj = p.t;
             GripPose(p, grip, out var anchor, out var target);
             obj.SetParent(grip, true);
+            if (p.name != "spatula")
+            {
+                p.anchor = anchor; p.gripPos = obj.localPosition; p.gripRot = obj.localRotation; p.level = 1f;
+                var off = grip.TransformPoint(new Vector3(-0.008f, 0.098f, 0f)) - obj.TransformPoint(anchor);
+                float yaw = Vector3.SignedAngle(Flat(grip.forward), Flat(obj.forward), Vector3.up);
+                Debug.Log($"Grab check {grip.name} {p.name}: center offset mm {off.magnitude * 1000f:F2}, wall yaw {yaw - 90f * Mathf.Round(yaw / 90f):F2}, gripper tilt {Vector3.Angle(grip.up, Vector3.down):F2}, bowl tilt {Vector3.Angle(obj.up, Vector3.up):F2}");
+                yield break;
+            }
             var start = obj.localRotation;
-            bool levelPickup = rid == "robot3" && p.name != "spatula";
 
             var offset = Vector3.Scale(anchor, obj.localScale);
+            p.anchor = anchor; p.level = 0f;
             var from = obj.localPosition + start * offset;
             // 손끝 패드가 접시의 양쪽 윗벽을 감싼다.
-            // aa1f는 접시의 끝보다 양쪽 벽 중앙을 손가락 사이에 넣는다.
-            var to = p.name == "spatula" ? FingerTip :
-                     rid == "robot3" ? new Vector3(-0.008f, 0.074f, 0f) :
-                     new Vector3(-0.008f, 0.098f, 0f);
+            var to = p.name == "spatula" ? FingerTip : new Vector3(-0.008f, 0.098f, 0f);
             for (float a = 0; a < 1f; a += Time.deltaTime / 0.3f)
             {
                 if (obj.parent != grip) yield break;
                 float s = Mathf.SmoothStep(0, 1, a);
-                var rot = levelPickup ? start : Quaternion.Slerp(start, target, s);
+                var rot = Quaternion.Slerp(start, target, s);
                 obj.SetLocalPositionAndRotation(Vector3.Lerp(from, to, s) - rot * offset, rot);
+                p.level = p.name == "spatula" ? 0f : Mathf.Min(s, .999f);
                 yield return null;
             }
-            if (obj.parent != grip) yield break;
-            if (!levelPickup)
+            if (obj.parent == grip)
             {
-                obj.SetLocalPositionAndRotation(to - target * offset, target);
-                yield break;
+                p.gripPos = to - target * offset; p.gripRot = target; p.level = 1f;
+                obj.SetLocalPositionAndRotation(p.gripPos, p.gripRot);
             }
-
-            // 미끄럼틀을 벗어난 뒤 운반 자세로 맞춰, 집는 순간의 비틀림을 피한다.
-            obj.SetLocalPositionAndRotation(to - start * offset, start);
-            yield return new WaitForSeconds(0.35f);
-            for (float a = 0; a < 1f; a += Time.deltaTime / 1.2f)
-            {
-                if (obj.parent != grip) yield break;
-                var rot = Quaternion.Slerp(start, target, Mathf.SmoothStep(0, 1, a));
-                obj.SetLocalPositionAndRotation(to - rot * offset, rot);
-                yield return null;
-            }
-            if (obj.parent == grip) obj.SetLocalPositionAndRotation(to - target * offset, target);
         }
 
         // slide1과 slide2는 같은 로컬 원점을 쓴다. 중앙 주행면의 단면을 따라간다.
@@ -373,6 +459,7 @@ namespace FryBot
             var initial = plate.rotation;
             var level = Quaternion.LookRotation(Flat(plate.forward), Vector3.up);
             float height = entry.y;
+            var turn = Square(Quaternion.identity, Quaternion.Inverse(slide.rotation) * Flat(plate.forward));
             for (float a = 0; a < 1; a += Time.deltaTime / 0.22f)
             {
                 entry.y = Mathf.Lerp(height, 0.0947f, a);
@@ -381,19 +468,53 @@ namespace FryBot
             }
             entry.y = 0.0947f;
             plate.SetPositionAndRotation(slide.TransformPoint(entry), level);
-            for (float a = 0; a < 1; a += Time.deltaTime / 1.25f)
+            // 로봇이 밀 때까지 입구에서 기다린다. 그리퍼 기록: 87.5 열기 → 91 닫기 → 앞으로 밀기.
+            var grip = world.kitchen.nodes["robot1_gripper"];
+            float TipZ() => slide.InverseTransformPoint(grip.TransformPoint(FingerTip)).z;
+            const float Reach = 0.019f;     // 손끝 중심 → 접시 중심 (접시 반폭 + 손가락 두께)
+            const float Lip = 0.050f;       // 여기부터 경사면
+            while (!gripperClosedAgain || TipZ() > entry.z - Reach - .012f) yield return null;
+            while (TipZ() + Reach < entry.z) yield return null;
+            Debug.Log("Plate push contact");
+            float z = entry.z, previous = z, speed = 0f;
+            while (z < Lip)
             {
-                Pose pose = SlidePose(slide, Mathf.SmoothStep(entry.z, SeatZ, a));
-                plate.SetPositionAndRotation(pose.position, Quaternion.Slerp(level, pose.rotation, Mathf.Clamp01(a * 6)));
+                previous = z;
+                z = Mathf.Max(z, Mathf.Min(TipZ() + Reach, Lip));
+                if (Time.deltaTime > 0 && z > previous) speed = (z - previous) / Time.deltaTime;
+                Pose pose = SlidePose(slide, z);
+                plate.SetPositionAndRotation(pose.position, Quaternion.Slerp(level, pose.rotation * turn, Mathf.InverseLerp(entry.z, Lip, z)));
+                yield return null;
+            }
+            waitingPush = false;
+            Debug.Log("Plate pushed over the lip");
+            // 경사면에서는 밀린 속도에서 점점 빨라져 내려간 뒤 홈 앞에서 멈춘다.
+            float slideTime = 1.3f;
+            float m0 = Mathf.Min(speed * slideTime / (SeatZ - z), 1f), start = z;
+            for (float a = 0; a < 1; a += Time.deltaTime / slideTime)
+            {
+                float s = a * a * (3 - 2 * a) + m0 * a * (1 - a) * (1 - a);
+                Pose pose = SlidePose(slide, Mathf.Lerp(start, SeatZ, s));
+                plate.SetPositionAndRotation(pose.position, pose.rotation * turn);
                 yield return null;
             }
             Pose end = SlidePose(slide, SeatZ);
-            plate.SetPositionAndRotation(end.position, end.rotation);
+            plate.SetPositionAndRotation(end.position, end.rotation * turn);
             yield return MoveTo(plate, slide.TransformPoint(new Vector3(0, 0.003f, SeatZ)),
-                                slide.rotation, 0.14f);
+                                slide.rotation * turn, 0.14f);
+            slideEnd = new Pose(plate.position, plate.rotation);
             AtSlideEnd = true;
             Debug.Log("Plate at slide end");
         }
+
+        public void SetJaws(string rid, float gap) => host.StartCoroutine(jaws[rid].SetGap(gap));
+        public void StartSlide(Transform plate)
+        {
+            lastPlate = plate; AtSlideEnd = false;
+            waitingPush = true; gripperClosedAgain = false;
+            host.StartCoroutine(Slide(plate));
+        }
+        public void PushClose() { gripperClosedAgain = true; host.StartCoroutine(jaws["robot1"].SetGap(0.015f)); }
 
         public void SetupTray(Transform server)
         {
@@ -410,6 +531,7 @@ namespace FryBot
                 var color = part == "tray_J_square" ? new Color(0.39f, 0.48f, 0.56f) : new Color(0.19f, 0.23f, 0.27f);
                 piece.AddComponent<MeshRenderer>().sharedMaterial = world.Mat(color, 0f, 0.25f);
             }
+            if (tray != null) return;      // 그릇 자리는 첫 번째(서빙) 핑키 기준
             tray = new GameObject("PlateSeat").transform;
             tray.SetParent(cargo, false);
             tray.localPosition = new Vector3(-0.0265f, 0.004f, -0.036f);
@@ -417,10 +539,25 @@ namespace FryBot
 
         IEnumerator LoadTray(Transform plate)
         {
-            yield return MoveTo(plate, tray.position, tray.rotation, 0.3f);
+            yield return MoveTo(plate, tray.position, Square(tray.rotation, plate.forward), 0.3f);
             plate.SetParent(tray, true);
             OnPinky = true;
             Debug.Log("Plate on Pinky " + plate.name);
+        }
+
+        // 접시는 정사각형이라 지금 방향에서 가장 가까운 90° 방향으로 맞춘다 (놓을 때 헛돌지 않게).
+        public static Quaternion Square(Quaternion seat, Vector3 forward)
+        {
+            var local = Quaternion.Inverse(seat) * forward;
+            float yaw = Mathf.Atan2(local.x, local.z) * Mathf.Rad2Deg;
+            return seat * Quaternion.Euler(0, 90f * Mathf.Round(yaw / 90f), 0);
+        }
+
+        IEnumerator Unload(Transform plate)
+        {
+            yield return MoveTo(plate, slideEnd.position, Square(slideEnd.rotation, plate.forward), 0.3f);
+            Unloaded = true;
+            Debug.Log("Plate unloaded from Pinky " + plate.name);
         }
 
         IEnumerator Drop(Prop p)

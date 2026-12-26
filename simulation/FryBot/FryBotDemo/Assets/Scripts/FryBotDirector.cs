@@ -43,7 +43,8 @@ namespace FryBot
         bool camCut;
         float motionT;                     // 지금 재생 중인 동작의 원래 시간
         int recordFrom, recordUntil = int.MaxValue;
-        string gripTestDir;                // -frybotGripTest <dir>: 집는 순간만 근접 캡처
+        System.Collections.Generic.HashSet<int> stills;   // -frybotStills "a,b-c/step" 로 지정한 프레임만 저장
+        int checkStep;                     // 겹침 검사 실행 (FryBotCheck)
 
         void Start()
         {
@@ -53,7 +54,17 @@ namespace FryBot
                 if (args[i] == "-frybotUntilFrame") int.TryParse(args[i + 1], out recordUntil);
                 if (args[i] == "-frybotFromFrame") int.TryParse(args[i + 1], out recordFrom);
                 if (args[i] == "-frybotRecord") recordDir = args[i + 1];
-                if (args[i] == "-frybotGripTest") gripTestDir = args[i + 1];
+                if (args[i] == "-frybotCheck") int.TryParse(args[i + 1], out checkStep);
+                if (args[i] == "-frybotStills")
+                {
+                    stills = new System.Collections.Generic.HashSet<int>();
+                    foreach (var part in args[i + 1].Split(','))
+                    {
+                        var st = part.Split('/'); var ab = st[0].Split('-');
+                        int lo = int.Parse(ab[0]), hi = ab.Length > 1 ? int.Parse(ab[1]) : lo, step = st.Length > 1 ? int.Parse(st[1]) : 1;
+                        for (int f = lo; f <= hi; f += step) stills.Add(f);
+                    }
+                }
             }
 
             QualitySettings.antiAliasing = 8;
@@ -65,11 +76,35 @@ namespace FryBot
             world = new GameObject("FryBotWorld").AddComponent<FryBotWorld>();
             world.Load();
             props = new FryBotProps(world, this);
+            FryBotWristCam.Attach(world);
             SetupStage();
             SetupCaptions();
+            UseMapV08();
+            // 충전대 블록(파란 막대): 두께를 절반(40 → 20 mm)으로 줄이고 벽(z 2.971)에 붙임
+            foreach (var mf in world.store.root.GetComponentsInChildren<MeshFilter>())
+            {
+                if (!mf.sharedMesh.name.StartsWith("store_7")) continue;
+                var r = mf.GetComponent<Renderer>();
+                float before = r.bounds.size.z;
+                mf.transform.localScale = Vector3.Scale(mf.transform.localScale, new Vector3(1, 1, .5f));
+                mf.transform.position += Vector3.forward * (2.971f - r.bounds.max.z);
+                Debug.Log($"Dock block depth {before * 1000f:F0} -> {r.bounds.size.z * 1000f:F0} mm, front z {r.bounds.min.z:F3}, parked body front z {world.navNodes["H1"].z + .042f:F3}");
+            }
             for (int i = 0; i < 3; i++) SpawnPinky("H" + (i + 1));
 
-            props.SetupTray(pinkies[0].m.root);
+            foreach (var p in pinkies) props.SetupTray(p.m.root);
+            LightPinkies();
+            WallMarkers();
+            int dumpIndex = System.Array.IndexOf(args, "-frybotDump");
+            if (dumpIndex >= 0 && dumpIndex + 1 < args.Length)
+            {
+                pinkies[0].m.root.position = world.navNodes["D1_STOP"];
+                pinkies[0].m.root.rotation = Quaternion.Euler(0, PickYaw, 0);
+                FryBotDump.Write(args[dumpIndex + 1], world.kitchen.root, pinkies[0].m.root);
+                Application.Quit();
+                enabled = false;
+                return;
+            }
             int cookingExport = System.Array.IndexOf(args, "-exportCooking");
             if (cookingExport >= 0 && cookingExport+1 < args.Length)
             {
@@ -100,8 +135,8 @@ namespace FryBot
                 rt = new RenderTexture(1920, 1080, 24) { antiAliasing = 8 };
                 grab = new Texture2D(1920, 1080, TextureFormat.RGB24, false);
             }
-            if (!string.IsNullOrEmpty(gripTestDir)) StartCoroutine(GripTest());
-            else StartCoroutine(Show());
+            if (checkStep > 0) { Time.captureFramerate = 30; QualitySettings.vSyncCount = 0; Application.targetFrameRate = -1; }
+            StartCoroutine(Show());
         }
 
         // ── 무대: 조명·바닥·카메라 ──
@@ -205,6 +240,7 @@ namespace FryBot
         GameObject badgePanel;
         void Caption(string t, string s = "", string b = "")
         {
+            Debug.Log($"SCENE {frame} {t} | {s}");
             title.text = t;
             sub.text = s;
             badge.text = b;
@@ -213,6 +249,7 @@ namespace FryBot
 
         void SpawnPinky(string home)
         {
+            world.dockYaw[home] = 0f;          // 충전대는 벽(마커)을 정면으로 보고 주차
             var p = new Pinky { m = world.BuildPinky("Pinky_" + home), at = home };
             p.m.root.position = world.navNodes[home];
             p.m.root.rotation = Quaternion.Euler(0, -world.dockYaw[home], 0);
@@ -220,11 +257,7 @@ namespace FryBot
         }
 
         // ── 메인 연출 ──
-        IEnumerator DockServer(Pinky server, float delay)
-        {
-            yield return Wait(delay);
-            yield return Drive(server, "D1_STOP");
-        }
+        const string Table = "6";          // 비어 있는 2인석 (팀 지도 설정의 seats = 2, 장면의 의자 2개)
 
         IEnumerator Show()
         {
@@ -234,198 +267,292 @@ namespace FryBot
             storeC /= world.navNodes.Count;
             Vector3 allC = (kitchenC + storeC) / 2f;
 
-            // 0. 타이틀: 전체를 천천히 돌며
-            Caption("FryBot  |  로봇 주방과 매장", "JetCobot 3대와 Pinky 3대가 함께하는 Unity 시연");
+            // 0. 타이틀
+            Caption("FryBot  |  로봇 주방과 매장", "FryBot Arm(A) / FryBot Arm(B) / Serving Arm과 FryBot Mobile 3대");
             SetOrbit(allC, 3.85f, 46f, 210f, 0f);
-            yield return Wait(6f);
+            yield return Wait(4f);
+            SetOrbit(new Vector3(-.675f, .11f, 2.82f), .80f, 30f, 180f, 0f);
+            yield return Wait(2.5f);
 
-            // 1. 손님 안내: Pinky 2 가 입구 → 4·5번 테이블
-            Caption("손님 맞이", "Pinky 2가 입구에서 손님을 4번 테이블로 안내해요");
-            var guide = pinkies[1];
-            StartCoroutine(GuideRoute(guide));
-            SetFollow(() => guide.Pos, 0.9f, 35f, 120f);
-            yield return Wait(9.5f);
-
-            // 2. 볶음밥 조리
-            var cook = Motion("fried_rice");
-            float cookDur = MiniJson.F(cook["duration"]) / cookRate;
-            Caption("주문 접수 → 볶음밥 조리 시작", "aab4가 웍을 움직이고 aa85가 뒤집개로 밥을 저어요", $"실제 동작 재생  ·  {cookRate:0.#}배속");
-            StartCoroutine(PlayMotion(cook, cookRate));
-            var server = pinkies[0];
-            var docking = StartCoroutine(DockServer(server, cookDur - 14f));
-            float t0 = Time.time;
-            var shots = new System.Action[]
+            // 1. 자리 확인
+            SeatOtherGuests();
+            var guests = new[]
             {
-                () => SetOrbit(kitchenC + new Vector3(0, 0.15f, 0), 1.25f, 30f, 160f, 6f),
-                () => SetStatic(world.arms["robot2"].tool, new Vector3(0.45f, 0.35f, -0.25f), 0.05f),
-                () => SetStatic(world.arms["robot1"].tool, new Vector3(-0.35f, 0.3f, -0.35f), 0.05f),
-                () => SetOrbit(kitchenC, 1.6f, 62f, 90f, 5f),
-                () => SetStatic(world.arms["robot2"].root, new Vector3(0.9f, 0.55f, 0.1f), 0.2f),
+                MakeGuest(new Color(.88f, .25f, .22f), P(-.085f, 2.72f), 260f, false),
+                MakeGuest(new Color(.95f, .72f, .2f), P(-.085f, 2.64f), 265f, false),
             };
-            string[] subs =
-            {
-                "aab4가 웍을 움직이고 aa85가 뒤집개로 밥을 저어요",
-                "웍은 로봇 손목에 직접 연결되어 있어요",
-                "뒤집개 로봇은 그리퍼로 3D 프린트 뒤집개를 잡아요",
-                "두 로봇이 박자를 맞춰 볶음밥을 만들어요",
-                "모든 동작은 팀 젯코봇 도구로 녹화·편집한 동작 파일",
-            };
-            int k = 0;
-            while (Time.time - t0 < cookDur)
-            {
-                if (k == 0)
-                {
-                    sub.text = "4구 받침 앞쪽의 첫 번째 접시를 집어요";
-                    SetOrbit(new Vector3(-.13758f,.083f,.214f), .345f, 54f, 35f, 0);
-                    yield return Wait(5.2f);
-                    shots[0]();
-                    sub.text = "빈 접시를 조리대에 옮겨요";
-                    yield return Wait(2.8f);
-                    k++;
-                    continue;
-                }
-                if (k == 1 || k == 5)
-                {
-                    if (k == 1)
-                    {
-                        sub.text = "접시를 1구 받침에 내려놓아요";
-                        SetOrbit(new Vector3(-.56716f,.078f,.32997f), .25f, 43f, 131f, 0);
-                        yield return Wait(5f);
-                    }
-                    var focus = props.SingleHolderCenter;
-                    SetOrbit(focus, .155f, 51f, 131f, 0);
-                    sub.text = k == 1 ? "접시를 받침 중앙에 맞췄어요" : "볶음밥이 완성됐어요";
-                    yield return Wait(3f);
-                    if (k == 5)
-                    {
-                        shots[0]();
-                        sub.text = "완성된 접시를 미끄럼틀로 옮길 준비를 해요";
-                        yield return Wait(5f);
-                    }
-                    k++;
-                    continue;
-                }
-                if (motionT >= 72f)
-                    SetOrbit(world.kitchen.nodes["slide1"].position + new Vector3(0, 0.08f, 0.16f), 0.68f, 33f, 90f, 0f);
-                else if (k == 3 || k == 4)
-                    SetOrbit(new Vector3(-.552f,.085f,.354f), k == 3 ? .282f : .225f, k == 3 ? 42f : 36f, k == 3 ? 164f : 156f, 0);
-                else shots[k % shots.Length]();
-                sub.text = motionT >= 72f ? "완성된 접시가 미끄럼틀을 따라 내려가요" : (k == 3 || k == 4) ? "뒤집개로 볶음밥을 조금씩 접시에 담아요" : subs[k % subs.Length];
-                k++;
-                yield return Wait(Mathf.Min(8f, cookDur - (Time.time - t0)));
-            }
+            var guide = pinkies[0];
+            TopView();
+            Caption("자리 확인", "천장 카메라로 테이블의 착석 인원을 보고 빈자리를 확인해요", "시연 연출 · 천장 시점");
+            AllTags(0);
+            yield return Wait(3f);
+            SetTag(Table, 0, "▶ 안내할 테이블 배정");
+            sub.text = $"손님 두 분께 비어 있는 2인석 {Table}번 테이블을 배정하고, FryBot Mobile에게 안내 임무를 줘요";
+            Voice(guide, "welcome");                       // GUIDE/ASSIGNED
+            yield return Wait(3.5f);
+            HideTags();
 
-            // 3. 접시 옮기기 (aa1f)
-            yield return docking;
-            if (!props.AtSlideEnd || server.at != "D1_STOP")
-            {
-                Debug.LogError("접시 또는 핑키가 이송 위치에 도착하지 않았습니다.");
-                done = true;
-                yield break;
-            }
-            Caption("완성된 볶음밥을 옮겨요", "aa1f가 미끄럼틀 끝에서 접시를 집어 Pinky에 실어요", $"접시 이송  ·  {plateRate:0.#}배속");
-            var transfer = StartCoroutine(PlayMotion(Motion("plate"), plateRate));
-            SetOrbit(world.kitchen.nodes["slide2"].position + new Vector3(0, 0.10f, 0.36f), 0.54f, 30f, 70f, 0f);
-            yield return Wait(1.5f + 10f / plateRate);
-            SetOrbit(server.Pos + new Vector3(0, 0.13f, -0.08f), 0.55f, 30f, 105f, 0f);
-            yield return transfer;
-            if (!props.OnPinky)
-            {
-                Debug.LogError("핑키 거치대에 접시가 없습니다.");
-                done = true;
-                yield break;
-            }
+            // 2. 손님 안내: 후진으로 출차해 손님을 맞고, 전면 LCD 를 손님에게 보이며 후진으로 안내
+            Caption("손님 맞이", "FryBot Mobile이 손님 두 분을 맞으러 가요");
+            SetFollow(() => guide.Pos, 0.85f, 40f, 180f);
+            yield return GuideOut(guide);
+            foreach (var g in guests) g.Face(270f);
+            Caption("손님 맞이", "전면 LCD의 안내 문구를 손님에게 보여 줘요");
+            SetFollow(() => guide.Pos + Vector3.up * .03f, .40f, 30f, 62f);
+            Voice(guide, "guide_follow");                  // GUIDE/AT_START
+            yield return Wait(4.2f);                       // 표정 3.4초 + 문구가 보인 뒤 0.8초, 문구는 출발하면서도 유지
+            Caption("자리로 안내", $"FryBot Mobile이 손님을 보며 후진해 {Table}번 테이블로 안내해요");
+            SetOrbit(new Vector3(-.66f, .10f, 2.46f), 1.25f, 50f, 150f, 0f);
+            var w1 = StartCoroutine(Walk(guests[0], new[] { P(-.19f, 2.60f), P(-.74f, 2.60f) }, .085f));
+            var w2 = StartCoroutine(Walk(guests[1], new[] { P(-.15f, 2.62f), P(-.66f, 2.60f) }, .085f));
+            yield return Go(guide, true, .08f, "C3", "A5");
+            // 모퉁이에서 잠깐(약 0.9초) 기다렸다가 돌기. 손님은 계속 따라 걷는다.
+            float corner = Time.time;
+            yield return Wait(.75f);
+            Debug.Log($"Guide corner wait {Time.time - corner + .15f:F2} s, guest distances {Vector3.Distance(guests[0].root.position, guide.Pos):F2} / {Vector3.Distance(guests[1].root.position, guide.Pos):F2} m");
+            yield return Go(guide, true, .08f, "A4");
+            yield return w1; yield return w2;
+            Voice(guide, "guide_arrive");                  // GUIDE/ARRIVED
+            SetOrbit(new Vector3(-.99f, .13f, 2.42f), .80f, 40f, 72f, 0f);
+            yield return Wait(2.5f);
+            yield return GuestsSit(guests);
+            yield return Wait(.8f);
 
-            // 4. 배달
-            server.carry = props.lastPlate;
-            Caption("서빙 로봇 Pinky 1이 출발", "픽업대(D1_STOP)에서 4번 테이블로 배달해요", "매장 지도 test_map_v07 경로");
-            SetFollow(() => server.Pos, 0.75f, 32f, 200f);
-            yield return Drive(server, "A4");
-            // 접시는 후면 트레이에 둔 채 도착 장면으로 마친다.
+            // 3. 안내를 마치면 충전대로, 착석 뒤 점유 갱신
+            Caption("안내 끝 · 충전대로 복귀", "안내를 마친 FryBot Mobile는 충전대로 돌아가요");
+            SetFollow(() => guide.Pos, 0.85f, 44f, 130f);
+            var home = StartCoroutine(HomeFromTable(guide));
+            yield return Wait(3.5f);
+            TopView();
+            Caption("착석 확인", $"착석 인원이 갱신되면 {Table}번 테이블은 이용 중이 돼요", "시연 연출 · 천장 시점");
+            AllTags(0);
+            yield return Wait(1f);
+            SetTag(Table, 2, "착석 확인 → 이용 중");
+            yield return Wait(3f);
+            yield return home;
+            HideTags();
+            SetOrbit(new Vector3(-.55f, .11f, 2.80f), .62f, 28f, 180f, 0f);
+            yield return Wait(1.5f);
+
+            // 4. 조리 → 적재 (동작 파일 재생, 서빙 임무는 중간에 핑키에게)
+            var server = Server;
+            yield return PlayCook();
+            while (server.at != "D1_STOP") yield return null;
+            var bowls = new[] { Item("bowl1"), Item("bowl2") };
+
+            // 5. 배달
+            Caption("서빙 출발", $"FryBot Mobile이 볶음밥과 치킨을 싣고 {Table}번 테이블로 가요");
+            SetFollow(() => server.Pos, 0.80f, 38f, 130f);
+            yield return Wait(1f);
+            CheckCargo("at departure");
+            yield return PickupToTable(server);
+            CheckCargo("at table");
             Debug.Log("Delivery complete A4");
-            Caption("배달 완료", "4번 테이블에 도착했어요");
+            Caption("배달 완료", $"{Table}번 테이블에 도착했어요");
+            SetOrbit(server.Pos + Vector3.up * .09f, .46f, 34f, 62f, 0f);
+            Voice(server, "serve_arrive");                 // SERVE/DELIVERED
+            yield return Wait(3.6f);
+
+            // 6. 서빙 (테이블에는 팔이 없어 그릇이 옮겨지는 연출)
+            var seats = new Vector3[2];
+            var places = new[] { world.tables[Table] + new Vector3(0, .001f, -.036f), world.tables[Table] + new Vector3(0, .001f, .036f) };
+            for (int i = 0; i < 2; i++) seats[i] = server.m.root.InverseTransformPoint(bowls[i].position);
+            Caption("테이블에 서빙", "그릇이 트레이에서 테이블로 옮겨져요", "시연 연출 · 팔 없음");
+            SetOrbit(new Vector3(-1.02f, .21f, 2.34f), .76f, 46f, 68f, 0f);
+            yield return Wait(1f);
+            for (int i = 0; i < 2; i++)
+            {
+                bowls[i].SetParent(null, true);
+                yield return FlyPlate(bowls[i], () => places[i], FryBotProps.Square(Quaternion.identity, bowls[i].forward), 2.2f);
+                Debug.Log($"Bowl on table {Table} {bowls[i].position.ToString("F3")}");
+            }
+            yield return Wait(1f);
+
+            Caption("서빙 끝 · 충전대로 복귀", "FryBot Mobile이 곧게 빠져나가 충전대로 가요");
+            SetFollow(() => server.Pos, 0.85f, 44f, 130f);
+            var back = StartCoroutine(HomeFromTable(server));
+            yield return Wait(4f);
+
+            // 7. 식사
+            Caption("식사 시간", "손님 두 분이 볶음밥과 치킨을 맛있게 먹어요", "시연 연출 · 시간 건너뜀");
+            SetOrbit(new Vector3(-1.10f, .185f, 2.42f), .42f, 44f, 100f, 0f);
+            yield return Wait(1f);
+            StartCoroutine(EatChicken(3f));
+            yield return props.EatRice(3f);
+            yield return Wait(.8f);
+            yield return back;
+            Caption("식사 끝", "손님들이 자리에서 일어나 나가요");
+            SetOrbit(new Vector3(-.75f, .12f, 2.50f), 1.15f, 46f, 140f, 0f);
+            yield return GuestsLeave(guests);
+
+            // 8. 사람 없음 확인 → 회수 임무
+            TopView();
+            Caption("회수 전 자리 확인", $"천장 카메라에서 {Table}번 테이블에 사람이 없는 것을 확인해요", "시연 연출 · 천장 시점");
+            AllTags(2);
+            yield return Wait(1.2f);
+            SetTag(Table, 0, "사람 없음 확인");
             yield return Wait(2f);
+            Caption("회수 임무 배정", "충전대에서 기다리던 FryBot Mobile이 그릇 회수 임무를 받았어요", "시연 연출 · 천장 시점");
+            yield return Wait(3f);
+            HideTags();
+
+            // 9. 회수
+            Caption("그릇 회수 출발", $"FryBot Mobile이 {Table}번 테이블로 그릇을 가지러 가요");
+            SetFollow(() => server.Pos, 0.85f, 44f, 130f);
+            yield return HomeToTable(server);
+            Caption("그릇 회수", "빈 그릇을 FryBot Mobile의 트레이에 담아요", "시연 연출 · 팔 없음");
+            SetOrbit(new Vector3(-1.01f, .21f, 2.43f), .78f, 46f, 72f, 0f);
+            yield return Wait(.8f);
+            for (int i = 0; i < 2; i++)
+            {
+                var goal = server.m.root.TransformPoint(seats[i]);      // 첫 번째, 두 번째 적재칸
+                yield return FlyPlate(bowls[i], () => goal, FryBotProps.Square(server.m.root.rotation, bowls[i].forward), 2.2f);
+                bowls[i].SetParent(server.m.root, true);
+                Debug.Log("Bowl back on Pinky " + bowls[i].name);
+            }
+            Voice(server, "return_done");                  // COLLECT/COLLECTED
+            yield return Wait(1f);
+            Caption("조리대로", "FryBot Mobile이 그릇을 싣고 조리대로 돌아가요");
+            SetFollow(() => server.Pos, 0.80f, 38f, 130f);
+            int leg = frame;
+            yield return TableToPickup(server);
+            // 후진을 없애 짧아진 만큼 도착한 자리에서 기다려 전체 길이를 유지 (v4: 이 구간 332 프레임)
+            while (rt != null && frame < leg + 332) yield return null;
+            for (int i = 0; i < 2; i++) Debug.Log($"Return complete, bowl on tray {bowls[i].parent == server.m.root} {server.m.root.InverseTransformPoint(bowls[i].position).ToString("F4")}");
+
+            // 10. 그릇 내리기: 집어 드는 모습만 보여 주고 핑키가 복귀
+            yield return PlayUnload(() => Leave(server));
+            Debug.Log($"Drive check: heading error max {headingWorst:F2} deg, position drift while turning {turnDrift * 1000f:F2} mm");
+            Caption("임무 완료", "FryBot Mobile이 충전대에서 다음 임무를 기다려요");
+            SetOrbit(new Vector3(-.675f, .11f, 2.82f), .80f, 30f, 180f, 0f);
+            yield return Wait(2.5f);
+            yield return YieldScene();
+            yield return PersonStopScene();
+            yield return ThreeMissions();
+            Debug.Log($"Drive check (all): heading error max {headingWorst:F2} deg, position drift while turning {turnDrift * 1000f:F2} mm");
             done = true;
         }
 
-        // ── 집기 확인용: 그리퍼 근접 사진 ──
-        IEnumerator GripTest()
+        // 통로에서 마주치면: 비켜 줄 핑키가 중앙 틈에 곧게 들어가 기다리고, 지나간 뒤 그대로 곧게 후진해 나온다.
+        IEnumerator YieldScene()
         {
-            Directory.CreateDirectory(gripTestDir);
-            Time.captureFramerate = 30;
-            var shotRt = new RenderTexture(960, 720, 24) { antiAliasing = 4 };
-            var tex = new Texture2D(960, 720, TextureFormat.RGB24, false);
-            var cook = Motion("fried_rice");
-            float[] when = { 5.5f, 6.1f, 6.8f, 9.5f, 16.0f, 17.0f, 19.1f, 22f, 26.5f, 28.0f, 32f, 35f, 38.5f, 42.5f, 44f, 45f, 47.5f, 50f, 52.5f, 55f, 58f, 60f, 67.5f, 69f, 72f, 75f, 81f, 82.5f, 87f, 87.45f, 87.55f, 87.75f, 87.85f, 88.5f, 89.5f };
-            var grip = world.kitchen.nodes["robot1_gripper"];
-            var server = pinkies[0];
-            var docking = StartCoroutine(Drive(server, "D1_STOP"));
-            var cooking = StartCoroutine(PlayMotion(cook, 1f));
-            bool transfer = false;
-            int k = 0;
-            camShot = null;
-            while (k < when.Length)
+            // 팀 코드 방식(fleet_core _make_way/_retreat, main 1d080ee): 쉬던 로봇이
+            // 옆 노드(C2)로 비키고, 상대가 지나가면 원래 노드(B3)로 돌아옴
+            Pinky mine = pinkies[0], other = pinkies[1];
+            mine.m.root.SetPositionAndRotation(world.navNodes["B3"], Quaternion.identity);
+            other.m.root.SetPositionAndRotation(world.navNodes["B5"], Quaternion.Euler(0, 180f, 0));
+            Led(mine, White); Led(other, Yellow);
+            Caption("길 양보", "서빙 FryBot Mobile이 지나가야 해서, 쉬던 FryBot Mobile이 옆 통로 자리로 빠져 기다려요", "시연 연출");
+            SetOrbit(new Vector3(-.60f, .06f, 1.96f), 1.45f, 62f, 90f, 0f);
+            var pass = StartCoroutine(After(1.5f, Go(other, false, .09f, "B1")));
+            yield return Go(mine, false, .09f, "C2");
+            while (other.Pos.z > world.navNodes["B2"].z) yield return null;
+            sub.text = "지나가면 원래 자리로 돌아와요";
+            Debug.Log($"Yield wait done at {Time.time:F1}");
+            yield return Go(mine, false, .09f, "B3");
+            yield return pass;
+            yield return Wait(.8f);
+        }
+
+        // 사람이 앞을 지나가면: 멈춰서 기다렸다가 지나간 뒤 출발
+        IEnumerator PersonStopScene()
+        {
+            Pinky p = pinkies[2];
+            var home = (pos: p.Pos, rot: p.m.root.rotation);
+            pinkies[0].m.root.gameObject.SetActive(false);   // 손님이 지나갈 가운데 통로를 비움(이 장면에서만)
+            float line = 2.0f, aisle = world.navNodes["A2"].x;
+            p.m.root.SetPositionAndRotation(world.navNodes["A2"], Quaternion.identity);
+            world.navNodes["A_WAIT"] = new Vector3(aisle, world.navNodes["A2"].y, line - .24f);
+            // 손님은 통로를 따라 걸어오다가 매장 가운데(가구 사이 틈)로 꺾어 감
+            var guest = MakeGuest(new Color(.9f, .45f, .6f), P(aisle, line + .28f), 180f, false);
+            Led(p, Yellow);
+            Caption("사람 앞에서 정지", "사람이 가까우면 FryBot Mobile이 멈춰서 기다려요", "시연 연출");
+            SetOrbit(new Vector3(-.90f, .08f, 1.95f), .95f, 48f, 35f, 0f);
+            yield return Wait(.6f);
+            var walk = StartCoroutine(After(.8f, Walk(guest, new[] { P(aisle, line), P(-.66f, line), P(-.25f, line) }, .10f)));
+            yield return Go(p, false, .09f, "A_WAIT");
+            Led(p, Red);
+            Debug.Log($"Person stop: distance {Vector2.Distance(new Vector2(p.Pos.x, p.Pos.z), new Vector2(guest.root.position.x, guest.root.position.z)):F3} m at {Time.time:F1}");
+            while (guest.root.position.x < aisle + .13f) yield return null;
+            Led(p, Yellow);
+            sub.text = "사람이 지나가면 다시 출발해요";
+            yield return Wait(.4f);
+            yield return Go(p, false, .10f, "A4");
+            yield return walk;
+            yield return Wait(.6f);
+            guest.root.gameObject.SetActive(false);
+            pinkies[0].m.root.gameObject.SetActive(true);
+            p.m.root.SetPositionAndRotation(home.pos, home.rot);
+            foreach (var other in pinkies) { Led(other, White); faces[other].holdUntil = 0; }   // 다음 장면의 색이 바로 바뀌게
+        }
+
+        IEnumerator After(float delay, IEnumerator then)
+        {
+            yield return Wait(delay);
+            yield return then;
+        }
+
+        // 다른 때의 장면: 핑키 세 대가 각자 임무를 수행 (서로 다른 통로)
+        IEnumerator ThreeMissions()
+        {
+            Pinky p1 = pinkies[0], p2 = pinkies[1], p3 = pinkies[2];
+            p1.m.root.SetPositionAndRotation(world.navNodes["B4"], Quaternion.identity);
+            p2.m.root.SetPositionAndRotation(world.navNodes["D1_STOP"], Quaternion.Euler(0, PickYaw, 0));
+            var walker = MakeGuest(new Color(.2f, .7f, .7f), P(-.438f, 2.56f), 180f, false);
+            // 핑키 2 의 적재함에 그릇 두 개 (서빙)
+            var cargo = p2.m.root.Find("PinkyCargo_v19");
+            var mine = pinkies[0].m.root.Find("PinkyCargo_v19/PlateSeat");
+            for (int i = 0; i < 2; i++)
             {
-                yield return new WaitForEndOfFrame();
-                if (motionT < when[k]) continue;
-                Vector3 tip = grip.TransformPoint(new Vector3(-0.008f, 0.09f, 0f));
-                bool sliding = !transfer && when[k] > 87.5f;
-                if (sliding) tip = props.lastPlate.position;
-                if (transfer && when[k] > 17) tip = props.lastPlate.position;
-                string[] vn = { "side", "front" };
-                Vector3[] offs = { grip.TransformDirection(Vector3.right) * 0.16f + Vector3.up * 0.05f, grip.TransformDirection(Vector3.forward) * 0.16f + Vector3.up * 0.05f };
-                if (sliding || transfer)
-                    offs = new[] { new Vector3(0.22f, 0.14f, 0.02f), new Vector3(0.04f, 0.16f, 0.24f) };
-                if (transfer && when[k] <= 10.5f)
-                    offs[1] = new Vector3(0, 0.12f, -0.16f);
-                if (transfer && when[k] >= 17.5f)
+                var copy = Instantiate(Item(i == 0 ? "bowl1" : "bowl2").gameObject, cargo);
+                copy.transform.localPosition = mine.localPosition + new Vector3(.053f * i, 0, 0);
+                copy.transform.localRotation = Quaternion.identity;
+                copy.transform.localScale = Vector3.one;
+                copy.SetActive(true);
+                foreach (Transform food in copy.transform)      // 새 주문의 음식
                 {
-                    offs[0] = new Vector3(0.24f, 0.14f, -0.10f);
-                    offs[1] = new Vector3(-0.15f, 0.34f, -0.18f);
-                }
-                if (!transfer && when[k] >= 32f && when[k] <= 75f)
-                {
-                    tip = world.kitchen.nodes["wok"].TransformPoint(Vector3.up * 0.018f);
-                    offs = new[] { new Vector3(0.19f, 0.28f, -0.27f), new Vector3(-0.04f, 0.20f, -0.24f) };
-                }
-                if (!transfer && (when[k] == 22f || when[k] == 67.5f))
-                {
-                    tip = props.lastPlate.position;
-                    offs = new[] { new Vector3(.08f,.12f,-.07f), new Vector3(0,.165f,.005f) };
-                }
-                if (!transfer && when[k] >= 87 && when[k] < 88)
-                {
-                    tip = world.kitchen.nodes["slide1"].TransformPoint(new Vector3(0, 0.10f, 0.022f));
-                    offs = new[] { new Vector3(0.18f, 0.045f, 0.02f), new Vector3(0.15f, 0.15f, 0.17f) };
-                }
-                for (int v = 0; v < 2; v++)
-                {
-                    cam.transform.position = tip + offs[v];
-                    cam.transform.rotation = Quaternion.LookRotation(tip - cam.transform.position, Vector3.up);
-                    cam.targetTexture = shotRt;
-                    cam.Render();
-                    RenderTexture.active = shotRt;
-                    tex.ReadPixels(new Rect(0, 0, 960, 720), 0, 0);
-                    tex.Apply(false);
-                    cam.targetTexture = null;
-                    RenderTexture.active = null;
-                    File.WriteAllBytes(Path.Combine(gripTestDir, (transfer ? "aa1f_" : "") + $"t{when[k]:000.0}_{vn[v]}.jpg"), tex.EncodeToJPG(90));
-                }
-                k++;
-                if (!transfer && k == when.Length)
-                {
-                    yield return cooking;
-                    yield return docking;
-                    transfer = true;
-                    motionT = 0;
-                    k = 0;
-                    when = new[] { 6f, 6.6f, 7f, 10.5f, 13f, 16.8f, 17.5f, 20f };
-                    grip = world.kitchen.nodes["robot3_gripper"];
-                    StartCoroutine(PlayMotion(Motion("plate"), 1f));
+                    food.gameObject.SetActive(true);
+                    if (food.name == "Fried rice" || food.name.StartsWith("fried chicken")) food.localScale = Vector3.one;
                 }
             }
-            Debug.Log("Transfer test " + props.OnPinky);
-            Application.Quit();
+            Caption("FryBot Mobile 3대가 각자 임무 수행", "FryBot Mobile 1 손님 안내 · FryBot Mobile 2 서빙 · FryBot Mobile 3 그릇 회수", "시연 연출 · 다른 시점의 운영 모습");
+            SetOrbit(new Vector3(-.66f, .06f, 1.98f), 2.15f, 58f, 90f, 0f);
+            Voice(p1, "guide_follow"); Voice(p2, "serve_start"); Voice(p3, "return_done");
+            var guideRun = StartCoroutine(Go(p1, true, .08f, "B3", "B2"));
+            StartCoroutine(Walk(walker, new[] { P(-.438f, 1.85f) }, .075f));
+            var serveRun = StartCoroutine(Go(p2, false, .16f, "D1_OUT", "A1", "A2"));
+            var collectRun = StartCoroutine(MissionThree(p3));
+            yield return Wait(5f);
+            SetOrbit(new Vector3(-.66f, .08f, 2.1f), 1.7f, 46f, 140f, 0f);
+            yield return guideRun;
+            yield return serveRun;
+            yield return collectRun;
+            yield return Wait(1f);
+        }
+
+        IEnumerator MissionThree(Pinky p)
+        {
+            yield return Go(p, true, .12f, "A5");
+            yield return Go(p, false, .14f, "A4");
+        }
+
+        IEnumerator Leave(Pinky p)
+        {
+            Caption("회수 끝 · 충전대로 복귀", "FryBot Mobile이 충전대로 돌아가요", "복귀 주행  ·  2배속");
+            SetOrbit(new Vector3(-.60f, .08f, 1.75f), 2.1f, 52f, 118f, 0f);
+            pinkySpeed *= 2f;
+            yield return PickupToHome(p);
+        }
+
+        IEnumerator EatChicken(float sec)
+        {
+            var size = bird.localScale;
+            for (float a = 0; a < 1; a += Time.deltaTime / sec)
+            {
+                bird.localScale = size * (1 - a);
+                yield return null;
+            }
+            bird.gameObject.SetActive(false);
         }
 
         static Vector3 CenterOf(Transform t)
@@ -444,12 +571,6 @@ namespace FryBot
 
         IEnumerator Wait(float s) { float e = Time.time + s; while (Time.time < e) yield return null; }
         IEnumerator Delay(float s, System.Action a) { yield return Wait(Mathf.Max(0, s)); a(); }
-        IEnumerator GuideRoute(Pinky p)
-        {
-            yield return Drive(p, "B5");             // 기존처럼 3번 Pinky 앞을 지나 입구까지 전진
-            yield return Wait(1.5f);
-            yield return Drive(p, "B4", true);       // 입구에서 손님을 향해 돌아 후진 안내
-        }
         static float Smooth(float a) { a = Mathf.Clamp01(a); return a * a * (3 - 2 * a); }
 
         IEnumerator PlayMotion(Dictionary<string, object> m, float rate)
@@ -497,7 +618,6 @@ namespace FryBot
             evs.Sort((a, b) => a.t.CompareTo(b.t));
             int ei = 0;
 
-            bool cooking = (string)m["id"] == "fried_rice";
             // 대기 후 녹화값만 시간에 따라 보간한다. 배치 보정은 AlignKitchen에서 한 번만 한다.
             yield return Wait(1.5f);
             float dur = MiniJson.F(m["duration"]);
@@ -505,7 +625,6 @@ namespace FryBot
             while (t <= dur)
             {
                 foreach (var kv in tracks) kv.Key.Set(Sample(kv.Value, t));
-                if (!exportCooking && cooking && t <= 62f) props.FillPlate(t);
                 motionT = t;
                 while (ei < evs.Count && evs[ei].t <= t) { evs[ei].act(evs[ei].t); ei++; }
                 yield return null;
@@ -529,58 +648,6 @@ namespace FryBot
 
         static float[] Tail(float[] p) { var o = new float[p.Length - 1]; System.Array.Copy(p, 1, o, 0, o.Length); return o; }
 
-        // Pinky: 노드 그래프 최단 경로로 이동. 손님 안내 중에는 손님을 향한 채 후진한다.
-        IEnumerator Drive(Pinky p, string to, bool reverse = false)
-        {
-            if (p.at == to) yield break;
-            var path = world.FindPath(p.at, to);
-            for (int i = 1; i < path.Count; i++)
-            {
-                Vector3 a = p.Pos, b = world.navNodes[path[i]];
-                bool dock = world.dockYaw.ContainsKey(path[i]);
-                Vector3 dirv = (b - a); dirv.y = 0;
-                float yaw = Mathf.Atan2(dirv.x, dirv.z) * Mathf.Rad2Deg;
-                float sign = 1f;
-                if (reverse)
-                {
-                    yaw += 180f;
-                    sign = -1f;
-                }
-                else if (dock && i == path.Count - 1)
-                {
-                    yaw = -world.dockYaw[path[i]];
-                    if (Vector3.Dot(Quaternion.Euler(0, yaw, 0) * Vector3.forward, dirv) < 0) sign = -1f;   // 후진 도킹
-                }
-                yield return Turn(p, yaw);
-                float len = dirv.magnitude, d = 0;
-                while (d < len)
-                {
-                    float v = pinkySpeed * Mathf.Clamp01(Mathf.Min(d + 0.02f, len - d + 0.02f) / 0.06f + 0.15f);
-                    float step = Mathf.Min(v * Time.deltaTime, len - d);
-                    d += step;
-                    p.m.root.position = Vector3.Lerp(a, b, d / len);
-                    SpinWheels(p, sign * step);
-                    yield return null;
-                }
-                p.at = path[i];
-            }
-            if (world.dockYaw.ContainsKey(to)) yield return Turn(p, -world.dockYaw[to]);
-        }
-
-        IEnumerator Turn(Pinky p, float yaw)
-        {
-            float cur = p.m.root.eulerAngles.y;
-            while (Mathf.Abs(Mathf.DeltaAngle(cur, yaw)) > 0.5f)
-            {
-                float nxt = Mathf.MoveTowardsAngle(cur, yaw, pinkyTurn * Time.deltaTime);
-                SpinWheels(p, 0, Mathf.DeltaAngle(cur, nxt) * Mathf.Deg2Rad * 0.04f);
-                cur = nxt;
-                p.m.root.rotation = Quaternion.Euler(0, cur, 0);
-                yield return null;
-            }
-            p.m.root.rotation = Quaternion.Euler(0, yaw, 0);
-        }
-
         void SpinWheels(Pinky p, float dist, float turn = 0)
         {
             if (p.m.joints.TryGetValue("l_wheel_joint", out var l)) l.Set(l.angle + (dist - turn) / p.wheelR);
@@ -591,6 +658,7 @@ namespace FryBot
         void SetOrbit(Vector3 c, float dist, float pitch, float yaw0, float degPerSec)
         {
             camCut = true;
+            topView = false;
             float t0 = Time.time;
             camShot = () =>
             {
@@ -604,6 +672,7 @@ namespace FryBot
         void SetStatic(Transform target, Vector3 offset, float drift)
         {
             camCut = true;
+            topView = false;
             float t0 = Time.time;
             camShot = () =>
             {
@@ -615,7 +684,8 @@ namespace FryBot
 
         void SetFollow(System.Func<Vector3> target, float dist, float pitch, float yaw)
         {
-            float t0 = Time.time;
+            camCut = true;
+            topView = false;
             camShot = () =>
             {
                 var c = target() + Vector3.up * 0.05f;
@@ -626,15 +696,39 @@ namespace FryBot
 
         void LateUpdate()
         {
+            props?.LevelHeld();
+            LevelCarried();
+            UpdateLeds();
             if (camShot == null) return;
-            var (pos, look) = camShot();
+            ApplySubOverride();
+            var (pos, look) = (camOverride ?? camShot)();
             float k = 1f - Mathf.Exp(-Time.deltaTime * 2.2f);     // 부드럽게 따라감 (컷 대신 이동)
             if (camPos == Vector3.zero || camCut) { camPos = pos; camLook = look; camCut = false; }
             camPos = Vector3.Lerp(camPos, pos, k);
             camLook = Vector3.Lerp(camLook, look, k);
             cam.transform.position = camPos;
-            cam.transform.rotation = Quaternion.LookRotation(camLook - camPos, Vector3.up);
-            if (rt != null) StartCoroutine(Capture());
+            camUp = camOverride != null ? Vector3.up
+                : basketReturnViewActive ? BasketViewUp
+                : topView ? Vector3.right : Vector3.up;
+            cam.transform.rotation = Quaternion.LookRotation(camLook - camPos, camUp);
+            PlaceTags();
+            RenderCookingSplit();
+            FryBotWristCam.HideEnclosing(cam);
+            if (checkStep > 0)
+            {
+                if (frame % checkStep == 0) FryBotCheck.Run(frame, title.text);
+                if (frame % 900 == 0) Debug.Log($"CHECK frame {frame}");
+                if (done || frame + 1 >= recordUntil) FryBotCheck.Report();
+                if (rt == null)         // 녹화 없이 검사만
+                {
+                    frame++;
+                    if (done || frame >= recordUntil) Application.Quit();
+                    return;
+                }
+            }
+            // 창 없는 실행(-batchmode)은 WaitForEndOfFrame 이 오지 않으므로 여기서 바로 찍는다.
+            if (rt != null && Application.isBatchMode) { Canvas.ForceUpdateCanvases(); CaptureNow(); }
+            else if (rt != null) StartCoroutine(Capture());
 #if UNITY_EDITOR
             else if (done) UnityEditor.EditorApplication.isPlaying = false;
 #endif
@@ -643,7 +737,14 @@ namespace FryBot
         IEnumerator Capture()
         {
             yield return new WaitForEndOfFrame();
-            if (frame < recordFrom && !done) { ++frame; yield break; }
+            CaptureNow();
+        }
+
+        void CaptureNow()
+        {
+            if (frame < recordFrom && !done) { ++frame; return; }
+            if (stills != null && !stills.Contains(frame)) { frame++; if (done || frame >= recordUntil) Application.Quit(); return; }
+            CaptureCookingPanels();
             var prev = cam.targetTexture;
             cam.targetTexture = rt;
             cam.Render();
